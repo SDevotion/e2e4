@@ -68,10 +68,12 @@
     ?>
     <article class="post card" id="post-<?= (int)$post['id'] ?>">
         <aside class="post__author">
-            <div class="avatar" style="<?= avatar_style($author['username'] ?? '?') ?>">
-                <?= e(mb_strtoupper(mb_substr($author['username'] ?? '?', 0, 1))) ?>
-            </div>
-            <div class="post__username"><?= e($author['username'] ?? 'Неизвестный') ?></div>
+            <a class="post__author-link" href="<?= url('/user/' . (int)$post['author_id']) ?>" title="Профиль пользователя">
+                <div class="avatar" style="<?= avatar_style($author['username'] ?? '?') ?>">
+                    <?= e(mb_strtoupper(mb_substr($author['username'] ?? '?', 0, 1))) ?>
+                </div>
+                <div class="post__username"><?= e($author['username'] ?? 'Неизвестный') ?></div>
+            </a>
             <?php if ($author !== null): ?>
                 <?php $roleName = (string)($author['role'] ?? 'user'); ?>
                 <span class="badge badge--role badge--role-<?= e($roleName) ?>"><?= e(role_label($roleName)) ?></span>
