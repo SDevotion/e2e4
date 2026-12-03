@@ -111,7 +111,8 @@ h1, h2, h3 { line-height: 1.25; }
 .field { margin-bottom: 14px; }
 .field label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 5px; }
 .field small { display: block; margin-top: 4px; }
-.field input[type="text"], .field input[type="email"], .field input[type="password"], .field textarea {
+.field input[type="text"], .field input[type="email"], .field input[type="password"],
+.field input[type="number"], .field input[type="url"], .field textarea {
     width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
     font: inherit; background: #fff; color: var(--text);
 }
@@ -237,3 +238,43 @@ h1, h2, h3 { line-height: 1.25; }
 .cpu-meter__fill { height: 100%; background: var(--primary); border-radius: 6px; transition: width .3s; }
 .cpu-meter__fill.is-warn { background: #f59e0b; }
 .cpu-meter__fill.is-danger { background: #dc2626; }
+
+/* ===== Профиль ===== */
+a.topbar__user { color: var(--text); }
+a.topbar__user:hover { color: var(--primary); text-decoration: none; }
+.profile-card { padding: 24px; }
+.profile-head { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+.avatar--xl { width: 84px; height: 84px; font-size: 34px; margin: 0; flex-shrink: 0; }
+.profile-name { font-size: 22px; font-weight: 700; }
+.profile-badges { margin: 4px 0; display: flex; gap: 6px; flex-wrap: wrap; }
+.profile-stats { margin-left: auto; display: flex; gap: 28px; text-align: center; }
+.profile-stats b { display: block; font-size: 22px; color: var(--primary); }
+.profile-info { margin-top: 18px; border-collapse: collapse; font-size: 14px; }
+.profile-info td { padding: 5px 18px 5px 0; vertical-align: top; }
+.profile-about { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--border); font-size: 14px; }
+.profile-about__title { margin-bottom: 6px; }
+.post__author-link { display: contents; color: inherit; }
+.post__author-link:hover .post__username { color: var(--primary); text-decoration: underline; }
+
+/* ===== Формы: дополнения ===== */
+.form-card h2 { margin: 0 0 16px; font-size: 18px; }
+.field textarea.about-input { min-height: 110px; font-family: inherit; }
+.field select {
+    width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
+    font: inherit; background: #fff; color: var(--text);
+}
+.field label.check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.field input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--primary); cursor: pointer; }
+
+@media (max-width: 760px) {
+    .profile-stats { margin-left: 0; }
+}
+
+/* ===== Мини-аватар и имя-ссылка в списках ===== */
+.avatar--sm { width: 22px; height: 22px; font-size: 10px; margin: 0; flex-shrink: 0; }
+.user-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; color: var(--muted); vertical-align: middle; }
+.user-chip:hover { color: var(--primary); text-decoration: none; }
+.user-chip:hover .user-chip__name { text-decoration: underline; }
+.user-chip__name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.last-post { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.last-post__date { white-space: nowrap; }
