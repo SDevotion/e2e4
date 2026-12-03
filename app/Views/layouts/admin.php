@@ -35,6 +35,9 @@
             <a class="admin__link <?= str_starts_with($current, '/admin/categories') ? 'is-active' : '' ?>" href="<?= url('/admin/categories') ?>">🗂 Категории</a>
             <a class="admin__link <?= str_starts_with($current, '/admin/sections') ? 'is-active' : '' ?>" href="<?= url('/admin/sections') ?>">📁 Разделы</a>
         <?php endif; ?>
+        <?php if (can('admin.mail')): ?>
+            <a class="admin__link <?= str_starts_with($current, '/admin/mail') ? 'is-active' : '' ?>" href="<?= url('/admin/mail') ?>">✉️ Почта</a>
+        <?php endif; ?>
     </aside>
 
     <main class="admin__content">

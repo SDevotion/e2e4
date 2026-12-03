@@ -16,7 +16,7 @@
                 <?php if (can('admin.access')): ?>
                     <a class="btn btn--ghost" href="<?= url('/admin') ?>">⚙ Админка</a>
                 <?php endif; ?>
-                <span class="topbar__user">👤 <?= e(auth_user()['username']) ?></span>
+                <a class="topbar__user" href="<?= url('/profile') ?>" title="Мой профиль">👤 <?= e(auth_user()['username']) ?></a>
                 <form class="inline" method="post" action="<?= url('/logout') ?>">
                     <?= csrf_field() ?>
                     <button class="btn btn--ghost" type="submit">Выйти</button>
