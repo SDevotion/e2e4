@@ -11,6 +11,18 @@ $router->get('/register',  'AuthController@registerForm');
 $router->post('/register', 'AuthController@register');
 $router->post('/logout',   'AuthController@logout');
 
+// ---- Восстановление пароля ----
+$router->get('/forgot-password',        'PasswordResetController@requestForm');
+$router->post('/forgot-password',       'PasswordResetController@sendLink');
+$router->get('/reset-password/{token}', 'PasswordResetController@resetForm');
+$router->post('/reset-password/{token}','PasswordResetController@reset');
+
+// ---- Профиль ----
+$router->get('/profile',           'ProfileController@edit');
+$router->post('/profile',          'ProfileController@update');
+$router->post('/profile/password', 'ProfileController@password');
+$router->get('/user/{id}',         'ProfileController@show');
+
 $router->get('/section/{id}',            'SectionController@show');
 $router->get('/section/{id}/new-topic',  'TopicController@create');
 $router->post('/section/{id}/new-topic', 'TopicController@store');
@@ -56,3 +68,8 @@ $router->post('/admin/sections/new',         'Admin/SectionController@store');
 $router->get('/admin/sections/{id}/edit',    'Admin/SectionController@edit');
 $router->post('/admin/sections/{id}/edit',   'Admin/SectionController@update');
 $router->post('/admin/sections/{id}/delete', 'Admin/SectionController@delete');
+
+// ---- Админка: почтовый сервер ----
+$router->get('/admin/mail',       'Admin/MailController@index');
+$router->post('/admin/mail',      'Admin/MailController@update');
+$router->post('/admin/mail/test', 'Admin/MailController@test');
