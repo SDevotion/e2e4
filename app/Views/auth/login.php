@@ -13,6 +13,7 @@
             </div>
             <button class="btn btn--primary btn--block" type="submit">Войти</button>
         </form>
+        <p class="muted auth-alt"><a href="<?= url('/forgot-password') ?>">Забыли пароль?</a></p>
         <p class="muted auth-alt">Нет аккаунта? <a href="<?= url('/register') ?>">Зарегистрируйтесь</a></p>
     </section>
 </div>
