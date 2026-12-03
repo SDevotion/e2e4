@@ -25,10 +25,23 @@
         </div>
         <div class="section-row__last">
             <?php if ($last): ?>
+                <?php
+                $lastUserId = (int)$last['last_post_user_id'];
+                $lastUser = $users[$lastUserId] ?? null;
+                ?>
                 <a class="last-topic" href="<?= url('/topic/' . $last['id']) ?>"><?= e($last['title']) ?></a>
-                <div class="muted">
-                    <?= e($users[(int)$last['last_post_user_id']]['username'] ?? '—') ?>
-                    · <?= format_date((int)$last['last_post_at']) ?>
+                <div class="last-post muted">
+                    <?php if ($lastUser): ?>
+                        <a class="user-chip" href="<?= url('/user/' . $lastUserId) ?>" title="Профиль пользователя">
+                            <span class="avatar avatar--sm" style="<?= avatar_style($lastUser['username']) ?>">
+                                <?= e(mb_strtoupper(mb_substr($lastUser['username'], 0, 1))) ?>
+                            </span>
+                            <span class="user-chip__name"><?= e($lastUser['username']) ?></span>
+                        </a>
+                    <?php else: ?>
+                        <span>—</span>
+                    <?php endif; ?>
+                    <span class="last-post__date">· <?= format_date((int)$last['last_post_at']) ?></span>
                 </div>
             <?php else: ?>
                 <span class="muted">Пока нет тем</span>
