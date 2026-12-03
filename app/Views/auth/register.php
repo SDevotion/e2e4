@@ -11,6 +11,9 @@
             <div class="field">
                 <label for="email">E-mail</label>
                 <input id="email" type="email" name="email" value="<?= old('email') ?>" required>
+                <?php if (!empty($mailReady)): ?>
+                    <small class="muted">После регистрации мы отправим сюда письмо со ссылкой для активации аккаунта.</small>
+                <?php endif; ?>
             </div>
             <div class="field">
                 <label for="password">Пароль</label>
