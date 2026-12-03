@@ -1,0 +1,104 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Controllers\Admin;
+
+use App\Core\Paginator;
+use App\Core\Request;
+use App\Core\Session;
+use App\Models\Category;
+use App\Models\Section;
+
+final class CategoryController extends BaseController
+{
+    public function index(): void
+    {
+        $this->requirePermission('admin.structure');
+
+        $counts = [];
+        foreach (Section::all() as $section) {
+            $cid = (int)$section['category_id'];
+            $counts[$cid] = ($counts[$cid] ?? 0) + 1;
+        }
+
+        $result = Paginator::paginate(Category::all(), Paginator::currentPage());
+
+        $this->view('admin/categories', [
+            'title'      => 'Категории',
+            'categories' => $result['items'],
+            'pagination' => $result,
+            'counts'     => $counts,
+        ]);
+    }
+
+    public function create(): void
+    {
+        $this->requirePermission('admin.structure');
+        $this->view('admin/category_form', ['title' => 'Новая категория', 'category' => null]);
+    }
+
+    public function store(): void
+    {
+        $this->requirePermission('admin.structure');
+        [$errors, $fields] = $this->validated();
+        if ($errors) {
+            foreach ($errors as $error) Session::flash('error', $error);
+            Session::flashOld($fields);
+            redirect('/admin/categories/new');
+        }
+        Category::create($fields['title'], $fields['description'], $fields['position']);
+        Session::flash('success', 'Категория создана.');
+        redirect('/admin/categories');
+    }
+
+    public function edit(string $id): void
+    {
+        $this->requirePermission('admin.structure');
+        $category = Category::find((int)$id);
+        if (!$category) $this->abort(404, 'Категория не найдена.');
+        $this->view('admin/category_form', ['title' => 'Категория: ' . $category['title'], 'category' => $category]);
+    }
+
+    public function update(string $id): void
+    {
+        $this->requirePermission('admin.structure');
+        if (!Category::find((int)$id)) $this->abort(404, 'Категория не найдена.');
+
+        [$errors, $fields] = $this->validated();
+        if ($errors) {
+            foreach ($errors as $error) Session::flash('error', $error);
+            Session::flashOld($fields);
+            redirect('/admin/categories/' . $id . '/edit');
+        }
+        Category::update((int)$id, $fields);
+        Session::flash('success', 'Категория обновлена.');
+        redirect('/admin/categories');
+    }
+
+    public function delete(string $id): void
+    {
+        $this->requirePermission('admin.structure');
+        if (!Category::find((int)$id)) $this->abort(404, 'Категория не найдена.');
+
+        if (Section::countByCategory((int)$id) > 0) {
+            Session::flash('error', 'В категории есть разделы — сначала удалите или перенесите их.');
+            redirect('/admin/categories');
+        }
+        Category::delete((int)$id);
+        Session::flash('success', 'Категория удалена.');
+        redirect('/admin/categories');
+    }
+
+    private function validated(): array
+    {
+        $fields = [
+            'title'       => trim(Request::input('title')),
+            'description' => trim(Request::input('description')),
+            'position'    => (int)Request::input('position', '0'),
+        ];
+        $errors = [];
+        if (mb_strlen($fields['title']) < 2 || mb_strlen($fields['title']) > 100) $errors[] = 'Название: от 2 до 100 символов.';
+        if (mb_strlen($fields['description']) > 300) $errors[] = 'Описание: до 300 символов.';
+        return [$errors, $fields];
+    }
+}
