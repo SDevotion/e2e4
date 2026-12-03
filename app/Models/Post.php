@@ -71,6 +71,7 @@ final class Post
         FileDB::logAppend(self::log($topicId), $post);
         FileDB::put(self::body($topicId, $id), $body);
         User::adjustCounters($authorId, 0, 1);
+        Reads::mark($authorId, $topicId, $id); // своё сообщение всегда прочитано
         return $post;
     }
 

@@ -27,6 +27,7 @@ final class Topic
             'last_post_at' => (int)$topic['last_post_at'],
             'is_pinned'    => !empty($topic['is_pinned']),
             'posts_count'  => (int)$topic['posts_count'],
+            'last_post_id' => (int)($topic['last_post_id'] ?? 0),
         ];
     }
 
@@ -73,6 +74,7 @@ final class Topic
             'last_post_at'      => time(),
             'last_post_user_id' => $authorId,
             'posts_count'       => 0,
+            'last_post_id'      => 0,
             'is_pinned'         => false,
             'is_closed'         => false,
         ];
@@ -83,14 +85,15 @@ final class Topic
         return $topic;
     }
 
-    public static function onNewPost(int $topicId, int $userId): void
+    public static function onNewPost(int $topicId, int $userId, int $postId): void
     {
         if (!self::find($topicId)) return;
 
-        $topic = FileDB::mutate(self::DIR . '/' . $topicId, function (array &$data) use ($userId): array {
+        $topic = FileDB::mutate(self::DIR . '/' . $topicId, function (array &$data) use ($userId, $postId): array {
             $data['posts_count'] = (int)$data['posts_count'] + 1;
             $data['last_post_at'] = time();
             $data['last_post_user_id'] = $userId;
+            $data['last_post_id'] = max((int)($data['last_post_id'] ?? 0), $postId);
             return $data;
         });
 
@@ -140,6 +143,7 @@ final class Topic
             $data['posts_count'] = count($rows);
             $data['last_post_at'] = $last ? (int)$last['created_at'] : (int)$data['created_at'];
             $data['last_post_user_id'] = $last ? (int)$last['author_id'] : (int)$data['author_id'];
+            $data['last_post_id'] = $last ? (int)$last['id'] : 0;
             return $data;
         });
 
