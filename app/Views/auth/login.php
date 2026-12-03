@@ -1,0 +1,18 @@
+<div class="auth-wrap">
+    <section class="card form-card">
+        <h1>Вход</h1>
+        <form method="post" action="<?= url('/login') ?>">
+            <?= csrf_field() ?>
+            <div class="field">
+                <label for="username">Имя пользователя</label>
+                <input id="username" type="text" name="username" value="<?= old('username') ?>" required autofocus>
+            </div>
+            <div class="field">
+                <label for="password">Пароль</label>
+                <input id="password" type="password" name="password" required>
+            </div>
+            <button class="btn btn--primary btn--block" type="submit">Войти</button>
+        </form>
+        <p class="muted auth-alt">Нет аккаунта? <a href="<?= url('/register') ?>">Зарегистрируйтесь</a></p>
+    </section>
+</div>
