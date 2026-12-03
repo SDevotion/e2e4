@@ -28,6 +28,6 @@ final class Paginator
 
     public static function url(int $page): string
     {
-        return url(Request::path() . ($page > 1 ? '?page=' . $page : ''));
+        return url(Request::path() . '?page=' . max(1, $page));
     }
 }

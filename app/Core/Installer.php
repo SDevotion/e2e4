@@ -99,6 +99,7 @@ final class Installer
         }
 
         self::backfillUserCounters();
+        self::backfillLastPostIds();
 
         if (!is_file(STORAGE_PATH . '/stats.json')) {
             Stats::rebuildAll();
@@ -139,6 +140,44 @@ final class Installer
 
         FileDB::mutate('users/index', function (array &$data): void {
             $data['counters_ready'] = true;
+        });
+    }
+
+    /**
+     * Разовый расчёт last_post_id у существующих тем — нужен системе
+     * непрочитанного. Дальше поле поддерживается инкрементально в Topic.
+     */
+    private static function backfillLastPostIds(): void
+    {
+        $meta = FileDB::jsonRead('topics/meta');
+        if (!empty($meta['last_post_id_ready'])) return;
+
+        $nextId = (int)($meta['next_id'] ?? 0);
+        for ($id = 1; $id <= $nextId; $id++) {
+            $topic = FileDB::recordGet('topics', $id);
+            if (!$topic) continue;
+
+            $lastId = 0;
+            foreach (FileDB::logRead('posts/topic_' . $id) as $row) {
+                $lastId = max($lastId, (int)$row['id']);
+            }
+            if ((int)($topic['last_post_id'] ?? 0) === $lastId) continue;
+
+            $topic = FileDB::mutate('topics/' . $id, function (array &$data) use ($lastId): array {
+                $data['last_post_id'] = $lastId;
+                return $data;
+            });
+            FileDB::logAppend('topics/section_' . (int)$topic['section_id'], [
+                'id'           => $id,
+                'last_post_at' => (int)$topic['last_post_at'],
+                'is_pinned'    => !empty($topic['is_pinned']),
+                'posts_count'  => (int)$topic['posts_count'],
+                'last_post_id' => $lastId,
+            ]);
+        }
+
+        FileDB::mutate('topics/meta', function (array &$data): void {
+            $data['last_post_id_ready'] = true;
         });
     }
 
@@ -218,8 +257,8 @@ final class Installer
         User::setRole((int)$admin['id'], 'admin');
 
         $topic = Topic::create((int)$news['id'], (int)$admin['id'], 'Добро пожаловать на форум!');
-        Post::create((int)$topic['id'], (int)$admin['id'], self::welcomeBody());
-        Topic::onNewPost((int)$topic['id'], (int)$admin['id']);
+        $post = Post::create((int)$topic['id'], (int)$admin['id'], self::welcomeBody());
+        Topic::onNewPost((int)$topic['id'], (int)$admin['id'], (int)$post['id']);
     }
 
     private static function welcomeBody(): string
