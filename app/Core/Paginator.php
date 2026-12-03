@@ -26,8 +26,12 @@ final class Paginator
         ];
     }
 
+    /** Ссылка на страницу: сохраняет текущие GET-параметры (например, фильтр статуса) */
     public static function url(int $page): string
     {
-        return url(Request::path() . '?page=' . max(1, $page));
+        $query = $_GET;
+        unset($query['page']);
+        $query['page'] = max(1, $page);
+        return url(Request::path() . '?' . http_build_query($query));
     }
 }

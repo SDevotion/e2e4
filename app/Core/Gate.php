@@ -6,7 +6,7 @@ namespace App\Core;
 final class Gate
 {
     public const LEVELS = ['none' => 'Нет', 'own' => 'Свои', 'all' => 'Все'];
-    public const GROUPS = ['forum' => 'Форум и модерация', 'admin' => 'Панель управления'];
+    public const GROUPS = ['forum' => 'Форум и модерация', 'moderation' => 'Модерация', 'admin' => 'Панель управления'];
 
     private static ?array $definitions = null;
 

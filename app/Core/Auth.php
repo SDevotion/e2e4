@@ -16,6 +16,13 @@ final class Auth
             return null;
         }
 
+        // Неактивированный по e-mail аккаунт не имеет активной сессии.
+        // Старые записи без поля is_activated считаются активированными.
+        if (array_key_exists('is_activated', $user) && empty($user['is_activated'])) {
+            Session::forget('user_id');
+            return null;
+        }
+
         // Сессии, выданные до смены/сброса пароля, недействительны.
         // У старых сессий и старых записей метка равна 0 — совместимость сохранена.
         if ((int)Session::get('auth_stamp', 0) !== (int)($user['password_changed_at'] ?? 0)) {

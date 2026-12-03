@@ -54,4 +54,16 @@ abstract class Controller
         Session::flash('error', 'Слишком много запросов. Повторите через ' . $wait);
         redirect($redirectTo);
     }
+
+    /** Абсолютная ссылка для письма: site_url из настроек почты либо автоопределение */
+    protected static function absoluteUrl(string $path, array $settings): string
+    {
+        $base = trim((string)($settings['site_url'] ?? ''));
+        if ($base !== '') return rtrim($base, '/') . '/' . ltrim($path, '/');
+
+        $https = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off')
+            || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+        $host = (string)($_SERVER['HTTP_HOST'] ?? 'localhost');
+        return ($https ? 'https://' : 'http://') . $host . url($path);
+    }
 }
