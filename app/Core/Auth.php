@@ -15,6 +15,14 @@ final class Auth
             Session::forget('user_id');
             return null;
         }
+
+        // Сессии, выданные до смены/сброса пароля, недействительны.
+        // У старых сессий и старых записей метка равна 0 — совместимость сохранена.
+        if ((int)Session::get('auth_stamp', 0) !== (int)($user['password_changed_at'] ?? 0)) {
+            Session::forget('user_id');
+            Session::forget('auth_stamp');
+            return null;
+        }
         return $user;
     }
 
@@ -32,11 +40,13 @@ final class Auth
     {
         Session::regenerate();
         Session::put('user_id', (int)$user['id']);
+        Session::put('auth_stamp', (int)($user['password_changed_at'] ?? 0));
     }
 
     public static function logout(): void
     {
         Session::forget('user_id');
+        Session::forget('auth_stamp');
         Session::regenerate();
     }
 }

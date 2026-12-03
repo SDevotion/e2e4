@@ -98,9 +98,48 @@ final class Installer
             rename($file, $file . '.bak');
         }
 
+        self::backfillUserCounters();
+
         if (!is_file(STORAGE_PATH . '/stats.json')) {
             Stats::rebuildAll();
         }
+    }
+
+    /**
+     * Разовый пересчёт счётчиков тем/сообщений у существующих пользователей.
+     * Дальше счётчики ведутся инкрементально в Topic/Post.
+     */
+    private static function backfillUserCounters(): void
+    {
+        $index = FileDB::jsonRead('users/index');
+        if (!empty($index['counters_ready'])) return;
+
+        $topics = [];
+        $posts = [];
+        $nextId = (int)(FileDB::jsonRead('topics/meta')['next_id'] ?? 0);
+        for ($id = 1; $id <= $nextId; $id++) {
+            $topic = FileDB::recordGet('topics', $id);
+            if (!$topic) continue;
+            $authorId = (int)$topic['author_id'];
+            $topics[$authorId] = ($topics[$authorId] ?? 0) + 1;
+            foreach (FileDB::logRead('posts/topic_' . $id) as $row) {
+                $postAuthor = (int)$row['author_id'];
+                $posts[$postAuthor] = ($posts[$postAuthor] ?? 0) + 1;
+            }
+        }
+
+        foreach (array_map('intval', $index['ids'] ?? []) as $userId) {
+            $t = (int)($topics[$userId] ?? 0);
+            $p = (int)($posts[$userId] ?? 0);
+            FileDB::mutate('users/' . $userId, function (array &$data) use ($t, $p): void {
+                $data['topics_count'] = $t;
+                $data['posts_count'] = $p;
+            });
+        }
+
+        FileDB::mutate('users/index', function (array &$data): void {
+            $data['counters_ready'] = true;
+        });
     }
 
     private static function ensureRoles(): void
@@ -185,7 +224,7 @@ final class Installer
 
     private static function welcomeBody(): string
     {
-        return <<<'MD'
+        $body = <<<'MD'
 Это форум с **файловой базой данных**: никакой MySQL — только `.json`, `.jsonl` и `.md` файлы.
 
 ## Что уже умеет форум
@@ -197,13 +236,14 @@ final class Installer
 
 ## Пример кода
 
-```php
+@@FENCE@@php
 echo 'Привет, форум!';
-```
+@@FENCE@@
 
 > Совет: в редакторе есть предпросмотр — кнопка с глазом на панели.
 
 Синтаксис: [Markdown Guide](https://www.markdownguide.org/basic-syntax/).
 MD;
+        return str_replace('@@FENCE@@', str_repeat(chr(96), 3), $body);
     }
 }
