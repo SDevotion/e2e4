@@ -7,7 +7,7 @@
         <span class="badge badge--blocked">отправка выключена</span>
     <?php endif; ?>
 </div>
-<p class="muted">SMTP-сервер, с которого форум отправляет письма для восстановления пароля.</p>
+<p class="muted">SMTP-сервер, с которого форум отправляет письма активации аккаунтов и восстановления пароля.</p>
 
 <section class="card form-card form-card--wide">
     <form method="post" action="<?= url('/admin/mail') ?>">
@@ -20,7 +20,7 @@
                     <?= ($hasOld ? old('enabled') === '1' : !empty($settings['enabled'])) ? 'checked' : '' ?>>
                 Отправка писем включена
             </label>
-            <small class="muted">Пока выключено, восстановление пароля по e-mail недоступно.</small>
+            <small class="muted">Когда включено, новые аккаунты требуют активации по e-mail. Пока выключено — аккаунты активны сразу, восстановление пароля по e-mail недоступно.</small>
         </div>
 
         <div class="field">
@@ -61,7 +61,7 @@
         <div class="field">
             <label for="from_email">Адрес отправителя</label>
             <input id="from_email" type="email" name="from_email" value="<?= old('from_email', $settings['from_email']) ?>" placeholder="noreply@example.com">
-            <small class="muted">С этого адреса будут приходить письма восстановления.</small>
+            <small class="muted">С этого адреса будут приходить письма активации и восстановления.</small>
         </div>
 
         <div class="field">

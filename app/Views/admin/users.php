@@ -14,10 +14,12 @@
             <td class="muted"><?= format_date((int)$u['created_at']) ?></td>
             <td><span class="badge badge--role"><?= e(role_label($u['role'] ?? 'user')) ?></span></td>
             <td>
-                <?php if (empty($u['is_blocked'])): ?>
-                    <span class="badge badge--ok">активен</span>
-                <?php else: ?>
+                <?php if (!empty($u['is_blocked'])): ?>
                     <span class="badge badge--blocked">заблокирован</span>
+                <?php elseif (!\App\Models\User::isActivated($u)): ?>
+                    <span class="badge badge--blocked">не активирован</span>
+                <?php else: ?>
+                    <span class="badge badge--ok">активен</span>
                 <?php endif; ?>
             </td>
             <td>
@@ -25,6 +27,12 @@
                     <span class="muted">—</span>
                 <?php else: ?>
                     <div class="row-actions">
+                        <?php if (!\App\Models\User::isActivated($u)): ?>
+                            <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/activate') ?>" class="inline-form">
+                                <?= csrf_field() ?>
+                                <button class="btn btn--ghost btn--sm" type="submit">Активировать</button>
+                            </form>
+                        <?php endif; ?>
                         <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/role') ?>" class="inline-form">
                             <?= csrf_field() ?>
                             <select name="role">
@@ -42,6 +50,11 @@
                                 <?= empty($u['is_blocked']) ? 'Блок' : 'Разблок' ?>
                             </button>
                         </form>
+                        <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/delete') ?>" class="inline-form"
+                              onsubmit="return confirm('Удалить пользователя <?= e($u['username']) ?>? Вместе с ним безвозвратно удалятся его темы (<?= (int)($u['topics_count'] ?? 0) ?> шт.), сообщения (<?= (int)($u['posts_count'] ?? 0) ?> шт.) и все связанные данные. Действие необратимо.')">
+                            <?= csrf_field() ?>
+                            <button class="btn btn--danger btn--sm" type="submit">Удалить</button>
+                        </form>
                     </div>
                 <?php endif; ?>
             </td>
@@ -52,4 +65,4 @@
 </div>
 
 <?= paginate_links($pagination) ?>
-<p class="muted">Собственную роль и статус менять нельзя — защита от случайной потери доступа.</p>
+<p class="muted">Действия над собственным аккаунтом запрещены — защита от случайной потери доступа. Удаление пользователя каскадно удаляет его темы и сообщения.</p>
