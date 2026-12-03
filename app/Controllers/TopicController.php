@@ -1,0 +1,183 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Controllers;
+
+use App\Core\Auth;
+use App\Core\Controller;
+use App\Core\Paginator;
+use App\Core\Request;
+use App\Core\Session;
+use App\Core\ViewCounter;
+use App\Models\Category;
+use App\Models\Post;
+use App\Models\Section;
+use App\Models\Topic;
+use App\Models\User;
+
+final class TopicController extends Controller
+{
+    public function show(string $id): void
+    {
+        $topic = Topic::find((int)$id);
+        if (!$topic) $this->abort(404, 'Тема не найдена.');
+        $section = Section::find((int)$topic['section_id']);
+        if (!$section) $this->abort(404, 'Раздел темы не найден.');
+
+        ViewCounter::touch((int)$id);
+        $result = Post::page((int)$id, Paginator::currentPage());
+
+        $authorIds = [(int)$topic['author_id']];
+        foreach ($result['items'] as $post) {
+            $authorIds[] = (int)$post['author_id'];
+            if (!empty($post['updated_by'])) $authorIds[] = (int)$post['updated_by'];
+        }
+
+        $this->view('topic/show', [
+            'title'          => $topic['title'],
+            'topic'          => $topic,
+            'section'        => $section,
+            'posts'          => $result['items'],
+            'pagination'     => $result,
+            'views'          => ViewCounter::get((int)$id),
+            'users'          => User::mapFor($authorIds),
+            'moveCategories' => Category::all(),
+            'moveSections'   => Section::grouped(),
+        ]);
+    }
+
+    public function create(string $id): void
+    {
+        $this->requirePermission('post.create');
+        $this->requirePermission('topic.create');
+
+        $section = Section::find((int)$id);
+        if (!$section) $this->abort(404, 'Раздел не найден.');
+
+        $this->view('topic/create', ['title' => 'Новая тема', 'section' => $section]);
+    }
+
+    public function store(string $id): void
+    {
+        $this->requirePermission('post.create');
+        $this->requirePermission('topic.create');
+        $this->throttle('topic.create', 5, 300, '/section/' . $id . '/new-topic', (string)Auth::id());
+
+        $section = Section::find((int)$id);
+        if (!$section) $this->abort(404, 'Раздел не найден.');
+
+        $title = trim(Request::input('title'));
+        $body  = rtrim(Request::input('body'));
+
+        $errors = [];
+        if (mb_strlen($title) < 3 || mb_strlen($title) > 150) $errors[] = 'Заголовок: от 3 до 150 символов.';
+        if (mb_strlen(trim($body)) < 2)                       $errors[] = 'Напишите текст сообщения.';
+        if (mb_strlen($body) > Post::MAX_BODY)                $errors[] = 'Сообщение слишком длинное: максимум ' . Post::MAX_BODY . ' символов.';
+
+        if ($errors) {
+            foreach ($errors as $error) Session::flash('error', $error);
+            Session::flashOld(['title' => $title, 'body' => $body]);
+            redirect('/section/' . $section['id'] . '/new-topic');
+        }
+
+        $topic = Topic::create((int)$section['id'], Auth::id(), $title);
+        Post::create((int)$topic['id'], Auth::id(), $body);
+        Topic::onNewPost((int)$topic['id'], Auth::id());
+
+        Session::flash('success', 'Тема создана.');
+        redirect('/topic/' . $topic['id']);
+    }
+
+    public function reply(string $id): void
+    {
+        $this->requirePermission('post.create');
+        $this->throttle('post.create', 10, 60, '/topic/' . $id, (string)Auth::id());
+
+        $topic = Topic::find((int)$id);
+        if (!$topic) $this->abort(404, 'Тема не найдена.');
+
+        if (!empty($topic['is_closed'])) {
+            Session::flash('error', 'Тема закрыта для ответов.');
+            redirect('/topic/' . $topic['id']);
+        }
+
+        $body = rtrim(Request::input('body'));
+        if (mb_strlen(trim($body)) < 2) {
+            Session::flash('error', 'Напишите текст сообщения.');
+            Session::flashOld(['body' => $body]);
+            redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
+        }
+        if (mb_strlen($body) > Post::MAX_BODY) {
+            Session::flash('error', 'Сообщение слишком длинное: максимум ' . Post::MAX_BODY . ' символов.');
+            Session::flashOld(['body' => mb_substr($body, 0, Post::MAX_BODY)]);
+            redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
+        }
+
+        $post = Post::create((int)$topic['id'], Auth::id(), $body);
+        Topic::onNewPost((int)$topic['id'], Auth::id());
+
+        Session::flash('success', 'Сообщение добавлено.');
+        redirect(topic_url((int)$topic['id'], Post::pages((int)$topic['id']), 'post-' . (int)$post['id']));
+    }
+
+    public function pin(string $id): void
+    {
+        $this->moderate($id, 'is_pinned', 'topic.pin');
+    }
+
+    public function close(string $id): void
+    {
+        $this->moderate($id, 'is_closed', 'topic.close');
+    }
+
+    public function move(string $id): void
+    {
+        $this->requirePermission('topic.move');
+
+        $topic = Topic::find((int)$id);
+        if (!$topic) $this->abort(404, 'Тема не найдена.');
+
+        $sectionId = (int)Request::input('section_id', '0');
+        $section = Section::find($sectionId);
+        if (!$section) {
+            Session::flash('error', 'Раздел не найден.');
+            redirect('/topic/' . $id);
+        }
+        if ($sectionId === (int)$topic['section_id']) {
+            Session::flash('error', 'Тема уже находится в этом разделе.');
+            redirect('/topic/' . $id);
+        }
+
+        Topic::moveTo((int)$id, $sectionId);
+        Session::flash('success', 'Тема перемещена в раздел «' . $section['title'] . '».');
+        redirect('/topic/' . $id);
+    }
+
+    public function delete(string $id): void
+    {
+        $topic = Topic::find((int)$id);
+        if (!$topic) $this->abort(404, 'Тема не найдена.');
+
+        $this->requirePermissionFor('topic.delete', (int)$topic['author_id']);
+
+        $section = Section::find((int)$topic['section_id']);
+        Topic::delete((int)$id);
+
+        Session::flash('success', 'Тема «' . $topic['title'] . '» удалена вместе с сообщениями.');
+        redirect($section ? '/section/' . $section['id'] : '/');
+    }
+
+    private function moderate(string $id, string $flag, string $permission): void
+    {
+        $this->requirePermission($permission);
+        if (!Topic::find((int)$id)) $this->abort(404, 'Тема не найдена.');
+
+        $topic = Topic::toggleFlag((int)$id, $flag);
+        $messages = [
+            'is_pinned' => $topic['is_pinned'] ? 'Тема закреплена.' : 'Тема откреплена.',
+            'is_closed' => $topic['is_closed'] ? 'Тема закрыта.' : 'Тема открыта.',
+        ];
+        Session::flash('success', $messages[$flag]);
+        redirect('/topic/' . $id);
+    }
+}
