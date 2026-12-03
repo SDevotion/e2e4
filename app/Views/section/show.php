@@ -16,14 +16,24 @@
     <?php if (!$topics): ?>
         <div class="empty">В этом разделе пока нет тем. Будьте первым!</div>
     <?php else: ?>
-        <?php foreach ($topics as $t): ?>
+        <?php foreach ($topics as $t):
+            $authorId = (int)$t['author_id'];
+            $author = $users[$authorId] ?? null;
+            $lastUserId = (int)$t['last_post_user_id'];
+            $lastUser = $users[$lastUserId] ?? null;
+        ?>
         <div class="topic-row">
             <div class="topic-row__main">
                 <?php if (!empty($t['is_pinned'])): ?><span class="badge badge--pin" title="Закреплена">📌</span><?php endif; ?>
                 <?php if (!empty($t['is_closed'])): ?><span class="badge" title="Закрыта">🔒</span><?php endif; ?>
                 <a class="topic-row__title" href="<?= url('/topic/' . $t['id']) ?>"><?= e($t['title']) ?></a>
                 <div class="muted">
-                    от <?= e($users[(int)$t['author_id']]['username'] ?? '—') ?>
+                    от
+                    <?php if ($author): ?>
+                        <a href="<?= url('/user/' . $authorId) ?>"><?= e($author['username']) ?></a>
+                    <?php else: ?>
+                        —
+                    <?php endif; ?>
                     · <?= format_date((int)$t['created_at']) ?>
                 </div>
             </div>
@@ -33,7 +43,16 @@
             </div>
             <div class="topic-row__last muted">
                 <?= format_date((int)$t['last_post_at']) ?><br>
-                <?= e($users[(int)$t['last_post_user_id']]['username'] ?? '—') ?>
+                <?php if ($lastUser): ?>
+                    <a class="user-chip" href="<?= url('/user/' . $lastUserId) ?>" title="Профиль пользователя">
+                        <span class="avatar avatar--sm" style="<?= avatar_style($lastUser['username']) ?>">
+                            <?= e(mb_strtoupper(mb_substr($lastUser['username'], 0, 1))) ?>
+                        </span>
+                        <span class="user-chip__name"><?= e($lastUser['username']) ?></span>
+                    </a>
+                <?php else: ?>
+                    —
+                <?php endif; ?>
             </div>
         </div>
         <?php endforeach; ?>
