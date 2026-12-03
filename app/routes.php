@@ -1,0 +1,58 @@
+<?php
+declare(strict_types=1);
+
+/** @var App\Core\Router $router */
+
+$router->get('/', 'HomeController@index');
+
+$router->get('/login',     'AuthController@loginForm');
+$router->post('/login',    'AuthController@login');
+$router->get('/register',  'AuthController@registerForm');
+$router->post('/register', 'AuthController@register');
+$router->post('/logout',   'AuthController@logout');
+
+$router->get('/section/{id}',            'SectionController@show');
+$router->get('/section/{id}/new-topic',  'TopicController@create');
+$router->post('/section/{id}/new-topic', 'TopicController@store');
+
+$router->get('/topic/{id}',        'TopicController@show');
+$router->post('/topic/{id}/reply', 'TopicController@reply');
+
+// ---- Модерация тем ----
+$router->post('/topic/{id}/pin',    'TopicController@pin');
+$router->post('/topic/{id}/close',  'TopicController@close');
+$router->post('/topic/{id}/move',   'TopicController@move');
+$router->post('/topic/{id}/delete', 'TopicController@delete');
+
+// ---- Сообщения ----
+$router->get('/topic/{topicId}/post/{postId}/edit',    'PostController@edit');
+$router->post('/topic/{topicId}/post/{postId}/edit',   'PostController@update');
+$router->post('/topic/{topicId}/post/{postId}/delete', 'PostController@delete');
+
+// ---- Админка ----
+$router->get('/admin', 'Admin/DashboardController@index');
+
+$router->get('/admin/users',             'Admin/UserController@index');
+$router->post('/admin/users/{id}/role',  'Admin/UserController@role');
+$router->post('/admin/users/{id}/block', 'Admin/UserController@block');
+
+$router->get('/admin/roles',              'Admin/RoleController@index');
+$router->get('/admin/roles/new',          'Admin/RoleController@create');
+$router->post('/admin/roles/new',         'Admin/RoleController@store');
+$router->get('/admin/roles/{id}/edit',    'Admin/RoleController@edit');
+$router->post('/admin/roles/{id}/edit',   'Admin/RoleController@update');
+$router->post('/admin/roles/{id}/delete', 'Admin/RoleController@delete');
+
+$router->get('/admin/categories',              'Admin/CategoryController@index');
+$router->get('/admin/categories/new',          'Admin/CategoryController@create');
+$router->post('/admin/categories/new',         'Admin/CategoryController@store');
+$router->get('/admin/categories/{id}/edit',    'Admin/CategoryController@edit');
+$router->post('/admin/categories/{id}/edit',   'Admin/CategoryController@update');
+$router->post('/admin/categories/{id}/delete', 'Admin/CategoryController@delete');
+
+$router->get('/admin/sections',              'Admin/SectionController@index');
+$router->get('/admin/sections/new',          'Admin/SectionController@create');
+$router->post('/admin/sections/new',         'Admin/SectionController@store');
+$router->get('/admin/sections/{id}/edit',    'Admin/SectionController@edit');
+$router->post('/admin/sections/{id}/edit',   'Admin/SectionController@update');
+$router->post('/admin/sections/{id}/delete', 'Admin/SectionController@delete');
