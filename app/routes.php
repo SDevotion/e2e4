@@ -11,6 +11,11 @@ $router->get('/register',  'AuthController@registerForm');
 $router->post('/register', 'AuthController@register');
 $router->post('/logout',   'AuthController@logout');
 
+// ---- Активация аккаунта по e-mail ----
+$router->get('/activate',         'ActivationController@form');
+$router->post('/activate/resend', 'ActivationController@resend');
+$router->get('/activate/{token}', 'ActivationController@activate');
+
 // ---- Восстановление пароля ----
 $router->get('/forgot-password',        'PasswordResetController@requestForm');
 $router->post('/forgot-password',       'PasswordResetController@sendLink');
@@ -22,6 +27,20 @@ $router->get('/profile',           'ProfileController@edit');
 $router->post('/profile',          'ProfileController@update');
 $router->post('/profile/password', 'ProfileController@password');
 $router->get('/user/{id}',         'ProfileController@show');
+
+// ---- Жалобы ----
+$router->get('/report/topic/{id}',  'ReportController@topicForm');
+$router->post('/report/topic/{id}', 'ReportController@topicStore');
+$router->get('/report/user/{id}',   'ReportController@userForm');
+$router->post('/report/user/{id}',  'ReportController@userStore');
+$router->get('/report/post/{topicId}/{postId}',  'ReportController@postForm');
+$router->post('/report/post/{topicId}/{postId}', 'ReportController@postStore');
+
+// ---- Панель модерации ----
+$router->get('/moderation',                    'ModerationController@index');
+$router->get('/moderation/log',                'ModerationController@log');
+$router->post('/moderation/report/{id}/accept','ModerationController@accept');
+$router->post('/moderation/report/{id}/reject','ModerationController@reject');
 
 // ---- Непрочитанное ----
 $router->get('/unread',           'UnreadController@index');
@@ -48,9 +67,11 @@ $router->post('/topic/{topicId}/post/{postId}/delete', 'PostController@delete');
 // ---- Админка ----
 $router->get('/admin', 'Admin/DashboardController@index');
 
-$router->get('/admin/users',             'Admin/UserController@index');
-$router->post('/admin/users/{id}/role',  'Admin/UserController@role');
-$router->post('/admin/users/{id}/block', 'Admin/UserController@block');
+$router->get('/admin/users',                'Admin/UserController@index');
+$router->post('/admin/users/{id}/role',     'Admin/UserController@role');
+$router->post('/admin/users/{id}/block',    'Admin/UserController@block');
+$router->post('/admin/users/{id}/activate', 'Admin/UserController@activate');
+$router->post('/admin/users/{id}/delete',   'Admin/UserController@delete');
 
 $router->get('/admin/roles',              'Admin/RoleController@index');
 $router->get('/admin/roles/new',          'Admin/RoleController@create');
