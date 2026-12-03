@@ -1,0 +1,172 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Models;
+
+use App\Core\FileDB;
+use App\Core\Paginator;
+
+/**
+ * Темы: запись на файл + append-only индекс раздела.
+ * Список раздела берётся из кэша нарезки (15 строк), а не разбором всего индекса.
+ */
+final class Topic
+{
+    private const DIR = 'topics';
+    private const META = 'topics/meta';
+
+    private static function indexName(int $sectionId): string
+    {
+        return 'topics/section_' . $sectionId;
+    }
+
+    private static function indexRow(array $topic): array
+    {
+        return [
+            'id'           => (int)$topic['id'],
+            'last_post_at' => (int)$topic['last_post_at'],
+            'is_pinned'    => !empty($topic['is_pinned']),
+            'posts_count'  => (int)$topic['posts_count'],
+        ];
+    }
+
+    public static function find(int $id): ?array
+    {
+        return FileDB::recordGet(self::DIR, $id);
+    }
+
+    public static function forSection(int $sectionId, int $page): array
+    {
+        $result = FileDB::logSlice(
+            self::indexName($sectionId),
+            $page,
+            Paginator::PER_PAGE,
+            fn (array $a, array $b): int =>
+                ((int)!empty($b['is_pinned']) <=> (int)!empty($a['is_pinned']))
+                ?: ((int)$b['last_post_at'] <=> (int)$a['last_post_at'])
+                ?: ((int)$b['id'] <=> (int)$a['id']),
+            'topic'
+        );
+
+        $items = [];
+        foreach ($result['items'] as $row) {
+            $topic = self::find((int)$row['id']);
+            if ($topic) $items[] = $topic;
+        }
+        $result['items'] = $items;
+        return $result;
+    }
+
+    public static function create(int $sectionId, int $authorId, string $title): array
+    {
+        $id = FileDB::mutate(self::META, function (array &$meta): int {
+            $meta['next_id'] = (int)($meta['next_id'] ?? 0) + 1;
+            return (int)$meta['next_id'];
+        });
+
+        $topic = [
+            'id'                => $id,
+            'section_id'        => $sectionId,
+            'author_id'         => $authorId,
+            'title'             => $title,
+            'created_at'        => time(),
+            'last_post_at'      => time(),
+            'last_post_user_id' => $authorId,
+            'posts_count'       => 0,
+            'is_pinned'         => false,
+            'is_closed'         => false,
+        ];
+        FileDB::recordPut(self::DIR, $id, $topic);
+        FileDB::logAppend(self::indexName($sectionId), self::indexRow($topic));
+        Stats::onTopicCreated($topic);
+        return $topic;
+    }
+
+    public static function onNewPost(int $topicId, int $userId): void
+    {
+        if (!self::find($topicId)) return;
+
+        $topic = FileDB::mutate(self::DIR . '/' . $topicId, function (array &$data) use ($userId): array {
+            $data['posts_count'] = (int)$data['posts_count'] + 1;
+            $data['last_post_at'] = time();
+            $data['last_post_user_id'] = $userId;
+            return $data;
+        });
+
+        FileDB::logAppend(self::indexName((int)$topic['section_id']), self::indexRow($topic));
+        Stats::onNewPost($topic);
+    }
+
+    public static function toggleFlag(int $id, string $flag): ?array
+    {
+        if (!in_array($flag, ['is_pinned', 'is_closed'], true)) return null;
+        if (!self::find($id)) return null;
+
+        $topic = FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($flag): array {
+            $data[$flag] = empty($data[$flag]);
+            return $data;
+        });
+        FileDB::logAppend(self::indexName((int)$topic['section_id']), self::indexRow($topic));
+        return $topic;
+    }
+
+    public static function moveTo(int $id, int $sectionId): ?array
+    {
+        $topic = self::find($id);
+        if (!$topic) return null;
+        $from = (int)$topic['section_id'];
+
+        $topic = FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($sectionId): array {
+            $data['section_id'] = $sectionId;
+            return $data;
+        });
+
+        FileDB::logAppend(self::indexName($from), ['id' => $id, 'deleted' => true]);
+        FileDB::logAppend(self::indexName($sectionId), self::indexRow($topic));
+        Stats::onTopicMoved($topic, $from);
+        return $topic;
+    }
+
+    public static function refreshAfterDelete(int $topicId): void
+    {
+        if (!self::find($topicId)) return;
+
+        $rows = FileDB::logRead('posts/topic_' . $topicId);
+        usort($rows, fn (array $a, array $b): int => (int)$a['id'] <=> (int)$b['id']);
+        $last = $rows !== [] ? $rows[count($rows) - 1] : null;
+
+        $topic = FileDB::mutate(self::DIR . '/' . $topicId, function (array &$data) use ($rows, $last): array {
+            $data['posts_count'] = count($rows);
+            $data['last_post_at'] = $last ? (int)$last['created_at'] : (int)$data['created_at'];
+            $data['last_post_user_id'] = $last ? (int)$last['author_id'] : (int)$data['author_id'];
+            return $data;
+        });
+
+        FileDB::logAppend(self::indexName((int)$topic['section_id']), self::indexRow($topic));
+        Stats::onTopicChanged($topic);
+    }
+
+    public static function delete(int $id): bool
+    {
+        $topic = self::find($id);
+        if (!$topic) return false;
+
+        FileDB::recordDelete(self::DIR, $id);
+        FileDB::logAppend(self::indexName((int)$topic['section_id']), ['id' => $id, 'deleted' => true]);
+        FileDB::logDelete('posts/topic_' . $id);
+        FileDB::jsonDelete('posts/meta_' . $id);
+        FileDB::deleteDir('posts/topic_' . $id);
+        FileDB::jsonDelete('views/topic_' . $id);
+        Stats::onTopicDeleted($topic);
+        return true;
+    }
+
+    public static function countBySection(int $sectionId): int
+    {
+        return count(FileDB::logRead(self::indexName($sectionId)));
+    }
+
+    public static function count(): int { return Stats::totals()['topics']; }
+    public static function totalPosts(): int { return Stats::totals()['posts']; }
+    public static function recent(int $limit = 5): array { return Stats::recent($limit); }
+}
