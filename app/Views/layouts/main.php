@@ -13,6 +13,7 @@
         <a class="logo" href="<?= url('/') ?>">💬 <span>Форум</span></a>
         <nav class="topbar__nav">
             <?php if (auth_check()): ?>
+                <a class="btn btn--ghost" href="<?= url('/unread') ?>">📬 Непрочитанные</a>
                 <?php if (can('admin.access')): ?>
                     <a class="btn btn--ghost" href="<?= url('/admin') ?>">⚙ Админка</a>
                 <?php endif; ?>
