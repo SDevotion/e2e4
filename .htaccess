@@ -1,0 +1,21 @@
+Options -Indexes
+
+RewriteEngine On
+
+# 1) Служебные папки наружу не отдаём
+RewriteRule ^(app|storage)(/|$) - [F]
+
+# 2) Старые адреса /public/... → чистые /... (только исходные запросы, не внутренние)
+RewriteCond %{ENV:REDIRECT_STATUS} ^$
+RewriteRule ^public(?:/(.*))?$ /$1 [R=301,L]
+
+# 3) Уже переписанное в public/ повторно не трогаем (защита от цикла)
+RewriteRule ^public/ - [L]
+
+# 4) Реально существующие файлы/папки в public/ (css, js) отдаём напрямую
+RewriteCond %{DOCUMENT_ROOT}/public/$1 -f [OR]
+RewriteCond %{DOCUMENT_ROOT}/public/$1 -d
+RewriteRule ^(.+)$ public/$1 [L]
+
+# 5) Всё остальное — во фронт-контроллер форума
+RewriteRule ^ public/index.php [L]
