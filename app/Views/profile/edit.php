@@ -16,8 +16,8 @@
         </div>
         <div class="field">
             <label for="email">E-mail</label>
-            <input id="email" type="email" name="email" value="<?= old('email', (string)$user['email']) ?>" required>
-            <small class="muted">Используется для восстановления пароля. Другим пользователям не показывается.</small>
+            <input id="email" type="email" value="<?= e($user['email']) ?>" disabled>
+            <small class="muted">E-mail изменить нельзя. Используется для активации и восстановления пароля; другим пользователям не показывается.</small>
         </div>
         <div class="field">
             <label for="location">Город</label>
