@@ -79,6 +79,13 @@ final class Reads
         return $count;
     }
 
+    /** Удаление всех меток пользователя (при удалении аккаунта) */
+    public static function forgetForUser(int $userId): void
+    {
+        if ($userId <= 0) return;
+        FileDB::jsonDelete(self::file($userId));
+    }
+
     /** Темы с непрочитанными сообщениями, свежие сверху */
     public static function unreadTopics(int $userId): array
     {

@@ -131,6 +131,21 @@ final class Topic
         return $topic;
     }
 
+    /** Переименование темы (при редактировании первого сообщения) */
+    public static function rename(int $id, string $title): ?array
+    {
+        if (!self::find($id)) return null;
+
+        $topic = FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($title): array {
+            $data['title'] = $title;
+            return $data;
+        });
+
+        // Индекс раздела заголовок не хранит; обновляем статистику «последних тем»
+        Stats::onTopicChanged($topic);
+        return $topic;
+    }
+
     public static function refreshAfterDelete(int $topicId): void
     {
         if (!self::find($topicId)) return;
@@ -169,6 +184,7 @@ final class Topic
         FileDB::jsonDelete('posts/meta_' . $id);
         FileDB::deleteDir('posts/topic_' . $id);
         FileDB::jsonDelete('views/topic_' . $id);
+        Report::forgetForTopic($id);
         Stats::onTopicDeleted($topic);
 
         User::adjustCounters((int)$topic['author_id'], -1, 0);

@@ -120,6 +120,7 @@ final class Post
         FileDB::logAppend(self::log($topicId), ['id' => $postId, 'deleted' => true]);
         FileDB::deleteFile(self::body($topicId, $postId));
         FileDB::deleteFile(self::html($topicId, $postId));
+        Report::forgetForPost($topicId, $postId);
         User::adjustCounters($authorId, 0, -1);
         return true;
     }

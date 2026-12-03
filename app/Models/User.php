@@ -5,6 +5,7 @@ namespace App\Models;
 
 use App\Core\FileDB;
 use App\Core\Paginator;
+use App\Core\RateLimiter;
 
 /**
  * Пользователи: запись на файл (O(1) чтение для Auth) + индекс name/email→id.
@@ -43,7 +44,7 @@ final class User
         return $id === null ? null : self::find((int)$id);
     }
 
-    public static function create(string $username, string $email, string $password): array
+    public static function create(string $username, string $email, string $password, bool $isActivated = true): array
     {
         $id = FileDB::mutate(self::INDEX, function (array &$index) use ($username, $email): int {
             $id = (int)($index['next_id'] ?? 0) + 1;
@@ -62,6 +63,7 @@ final class User
             'password_hash' => password_hash($password, PASSWORD_DEFAULT),
             'role'          => 'user',
             'is_blocked'    => false,
+            'is_activated'  => $isActivated,
             'created_at'    => time(),
             'about'         => '',
             'location'      => '',
@@ -72,6 +74,12 @@ final class User
         ];
         FileDB::recordPut(self::DIR, $id, $user);
         return $user;
+    }
+
+    /** Активирован ли аккаунт. Старые записи без поля is_activated считаем активированными */
+    public static function isActivated(array $user): bool
+    {
+        return !array_key_exists('is_activated', $user) || !empty($user['is_activated']);
     }
 
     public static function setRole(int $id, string $role): ?array
@@ -102,30 +110,27 @@ final class User
         });
     }
 
-    /** Данные профиля: e-mail (с поддержкой индекса by_email), город, сайт, «о себе» */
+    /** Активация по e-mail (или вручную администратором) */
+    public static function setActivated(int $id, bool $activated): ?array
+    {
+        if (!self::find($id)) return null;
+        return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($activated): array {
+            $data['is_activated'] = $activated;
+            return $data;
+        });
+    }
+
+    /** Данные профиля: город, сайт, «о себе». Имя и e-mail неизменяемы */
     public static function updateProfile(int $id, array $fields): ?array
     {
-        $user = self::find($id);
-        if (!$user) return null;
+        if (!self::find($id)) return null;
 
-        $email = mb_strtolower(trim((string)$fields['email']));
-        $oldEmail = mb_strtolower((string)$user['email']);
-
-        $updated = FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($fields, $email): array {
-            $data['email']    = $email;
+        return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($fields): array {
             $data['location'] = (string)$fields['location'];
             $data['website']  = (string)$fields['website'];
             $data['about']    = (string)$fields['about'];
             return $data;
         });
-
-        if ($email !== $oldEmail) {
-            FileDB::mutate(self::INDEX, function (array &$index) use ($email, $oldEmail, $id): void {
-                unset($index['by_email'][$oldEmail]);
-                $index['by_email'][$email] = $id;
-            });
-        }
-        return $updated;
     }
 
     /** Смена пароля. Метка password_changed_at гасит все сессии со старым паролем */
@@ -137,6 +142,69 @@ final class User
             $data['password_changed_at'] = time();
             return $data;
         });
+    }
+
+    /**
+     * Полное удаление аккаунта со всем контентом:
+     * - темы пользователя удаляются целиком (вместе с чужими ответами в них);
+     * - его сообщения в чужих темах удаляются поштучно, темы пересчитываются;
+     * - затем чистятся личные файлы (прочитанное, токены, лимиты, жалобы),
+     *   запись пользователя и индексы name/email/role_counts.
+     * Статистика разделов и счётчики других авторов поддерживаются
+     * инкрементально внутри Topic::delete / Post::delete.
+     */
+    public static function delete(int $id): bool
+    {
+        $user = self::find($id);
+        if (!$user) return false;
+
+        // Контент удаляем до записи пользователя: при сбое посередине
+        // не останется тем/сообщений без автора
+        $nextTopicId = (int)(FileDB::jsonRead('topics/meta')['next_id'] ?? 0);
+        for ($topicId = 1; $topicId <= $nextTopicId; $topicId++) {
+            $topic = Topic::find($topicId);
+            if (!$topic) continue;
+
+            if ((int)$topic['author_id'] === $id) {
+                Topic::delete($topicId);
+                continue;
+            }
+
+            $touched = false;
+            foreach (Post::rows($topicId) as $row) {
+                if ((int)$row['author_id'] === $id) {
+                    Post::delete($topicId, (int)$row['id']);
+                    $touched = true;
+                }
+            }
+            if ($touched) Topic::refreshAfterDelete($topicId);
+        }
+
+        // Личные файлы: метки прочитанного, токены восстановления/активации,
+        // жалобы, счётчики лимитов, привязанные к id пользователя
+        Reads::forgetForUser($id);
+        PasswordReset::forgetForUser($id);
+        EmailVerification::forgetForUser($id);
+        Report::forgetForUser($id);
+        foreach (['topic.create', 'post.create', 'post.edit', 'profile.update', 'profile.password', 'unread.markAll', 'mail.test'] as $action) {
+            RateLimiter::clear($action, (string)$id);
+        }
+
+        // Индексы: id не переиспользуется (next_id не трогаем)
+        FileDB::mutate(self::INDEX, function (array &$index) use ($user, $id): void {
+            $index['ids'] = array_values(array_filter(
+                array_map('intval', $index['ids'] ?? []),
+                fn (int $existing): bool => $existing !== $id
+            ));
+            $nameKey = mb_strtolower((string)$user['username']);
+            $emailKey = mb_strtolower((string)$user['email']);
+            if ((int)($index['by_name'][$nameKey] ?? 0) === $id) unset($index['by_name'][$nameKey]);
+            if ((int)($index['by_email'][$emailKey] ?? 0) === $id) unset($index['by_email'][$emailKey]);
+            $role = (string)($user['role'] ?? 'user');
+            $index['role_counts'][$role] = max(0, (int)($index['role_counts'][$role] ?? 0) - 1);
+        });
+        FileDB::recordDelete(self::DIR, $id);
+        return true;
     }
 
     /** Инкрементальные счётчики профиля (вызывается из Topic/Post) */
