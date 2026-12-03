@@ -1,0 +1,239 @@
+:root {
+    --bg: #f3f5f9; --card: #ffffff; --border: #e3e8ef;
+    --text: #1c2430; --muted: #64748b;
+    --primary: #4f46e5; --primary-dark: #4338ca;
+    --radius: 12px;
+}
+* { box-sizing: border-box; }
+body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.55 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+a { color: var(--primary); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1, h2, h3 { line-height: 1.25; }
+.container { max-width: 1080px; margin: 0 auto; padding: 0 16px; }
+.muted { color: var(--muted); font-size: 13px; }
+.inline { display: inline; }
+
+/* Шапка */
+.topbar { position: sticky; top: 0; z-index: 50; background: var(--card); border-bottom: 1px solid var(--border); }
+.topbar__inner { display: flex; align-items: center; justify-content: space-between; height: 56px; }
+.logo { font-weight: 700; font-size: 18px; color: var(--text); }
+.logo:hover { text-decoration: none; }
+.topbar__nav { display: flex; align-items: center; gap: 10px; }
+.topbar__user { font-weight: 600; }
+
+/* Кнопки */
+.btn {
+    display: inline-block; padding: 8px 16px; border-radius: 8px; border: 1px solid transparent;
+    font-size: 14px; font-weight: 600; cursor: pointer; transition: .15s;
+}
+.btn:hover { text-decoration: none; }
+.btn--primary { background: var(--primary); color: #fff; }
+.btn--primary:hover { background: var(--primary-dark); }
+.btn--ghost { background: transparent; border-color: var(--border); color: var(--text); }
+.btn--ghost:hover { border-color: var(--primary); color: var(--primary); }
+.btn--block { width: 100%; }
+
+/* Карточки, списки */
+.main { padding: 24px 16px 48px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 20px; overflow: hidden; }
+.page-title { margin: 0 0 4px; font-size: 24px; }
+.page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
+.breadcrumbs { font-size: 13px; color: var(--muted); margin-bottom: 14px; }
+.breadcrumbs span { margin: 0 4px; }
+.empty { padding: 28px; text-align: center; color: var(--muted); }
+
+.category__head { padding: 14px 20px; background: #eef2ff; border-bottom: 1px solid var(--border); }
+.category__head h2 { margin: 0; font-size: 17px; }
+.category__head p { margin: 2px 0 0; }
+
+.section-row {
+    display: grid; grid-template-columns: 40px 1fr 130px 230px;
+    gap: 14px; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--border);
+}
+.section-row:last-child { border-bottom: 0; }
+.section-row__icon { font-size: 22px; }
+.section-row__title { font-weight: 600; font-size: 16px; }
+.section-row__stats { display: flex; flex-direction: column; font-size: 13px; color: var(--muted); }
+.section-row__last { font-size: 13px; min-width: 0; }
+.last-topic { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.topic-row {
+    display: grid; grid-template-columns: 1fr 90px 170px;
+    gap: 14px; align-items: center; padding: 13px 20px; border-bottom: 1px solid var(--border);
+}
+.topic-row:last-child { border-bottom: 0; }
+.topic-row__title { font-weight: 600; }
+.topic-row__count { text-align: center; display: flex; flex-direction: column; }
+.topic-row__count b { font-size: 17px; }
+.topic-row__last { font-size: 12px; }
+
+.badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 20px; background: #eef2ff; color: var(--primary); font-weight: 600; }
+.badge--admin { background: #fef3c7; color: #b45309; }
+
+/* Сообщения */
+.posts .post { display: grid; grid-template-columns: 150px 1fr; scroll-margin-top: 72px; }
+.post:target { outline: 2px solid var(--primary); }
+.post__author { padding: 18px; text-align: center; border-right: 1px solid var(--border); background: #fafbfd; }
+.avatar {
+    width: 52px; height: 52px; border-radius: 50%; margin: 0 auto 8px;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 22px; font-weight: 700;
+}
+.post__username { font-weight: 600; font-size: 14px; word-break: break-word; }
+.post__content { padding: 14px 20px 18px; min-width: 0; }
+.post__meta { display: flex; gap: 12px; align-items: center; padding-bottom: 8px; border-bottom: 1px dashed var(--border); margin-bottom: 12px; }
+.post__permalink { margin-left: auto; color: var(--muted); }
+.reply-box { padding: 20px; }
+.reply-box h2 { margin: 0 0 12px; font-size: 18px; }
+
+/* Markdown */
+.markdown p { margin: 0 0 10px; }
+.markdown h1, .markdown h2, .markdown h3 { margin: 16px 0 8px; }
+.markdown h1 { font-size: 20px; } .markdown h2 { font-size: 18px; } .markdown h3 { font-size: 16px; }
+.markdown pre { background: #0f172a; color: #e2e8f0; padding: 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
+.markdown code { background: #eef2ff; padding: 2px 5px; border-radius: 4px; font-size: 13px; }
+.markdown pre code { background: none; padding: 0; color: inherit; }
+.markdown blockquote { margin: 10px 0; padding: 6px 14px; border-left: 3px solid var(--primary); background: #f8fafc; color: #475569; }
+.markdown blockquote p { margin: 0; }
+.markdown img { max-width: 100%; border-radius: 8px; }
+.markdown ul, .markdown ol { margin: 8px 0; padding-left: 24px; }
+.markdown hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+
+/* Формы */
+.form-card { padding: 24px; max-width: 420px; }
+.form-card--wide { max-width: none; }
+.form-card h1 { margin: 0 0 16px; font-size: 22px; }
+.auth-wrap { display: flex; justify-content: center; padding-top: 24px; }
+.auth-alt { text-align: center; margin: 14px 0 0; }
+.field { margin-bottom: 14px; }
+.field label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 5px; }
+.field small { display: block; margin-top: 4px; }
+.field input[type="text"], .field input[type="email"], .field input[type="password"], .field textarea {
+    width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
+    font: inherit; background: #fff; color: var(--text);
+}
+.field textarea { min-height: 220px; font-family: ui-monospace, Consolas, monospace; }
+.field input:focus, .field textarea:focus { outline: 2px solid #c7d2fe; border-color: var(--primary); }
+.form-actions { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
+
+/* Алерты */
+.alert { padding: 11px 16px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; border: 1px solid; }
+.alert--success { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.alert--error { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+
+/* Ошибки */
+.error-page { text-align: center; padding: 60px 0; }
+.error-page__code { font-size: 72px; font-weight: 800; color: var(--primary); }
+
+.footer { padding: 20px 0 30px; border-top: 1px solid var(--border); }
+
+/* EasyMDE: локальные иконки вместо FontAwesome */
+.editor-toolbar { border-color: var(--border); border-radius: 8px 8px 0 0; opacity: 1 !important; }
+.editor-toolbar button.emde { font-size: 14px; }
+.emde::before { display: inline-block; font-style: normal; font-weight: 700; }
+.emde--bold::before    { content: "B"; }
+.emde--italic::before  { content: "I"; font-style: italic; }
+.emde--strike::before  { content: "S"; text-decoration: line-through; }
+.emde--heading::before { content: "H"; }
+.emde--quote::before   { content: "❝"; }
+.emde--code::before    { content: "</>"; font-size: 10px; }
+.emde--ul::before      { content: "≡"; }
+.emde--ol::before      { content: "1."; font-size: 12px; }
+.emde--link::before    { content: "🔗"; font-size: 12px; }
+.emde--image::before   { content: "🖼"; font-size: 12px; }
+.emde--preview::before { content: "👁"; font-size: 12px; }
+.emde--side::before    { content: "◧"; }
+.EasyMDEContainer .CodeMirror { border-color: var(--border); border-radius: 0 0 8px 8px; }
+.editor-preview { padding: 12px 16px; background: #fff; }
+
+/* Адаптив */
+@media (max-width: 760px) {
+    .section-row { grid-template-columns: 32px 1fr; }
+    .section-row__stats, .section-row__last { grid-column: 2; flex-direction: row; gap: 10px; }
+    .topic-row { grid-template-columns: 1fr; gap: 6px; }
+    .topic-row__count { flex-direction: row; gap: 6px; text-align: left; }
+    .posts .post { grid-template-columns: 1fr; }
+    .post__author { display: flex; align-items: center; gap: 10px; text-align: left; border-right: 0; border-bottom: 1px solid var(--border); padding: 10px 16px; }
+    .avatar { width: 34px; height: 34px; font-size: 15px; margin: 0; }
+}
+
+/* ===== Админка ===== */
+.admin { display: grid; grid-template-columns: 220px 1fr; gap: 20px; padding: 24px 16px 48px; }
+.admin__sidebar { display: flex; flex-direction: column; gap: 4px; align-content: flex-start; }
+.admin__link { padding: 9px 12px; border-radius: 8px; color: var(--text); font-weight: 600; font-size: 14px; }
+.admin__link:hover { background: #eef2ff; text-decoration: none; }
+.admin__link.is-active { background: var(--primary); color: #fff; }
+.admin__content { min-width: 0; }
+
+.stats-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 20px; }
+.stat-card { padding: 16px; text-align: center; margin-bottom: 0; }
+.stat-card__num { font-size: 26px; font-weight: 800; color: var(--primary); }
+
+.admin-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.admin-block { padding: 16px 20px; }
+.admin-block h2 { margin: 0 0 10px; font-size: 16px; }
+
+.admin-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.admin-table th, .admin-table td { padding: 10px 14px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+.admin-table th { background: #fafbfd; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+.admin-table tr:last-child td { border-bottom: 0; }
+.admin-table select { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+
+.row-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.inline-form { display: inline-flex; gap: 6px; align-items: center; }
+.btn--sm { padding: 5px 10px; font-size: 12px; }
+.btn--danger { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
+.btn--danger:hover { background: #fecaca; }
+.badge--ok { background: #ecfdf5; color: #047857; }
+.badge--blocked { background: #fef2f2; color: #b91c1c; }
+.badge--role { background: #eef2ff; color: var(--primary); }
+.mod-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+@media (max-width: 900px) {
+    .admin { grid-template-columns: 1fr; }
+    .admin__sidebar { flex-direction: row; flex-wrap: wrap; }
+    .stats-grid { grid-template-columns: repeat(2, 1fr); }
+    .admin-cols { grid-template-columns: 1fr; }
+    .admin-table { display: block; overflow-x: auto; }
+}
+
+/* ===== Роли и права ===== */
+.perm-group { border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; margin: 0 0 16px; }
+.perm-group legend { font-weight: 700; font-size: 12px; padding: 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.perm-row { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 9px 0; border-bottom: 1px dashed var(--border); }
+.perm-row:last-child { border-bottom: 0; }
+.perm-row__label { font-weight: 600; font-size: 14px; }
+.perm-row__control { flex-shrink: 0; }
+.perm-row__control select { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.perm-row__control input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--primary); cursor: pointer; }
+.role-name { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: #eef2ff; padding: 2px 6px; border-radius: 4px; }
+
+/* ===== Действия с сообщениями и перемещение ===== */
+.post__actions { margin-left: auto; display: inline-flex; gap: 10px; align-items: center; }
+.post__action { font-size: 12px; color: var(--muted); background: none; border: 0; cursor: pointer; padding: 0; font-family: inherit; }
+.post__action:hover { color: var(--primary); text-decoration: underline; }
+.post__action--danger:hover { color: #b91c1c; }
+.mod-actions select { padding: 7px 8px; border: 1px solid var(--border); border-radius: 8px; font: inherit; max-width: 220px; }
+
+/* ===== Пагинация ===== */
+.pagination { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 16px 0; }
+.pagination__link { padding: 6px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text); font-size: 13px; }
+.pagination__link:hover { border-color: var(--primary); color: var(--primary); text-decoration: none; }
+.pagination__link.is-active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.pagination__gap { color: var(--muted); padding: 0 2px; }
+.pagination__total { margin-left: auto; }
+
+/* ===== Бейджи ролей ===== */
+.badge--role-user      { background: #f1f5f9; color: #64748b; }
+.badge--role-moderator { background: #ecfdf5; color: #047857; }
+.badge--role-admin     { background: #eef2ff; color: #4338ca; }
+.post__author .badge { margin-top: 4px; }
+
+/* ===== CPU-метр ===== */
+.cpu-meter { height: 10px; background: #eef2ff; border-radius: 6px; overflow: hidden; margin: 6px 0 10px; }
+.cpu-meter__fill { height: 100%; background: var(--primary); border-radius: 6px; transition: width .3s; }
+.cpu-meter__fill.is-warn { background: #f59e0b; }
+.cpu-meter__fill.is-danger { background: #dc2626; }
