@@ -23,6 +23,10 @@ $router->post('/profile',          'ProfileController@update');
 $router->post('/profile/password', 'ProfileController@password');
 $router->get('/user/{id}',         'ProfileController@show');
 
+// ---- Непрочитанное ----
+$router->get('/unread',           'UnreadController@index');
+$router->post('/unread/mark-all', 'UnreadController@markAll');
+
 $router->get('/section/{id}',            'SectionController@show');
 $router->get('/section/{id}/new-topic',  'TopicController@create');
 $router->post('/section/{id}/new-topic', 'TopicController@store');

@@ -23,11 +23,14 @@ function redirect(string $path): never
     exit;
 }
 
-/** Путь к теме с нужной страницей и якорем: /topic/5?page=2#post-20 */
+/**
+ * Путь к теме с нужной страницей и якорем: /topic/5?page=2#post-20
+ * Страница указывается всегда (в т.ч. 1): явный ?page= отключает
+ * автопереход к непрочитанному и защищает от редирект-циклов.
+ */
 function topic_url(int $topicId, int $page = 1, string $anchor = ''): string
 {
-    $path = '/topic/' . $topicId;
-    if ($page > 1) $path .= '?page=' . $page;
+    $path = '/topic/' . $topicId . '?page=' . max(1, $page);
     if ($anchor !== '') $path .= '#' . $anchor;
     return $path;
 }
