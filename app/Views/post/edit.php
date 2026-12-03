@@ -8,6 +8,13 @@
 <section class="card form-card form-card--wide">
     <form method="post" action="<?= url('/topic/' . $topic['id'] . '/post/' . $post['id'] . '/edit') ?>" data-editor-form>
         <?= csrf_field() ?>
+        <?php if (!empty($isFirst)): ?>
+            <div class="field">
+                <label for="title">Заголовок темы</label>
+                <input id="title" type="text" name="title" value="<?= old('title', (string)$topic['title']) ?>" required minlength="3" maxlength="150">
+                <small class="muted">От 3 до 150 символов. Заголовок меняется вместе с первым сообщением темы.</small>
+            </div>
+        <?php endif; ?>
         <div class="field">
             <label for="body">Текст сообщения</label>
             <textarea id="body" name="body" data-easymde><?= old('body', $post['body']) ?></textarea>
