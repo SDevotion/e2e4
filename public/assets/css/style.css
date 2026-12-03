@@ -278,3 +278,6 @@ a.topbar__user:hover { color: var(--primary); text-decoration: none; }
 .user-chip__name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .last-post { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .last-post__date { white-space: nowrap; }
+
+/* ===== Непрочитанное ===== */
+.badge--unread { background: #fff7ed; color: #c2410c; }
