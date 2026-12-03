@@ -3,8 +3,10 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Core\Auth;
 use App\Core\Controller;
 use App\Core\Paginator;
+use App\Models\Reads;
 use App\Models\Section;
 use App\Models\Topic;
 use App\Models\User;
@@ -30,6 +32,7 @@ final class SectionController extends Controller
             'topics'     => $result['items'],
             'pagination' => $result,
             'users'      => User::mapFor($authorIds),
+            'reads'      => Auth::check() ? Reads::map(Auth::id()) : [],
         ]);
     }
 }

@@ -8,6 +8,7 @@ use App\Core\Controller;
 use App\Core\RateLimiter;
 use App\Core\Request;
 use App\Core\Session;
+use App\Models\Reads;
 use App\Models\User;
 
 final class AuthController extends Controller
@@ -84,6 +85,11 @@ final class AuthController extends Controller
         }
 
         $user = User::create($username, $email, $password);
+
+        // Всё, что было на форуме до регистрации, для новичка уже прочитано:
+        // непрочитанными считаются только сообщения, появившиеся после регистрации
+        Reads::markAll((int)$user['id']);
+
         Auth::login($user);
         Session::flash('success', 'Добро пожаловать, ' . $user['username'] . '! Аккаунт создан.');
         redirect('/');

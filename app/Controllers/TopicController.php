@@ -11,6 +11,7 @@ use App\Core\Session;
 use App\Core\ViewCounter;
 use App\Models\Category;
 use App\Models\Post;
+use App\Models\Reads;
 use App\Models\Section;
 use App\Models\Topic;
 use App\Models\User;
@@ -24,8 +25,21 @@ final class TopicController extends Controller
         $section = Section::find((int)$topic['section_id']);
         if (!$section) $this->abort(404, 'Раздел темы не найден.');
 
+        // Без явного ?page= сажаем на первое непрочитанное сообщение,
+        // а если прочитано всё — на последнее сообщение последней страницы
+        if (Auth::check() && !isset($_GET['page'])) {
+            [$page, $postId] = $this->landing((int)$id, Auth::id());
+            redirect(topic_url((int)$id, $page, $postId > 0 ? 'post-' . $postId : ''));
+        }
+
         ViewCounter::touch((int)$id);
         $result = Post::page((int)$id, Paginator::currentPage());
+
+        // Прочитано всё до конца показанной страницы включительно
+        // (прыжок на последнюю страницу закрывает и пропущенные)
+        if (Auth::check() && $result['items'] !== []) {
+            Reads::mark(Auth::id(), (int)$id, (int)$result['items'][count($result['items']) - 1]['id']);
+        }
 
         $authorIds = [(int)$topic['author_id']];
         foreach ($result['items'] as $post) {
@@ -81,8 +95,8 @@ final class TopicController extends Controller
         }
 
         $topic = Topic::create((int)$section['id'], Auth::id(), $title);
-        Post::create((int)$topic['id'], Auth::id(), $body);
-        Topic::onNewPost((int)$topic['id'], Auth::id());
+        $post = Post::create((int)$topic['id'], Auth::id(), $body);
+        Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
 
         Session::flash('success', 'Тема создана.');
         redirect('/topic/' . $topic['id']);
@@ -114,7 +128,7 @@ final class TopicController extends Controller
         }
 
         $post = Post::create((int)$topic['id'], Auth::id(), $body);
-        Topic::onNewPost((int)$topic['id'], Auth::id());
+        Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
 
         Session::flash('success', 'Сообщение добавлено.');
         redirect(topic_url((int)$topic['id'], Post::pages((int)$topic['id']), 'post-' . (int)$post['id']));
@@ -179,5 +193,25 @@ final class TopicController extends Controller
         ];
         Session::flash('success', $messages[$flag]);
         redirect('/topic/' . $id);
+    }
+
+    /**
+     * Куда посадить пользователя: [страница, id сообщения для якоря].
+     * Первое непрочитанное; если всё прочитано — последнее сообщение.
+     */
+    private function landing(int $topicId, int $userId): array
+    {
+        $rows = Post::rows($topicId);
+        if ($rows === []) return [1, 0];
+
+        $watermark = Reads::watermark($userId, $topicId);
+        foreach ($rows as $i => $row) {
+            if ((int)$row['id'] > $watermark) {
+                return [intdiv($i, Paginator::PER_PAGE) + 1, (int)$row['id']];
+            }
+        }
+
+        $last = $rows[count($rows) - 1];
+        return [intdiv(count($rows) - 1, Paginator::PER_PAGE) + 1, (int)$last['id']];
     }
 }
