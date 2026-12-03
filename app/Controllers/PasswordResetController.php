@@ -9,6 +9,7 @@ use App\Core\Mailer;
 use App\Core\RateLimiter;
 use App\Core\Request;
 use App\Core\Session;
+use App\Models\EmailVerification;
 use App\Models\PasswordReset;
 use App\Models\Settings;
 use App\Models\User;
@@ -45,7 +46,7 @@ final class PasswordResetController extends Controller
             $limit = RateLimiter::attempt('reset.email', 2, 3600, mb_strtolower($email));
             if ($limit['allowed']) {
                 $token = PasswordReset::issue((int)$user['id']);
-                $link = $this->absoluteUrl('/reset-password/' . $token, $settings);
+                $link = self::absoluteUrl('/reset-password/' . $token, $settings);
                 $result = Mailer::send(
                     $settings,
                     (string)$user['email'],
@@ -100,9 +101,20 @@ final class PasswordResetController extends Controller
         }
 
         $updated = User::setPassword((int)$user['id'], $password);
+
+        // Ссылка из письма доказывает владение e-mail:
+        // если аккаунт ещё ждал активации, активируем его заодно
+        $activated = !User::isActivated($user);
+        if ($activated) {
+            $updated = User::setActivated((int)$user['id'], true);
+            EmailVerification::forgetForUser((int)$user['id']);
+        }
+
         RateLimiter::clear('login');
         Auth::login($updated);
-        Session::flash('success', 'Пароль изменён. Вы вошли в аккаунт.');
+        Session::flash('success', $activated
+            ? 'Пароль изменён, аккаунт активирован. Вы вошли.'
+            : 'Пароль изменён. Вы вошли в аккаунт.');
         redirect('/');
     }
 
@@ -115,17 +127,5 @@ final class PasswordResetController extends Controller
             . "Ссылка действует 1 час и может быть использована только один раз.\n\n"
             . "Если вы не запрашивали восстановление, просто проигнорируйте это письмо — пароль останется прежним.\n\n"
             . "--\n{$sign}";
-    }
-
-    /** Абсолютная ссылка для письма: site_url из настроек почты либо автоопределение */
-    private function absoluteUrl(string $path, array $settings): string
-    {
-        $base = trim((string)($settings['site_url'] ?? ''));
-        if ($base !== '') return rtrim($base, '/') . '/' . ltrim($path, '/');
-
-        $https = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off')
-            || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
-        $host = (string)($_SERVER['HTTP_HOST'] ?? 'localhost');
-        return ($https ? 'https://' : 'http://') . $host . url($path);
     }
 }

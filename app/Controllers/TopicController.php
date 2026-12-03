@@ -10,6 +10,7 @@ use App\Core\Request;
 use App\Core\Session;
 use App\Core\ViewCounter;
 use App\Models\Category;
+use App\Models\ModerationLog;
 use App\Models\Post;
 use App\Models\Reads;
 use App\Models\Section;
@@ -162,7 +163,18 @@ final class TopicController extends Controller
             redirect('/topic/' . $id);
         }
 
+        $fromSection = Section::find((int)$topic['section_id']);
         Topic::moveTo((int)$id, $sectionId);
+
+        $actor = Auth::user();
+        ModerationLog::add(
+            'topic.move',
+            (int)$actor['id'],
+            (string)$actor['username'],
+            'Тема «' . $topic['title'] . '» из «' . ($fromSection['title'] ?? '?') . '» в «' . $section['title'] . '»',
+            (int)$topic['id']
+        );
+
         Session::flash('success', 'Тема перемещена в раздел «' . $section['title'] . '».');
         redirect('/topic/' . $id);
     }
@@ -176,6 +188,15 @@ final class TopicController extends Controller
 
         $section = Section::find((int)$topic['section_id']);
         Topic::delete((int)$id);
+
+        $actor = Auth::user();
+        ModerationLog::add(
+            'topic.delete',
+            (int)$actor['id'],
+            (string)$actor['username'],
+            'Тема «' . $topic['title'] . '» (сообщений: ' . (int)$topic['posts_count'] . ')',
+            0
+        );
 
         Session::flash('success', 'Тема «' . $topic['title'] . '» удалена вместе с сообщениями.');
         redirect($section ? '/section/' . $section['id'] : '/');
@@ -191,6 +212,13 @@ final class TopicController extends Controller
             'is_pinned' => $topic['is_pinned'] ? 'Тема закреплена.' : 'Тема откреплена.',
             'is_closed' => $topic['is_closed'] ? 'Тема закрыта.' : 'Тема открыта.',
         ];
+
+        $action = $flag === 'is_pinned'
+            ? ($topic['is_pinned'] ? 'topic.pin' : 'topic.unpin')
+            : ($topic['is_closed'] ? 'topic.close' : 'topic.open');
+        $actor = Auth::user();
+        ModerationLog::add($action, (int)$actor['id'], (string)$actor['username'], 'Тема «' . $topic['title'] . '»', (int)$topic['id']);
+
         Session::flash('success', $messages[$flag]);
         redirect('/topic/' . $id);
     }

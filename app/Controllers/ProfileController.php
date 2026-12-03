@@ -36,34 +36,28 @@ final class ProfileController extends Controller
     {
         $this->requireAuth();
         $this->throttle('profile.update', 10, 300, '/profile', (string)Auth::id());
-        $user = Auth::user();
 
-        $email    = trim(Request::input('email'));
+        // Имя и e-mail из формы не принимаются: они неизменяемы.
+        // E-mail — основа активации и восстановления пароля
         $location = trim(Request::input('location'));
         $website  = trim(Request::input('website'));
         $about    = trim(Request::input('about'));
 
         $errors = [];
-        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) $errors[] = 'Некорректный e-mail.';
         if (mb_strlen($location) > 100) $errors[] = 'Город: до 100 символов.';
         if (mb_strlen($about) > 500)    $errors[] = 'О себе: до 500 символов.';
         if (mb_strlen($website) > 200)  $errors[] = 'Сайт: до 200 символов.';
         if ($website !== '' && (!filter_var($website, FILTER_VALIDATE_URL) || !preg_match('~^https?://~i', $website))) {
             $errors[] = 'Сайт: корректная ссылка, начинающаяся с http:// или https://.';
         }
-        if (!$errors && mb_strtolower($email) !== mb_strtolower((string)$user['email'])) {
-            $exists = User::findByEmail($email);
-            if ($exists && (int)$exists['id'] !== (int)$user['id']) $errors[] = 'Этот e-mail уже зарегистрирован.';
-        }
 
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
-            Session::flashOld(['email' => $email, 'location' => $location, 'website' => $website, 'about' => $about]);
+            Session::flashOld(['location' => $location, 'website' => $website, 'about' => $about]);
             redirect('/profile');
         }
 
-        User::updateProfile((int)$user['id'], [
-            'email'    => $email,
+        User::updateProfile((int)Auth::id(), [
             'location' => $location,
             'website'  => $website,
             'about'    => $about,

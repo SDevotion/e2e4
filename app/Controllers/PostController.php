@@ -7,8 +7,10 @@ use App\Core\Auth;
 use App\Core\Controller;
 use App\Core\Request;
 use App\Core\Session;
+use App\Models\ModerationLog;
 use App\Models\Post;
 use App\Models\Topic;
+use App\Models\User;
 
 final class PostController extends Controller
 {
@@ -18,10 +20,11 @@ final class PostController extends Controller
         $this->requirePermissionFor('post.edit', (int)$post['author_id']);
 
         $this->view('post/edit', [
-            'title' => 'Редактирование сообщения',
-            'topic' => $topic,
-            'post'  => $post,
-            'page'  => Post::pageOf((int)$topicId, (int)$postId),
+            'title'   => 'Редактирование сообщения',
+            'topic'   => $topic,
+            'post'    => $post,
+            'page'    => Post::pageOf((int)$topicId, (int)$postId),
+            'isFirst' => Post::isFirst((int)$topicId, (int)$postId),
         ]);
     }
 
@@ -33,16 +36,26 @@ final class PostController extends Controller
         $editUrl = '/topic/' . $topicId . '/post/' . $postId . '/edit';
         $this->throttle('post.edit', 20, 60, $editUrl, (string)Auth::id());
 
-        $body = rtrim(Request::input('body'));
-        if (mb_strlen(trim($body)) < 2) {
-            Session::flash('error', 'Напишите текст сообщения.');
-            Session::flashOld(['body' => $body]);
+        $isFirst = Post::isFirst((int)$topicId, (int)$postId);
+        $title = trim(Request::input('title'));
+        $body  = rtrim(Request::input('body'));
+
+        $errors = [];
+        if ($isFirst && (mb_strlen($title) < 3 || mb_strlen($title) > 150)) {
+            $errors[] = 'Заголовок: от 3 до 150 символов.';
+        }
+        if (mb_strlen(trim($body)) < 2)        $errors[] = 'Напишите текст сообщения.';
+        if (mb_strlen($body) > Post::MAX_BODY) $errors[] = 'Сообщение слишком длинное: максимум ' . Post::MAX_BODY . ' символов.';
+
+        if ($errors) {
+            foreach ($errors as $error) Session::flash('error', $error);
+            Session::flashOld(['title' => $title, 'body' => $body]);
             redirect($editUrl);
         }
-        if (mb_strlen($body) > Post::MAX_BODY) {
-            Session::flash('error', 'Сообщение слишком длинное: максимум ' . Post::MAX_BODY . ' символов.');
-            Session::flashOld(['body' => mb_substr($body, 0, Post::MAX_BODY)]);
-            redirect($editUrl);
+
+        // Заголовок принадлежит теме: меняем его только при правке первого сообщения
+        if ($isFirst && $title !== (string)$topic['title']) {
+            Topic::rename((int)$topicId, $title);
         }
 
         Post::updateBody((int)$topicId, (int)$postId, Auth::id(), $body);
@@ -69,6 +82,16 @@ final class PostController extends Controller
 
         Post::delete((int)$topicId, (int)$postId);
         Topic::refreshAfterDelete((int)$topicId);
+
+        $author = User::find((int)$post['author_id']);
+        $actor = Auth::user();
+        ModerationLog::add(
+            'post.delete',
+            (int)$actor['id'],
+            (string)$actor['username'],
+            'Сообщение #' . $postId . ' в теме «' . $topic['title'] . '» (автор: ' . ($author['username'] ?? '—') . ')',
+            (int)$topicId
+        );
 
         $page = min($page, Post::pages((int)$topicId));
 
