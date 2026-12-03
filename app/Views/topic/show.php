@@ -14,6 +14,9 @@
             · <?= format_date((int)$topic['created_at']) ?>
             · Просмотров: <?= (int)$views ?>
             <?php if (!empty($topic['is_closed'])): ?> · <span class="badge">🔒 закрыта</span><?php endif; ?>
+            <?php if (auth_check() && can('report.create') && auth_id() !== (int)$topic['author_id']): ?>
+                · <a href="<?= url('/report/topic/' . $topic['id']) ?>">Пожаловаться</a>
+            <?php endif; ?>
         </p>
     </div>
 
@@ -98,6 +101,9 @@
                             <?= csrf_field() ?>
                             <button class="post__action post__action--danger" type="submit">Удалить</button>
                         </form>
+                    <?php endif; ?>
+                    <?php if (auth_check() && can('report.create') && auth_id() !== (int)$post['author_id']): ?>
+                        <a class="post__action" href="<?= url('/report/post/' . $topic['id'] . '/' . $post['id']) ?>">Пожаловаться</a>
                     <?php endif; ?>
                     <a class="post__permalink" href="#post-<?= (int)$post['id'] ?>" title="Ссылка на сообщение">¶</a>
                 </span>
