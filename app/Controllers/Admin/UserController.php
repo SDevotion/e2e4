@@ -8,6 +8,8 @@ use App\Core\Gate;
 use App\Core\Paginator;
 use App\Core\Request;
 use App\Core\Session;
+use App\Models\EmailVerification;
+use App\Models\ModerationLog;
 use App\Models\Role;
 use App\Models\User;
 
@@ -53,12 +55,51 @@ final class UserController extends BaseController
         redirect('/admin/users');
     }
 
+    /** Ручная активация: если письмо потеряно или почта была недоступна */
+    public function activate(string $id): void
+    {
+        $this->requirePermission('admin.users');
+        $user = $this->findTarget($id);
+
+        if (User::isActivated($user)) {
+            Session::flash('error', 'Аккаунт уже активирован.');
+            redirect('/admin/users');
+        }
+
+        User::setActivated((int)$user['id'], true);
+        EmailVerification::forgetForUser((int)$user['id']);
+        Session::flash('success', 'Аккаунт ' . $user['username'] . ' активирован вручную.');
+        redirect('/admin/users');
+    }
+
+    /** Удаление аккаунта каскадно убирает его темы, сообщения и связанные данные */
+    public function delete(string $id): void
+    {
+        $this->requirePermission('admin.users');
+        $user = $this->findTarget($id);
+
+        User::delete((int)$user['id']);
+
+        $actor = Auth::user();
+        ModerationLog::add(
+            'user.delete',
+            (int)$actor['id'],
+            (string)$actor['username'],
+            'Пользователь ' . $user['username'] . ' (тем: ' . (int)($user['topics_count'] ?? 0)
+                . ', сообщений: ' . (int)($user['posts_count'] ?? 0) . ')',
+            0
+        );
+
+        Session::flash('success', 'Пользователь ' . $user['username'] . ' удалён вместе со всеми темами и сообщениями.');
+        redirect('/admin/users');
+    }
+
     private function findTarget(string $id): array
     {
         $user = User::find((int)$id);
         if (!$user) $this->abort(404, 'Пользователь не найден.');
         if ((int)$user['id'] === Auth::id()) {
-            Session::flash('error', 'Нельзя менять роль или статус самому себе.');
+            Session::flash('error', 'Нельзя выполнять это действие над самим собой.');
             redirect('/admin/users');
         }
         return $user;
