@@ -21,11 +21,13 @@
             $author = $users[$authorId] ?? null;
             $lastUserId = (int)$t['last_post_user_id'];
             $lastUser = $users[$lastUserId] ?? null;
+            $isUnread = auth_check() && (int)($t['last_post_id'] ?? 0) > (int)($reads[(int)$t['id']] ?? 0);
         ?>
         <div class="topic-row">
             <div class="topic-row__main">
                 <?php if (!empty($t['is_pinned'])): ?><span class="badge badge--pin" title="Закреплена">📌</span><?php endif; ?>
                 <?php if (!empty($t['is_closed'])): ?><span class="badge" title="Закрыта">🔒</span><?php endif; ?>
+                <?php if ($isUnread): ?><span class="badge badge--unread" title="Есть непрочитанные сообщения">новые</span><?php endif; ?>
                 <a class="topic-row__title" href="<?= url('/topic/' . $t['id']) ?>"><?= e($t['title']) ?></a>
                 <div class="muted">
                     от
