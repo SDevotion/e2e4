@@ -1,0 +1,127 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Core;
+
+final class Gate
+{
+    public const LEVELS = ['none' => 'Нет', 'own' => 'Свои', 'all' => 'Все'];
+    public const GROUPS = ['forum' => 'Форум и модерация', 'admin' => 'Панель управления'];
+
+    private static ?array $definitions = null;
+
+    /** Реестр прав из конфига */
+    public static function definitions(): array
+    {
+        if (self::$definitions === null) {
+            self::$definitions = require APP_PATH . '/config/permissions.php';
+        }
+        return self::$definitions;
+    }
+
+    /** Все роли из БД, отсортированные по позиции */
+    public static function roles(): array
+    {
+        $roles = FileDB::all('roles');
+        usort($roles, fn (array $a, array $b): int =>
+            ((int)($a['position'] ?? 0) <=> (int)($b['position'] ?? 0)) ?: ((int)$a['id'] <=> (int)$b['id'])
+        );
+        return $roles;
+    }
+
+    public static function findRole(string $name): ?array
+    {
+        foreach (FileDB::all('roles') as $role) {
+            if (($role['name'] ?? '') === $name) return $role;
+        }
+        return null;
+    }
+
+    public static function roleLabel(string $name): string
+    {
+        return (string)(self::findRole($name)['label'] ?? $name);
+    }
+
+    /** Есть ли право вообще (для level: любой уровень кроме none) */
+    public static function allows(?array $user, string $permission): bool
+    {
+        $value = self::value($user, $permission);
+        if ($value === null) return false;
+        $def = self::definitions()[$permission] ?? null;
+        if ($def === null) return false;
+        return $def['type'] === 'level' ? $value !== 'none' : $value === true;
+    }
+
+    /** Проверка с учётом владения: all — всегда, own — только для своих объектов */
+    public static function allowsFor(?array $user, string $permission, int $ownerId): bool
+    {
+        $def = self::definitions()[$permission] ?? null;
+        if ($def === null) return false;
+        if ($def['type'] !== 'level') return self::allows($user, $permission);
+
+        $value = self::value($user, $permission);
+        if ($value === 'all') return true;
+        if ($value === 'own') return $user !== null && $ownerId > 0 && (int)$user['id'] === $ownerId;
+        return false;
+    }
+
+    /** Нормализованное значение права; null — нет пользователя/роли/права */
+    private static function value(?array $user, string $permission): mixed
+    {
+        if ($user === null || !empty($user['is_blocked'])) return null;
+        $role = self::findRole((string)($user['role'] ?? ''));
+        if ($role === null) return null; // роль удалена/неизвестна — прав нет, никакой магии
+        $def = self::definitions()[$permission] ?? null;
+        $value = $role['permissions'][$permission] ?? null;
+        if ($def === null || $value === null) return null;
+        if ($def['type'] === 'level') {
+            return is_string($value) && isset(self::LEVELS[$value]) ? $value : 'none';
+        }
+        return $value === true;
+    }
+
+    /** Пустой набор прав (стартовое состояние новой роли) */
+    public static function emptyPermissions(): array
+    {
+        $permissions = [];
+        foreach (self::definitions() as $key => $def) {
+            $permissions[$key] = $def['type'] === 'level' ? 'none' : false;
+        }
+        return $permissions;
+    }
+
+    /** Полный набор прав */
+    public static function fullPermissions(): array
+    {
+        $permissions = [];
+        foreach (self::definitions() as $key => $def) {
+            $permissions[$key] = $def['type'] === 'level' ? 'all' : true;
+        }
+        return $permissions;
+    }
+
+    /**
+     * Приведение данных формы к валидному набору прав.
+     * Защита: у системной роли admin права группы admin принудительно включены.
+     */
+    public static function normalize(array $input, ?string $roleName = null): array
+    {
+        $permissions = [];
+        foreach (self::definitions() as $key => $def) {
+            if ($def['type'] === 'level') {
+                $value = (string)($input[$key] ?? 'none');
+                $permissions[$key] = isset(self::LEVELS[$value]) ? $value : 'none';
+            } else {
+                $permissions[$key] = !empty($input[$key]);
+            }
+        }
+        if ($roleName === 'admin') {
+            foreach (self::definitions() as $key => $def) {
+                if ($def['group'] === 'admin') {
+                    $permissions[$key] = $def['type'] === 'level' ? 'all' : true;
+                }
+            }
+        }
+        return $permissions;
+    }
+}
