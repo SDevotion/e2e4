@@ -79,6 +79,7 @@ final class Topic
         FileDB::recordPut(self::DIR, $id, $topic);
         FileDB::logAppend(self::indexName($sectionId), self::indexRow($topic));
         Stats::onTopicCreated($topic);
+        User::adjustCounters($authorId, 1, 0);
         return $topic;
     }
 
@@ -151,6 +152,13 @@ final class Topic
         $topic = self::find($id);
         if (!$topic) return false;
 
+        // Считаем сообщения по авторам до удаления журнала — для счётчиков профиля
+        $postsByAuthor = [];
+        foreach (FileDB::logRead('posts/topic_' . $id) as $row) {
+            $authorId = (int)$row['author_id'];
+            $postsByAuthor[$authorId] = ($postsByAuthor[$authorId] ?? 0) + 1;
+        }
+
         FileDB::recordDelete(self::DIR, $id);
         FileDB::logAppend(self::indexName((int)$topic['section_id']), ['id' => $id, 'deleted' => true]);
         FileDB::logDelete('posts/topic_' . $id);
@@ -158,6 +166,11 @@ final class Topic
         FileDB::deleteDir('posts/topic_' . $id);
         FileDB::jsonDelete('views/topic_' . $id);
         Stats::onTopicDeleted($topic);
+
+        User::adjustCounters((int)$topic['author_id'], -1, 0);
+        foreach ($postsByAuthor as $authorId => $count) {
+            User::adjustCounters((int)$authorId, 0, -$count);
+        }
         return true;
     }
 

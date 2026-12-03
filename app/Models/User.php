@@ -63,6 +63,12 @@ final class User
             'role'          => 'user',
             'is_blocked'    => false,
             'created_at'    => time(),
+            'about'         => '',
+            'location'      => '',
+            'website'       => '',
+            'topics_count'  => 0,
+            'posts_count'   => 0,
+            'password_changed_at' => 0,
         ];
         FileDB::recordPut(self::DIR, $id, $user);
         return $user;
@@ -93,6 +99,55 @@ final class User
         return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($blocked): array {
             $data['is_blocked'] = $blocked;
             return $data;
+        });
+    }
+
+    /** Данные профиля: e-mail (с поддержкой индекса by_email), город, сайт, «о себе» */
+    public static function updateProfile(int $id, array $fields): ?array
+    {
+        $user = self::find($id);
+        if (!$user) return null;
+
+        $email = mb_strtolower(trim((string)$fields['email']));
+        $oldEmail = mb_strtolower((string)$user['email']);
+
+        $updated = FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($fields, $email): array {
+            $data['email']    = $email;
+            $data['location'] = (string)$fields['location'];
+            $data['website']  = (string)$fields['website'];
+            $data['about']    = (string)$fields['about'];
+            return $data;
+        });
+
+        if ($email !== $oldEmail) {
+            FileDB::mutate(self::INDEX, function (array &$index) use ($email, $oldEmail, $id): void {
+                unset($index['by_email'][$oldEmail]);
+                $index['by_email'][$email] = $id;
+            });
+        }
+        return $updated;
+    }
+
+    /** Смена пароля. Метка password_changed_at гасит все сессии со старым паролем */
+    public static function setPassword(int $id, string $password): ?array
+    {
+        if (!self::find($id)) return null;
+        return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($password): array {
+            $data['password_hash'] = password_hash($password, PASSWORD_DEFAULT);
+            $data['password_changed_at'] = time();
+            return $data;
+        });
+    }
+
+    /** Инкрементальные счётчики профиля (вызывается из Topic/Post) */
+    public static function adjustCounters(int $id, int $topicsDelta = 0, int $postsDelta = 0): void
+    {
+        if ($id <= 0 || ($topicsDelta === 0 && $postsDelta === 0)) return;
+        if (!self::find($id)) return;
+
+        FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($topicsDelta, $postsDelta): void {
+            $data['topics_count'] = max(0, (int)($data['topics_count'] ?? 0) + $topicsDelta);
+            $data['posts_count']  = max(0, (int)($data['posts_count'] ?? 0) + $postsDelta);
         });
     }
 

@@ -70,6 +70,7 @@ final class Post
         $post = ['id' => $id, 'topic_id' => $topicId, 'author_id' => $authorId, 'created_at' => time()];
         FileDB::logAppend(self::log($topicId), $post);
         FileDB::put(self::body($topicId, $id), $body);
+        User::adjustCounters($authorId, 0, 1);
         return $post;
     }
 
@@ -107,9 +108,18 @@ final class Post
 
     public static function delete(int $topicId, int $postId): bool
     {
+        $authorId = 0;
+        foreach (self::rows($topicId) as $row) {
+            if ((int)$row['id'] === $postId) {
+                $authorId = (int)$row['author_id'];
+                break;
+            }
+        }
+
         FileDB::logAppend(self::log($topicId), ['id' => $postId, 'deleted' => true]);
         FileDB::deleteFile(self::body($topicId, $postId));
         FileDB::deleteFile(self::html($topicId, $postId));
+        User::adjustCounters($authorId, 0, -1);
         return true;
     }
 
