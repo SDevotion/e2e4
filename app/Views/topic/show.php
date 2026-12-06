@@ -1,4 +1,20 @@
-<?php $canDeleteTopic = can_for('topic.delete', (int)$topic['author_id']); ?>
+<?php
+/**
+ * Тема: первое сообщение — отдельная карточка (как в ленте на главной),
+ * остальные — комментарии внутри одного блока. Действия над сообщениями
+ * спрятаны в dropdown справа от автора.
+ */
+$page        = (int)$pagination['page'];
+$isFirstPage = $page === 1;
+$leadPost    = ($isFirstPage && $posts !== []) ? $posts[0] : null;
+$comments    = $isFirstPage ? array_slice($posts, 1) : $posts;
+$offset      = ($page - 1) * \App\Core\Paginator::PER_PAGE + ($isFirstPage ? 1 : 0);
+$replies     = max(0, (int)$topic['posts_count'] - 1);
+
+$canDeleteTopic = can_for('topic.delete', (int)$topic['author_id']);
+$canReportTopic = auth_check() && can('report.create') && auth_id() !== (int)$topic['author_id'];
+$hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') || $canDeleteTopic || $canReportTopic;
+?>
 
 <nav class="breadcrumbs">
     <a href="<?= url('/') ?>">Форум</a> <span>›</span>
@@ -6,113 +22,79 @@
     <?= e($topic['title']) ?>
 </nav>
 
-<div class="page-head">
-    <div>
-        <h1 class="page-title"><?= e($topic['title']) ?></h1>
-        <p class="muted">
-            Автор: <?= e($users[(int)$topic['author_id']]['username'] ?? '—') ?>
-            · <?= format_date((int)$topic['created_at']) ?>
-            · Просмотров: <?= (int)$views ?>
-            <?php if (!empty($topic['is_closed'])): ?> · <span class="badge">🔒 закрыта</span><?php endif; ?>
-            <?php if (auth_check() && can('report.create') && auth_id() !== (int)$topic['author_id']): ?>
-                · <a href="<?= url('/report/topic/' . $topic['id']) ?>">Пожаловаться</a>
-            <?php endif; ?>
-        </p>
+<?php if ($hasToolbar): ?>
+    <div class="mod-actions topic-toolbar">
+        <?php if (can('topic.pin')): ?>
+            <form method="post" action="<?= url('/topic/' . $topic['id'] . '/pin') ?>" class="inline">
+                <?= csrf_field() ?>
+                <button class="btn btn--ghost" type="submit"><?= empty($topic['is_pinned']) ? '📌 Закрепить' : 'Открепить' ?></button>
+            </form>
+        <?php endif; ?>
+        <?php if (can('topic.close')): ?>
+            <form method="post" action="<?= url('/topic/' . $topic['id'] . '/close') ?>" class="inline">
+                <?= csrf_field() ?>
+                <button class="btn btn--ghost" type="submit"><?= empty($topic['is_closed']) ? '🔒 Закрыть' : '🔓 Открыть' ?></button>
+            </form>
+        <?php endif; ?>
+        <?php if (can('topic.move')): ?>
+            <form method="post" action="<?= url('/topic/' . $topic['id'] . '/move') ?>" class="inline-form">
+                <?= csrf_field() ?>
+                <select name="section_id" required>
+                    <?php foreach ($moveCategories as $cat): ?>
+                        <optgroup label="<?= e($cat['title']) ?>">
+                            <?php foreach ($moveSections[$cat['id']] ?? [] as $s): ?>
+                                <option value="<?= (int)$s['id'] ?>" <?= (int)$s['id'] === (int)$topic['section_id'] ? 'disabled' : '' ?>>
+                                    <?= e($s['title']) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </optgroup>
+                    <?php endforeach; ?>
+                </select>
+                <button class="btn btn--ghost" type="submit">Переместить</button>
+            </form>
+        <?php endif; ?>
+        <?php if ($canReportTopic): ?>
+            <a class="btn btn--ghost" href="<?= url('/report/topic/' . $topic['id']) ?>">🚩 Пожаловаться</a>
+        <?php endif; ?>
+        <?php if ($canDeleteTopic): ?>
+            <form method="post" action="<?= url('/topic/' . $topic['id'] . '/delete') ?>" class="inline"
+                  onsubmit="return confirm('Удалить тему целиком вместе с сообщениями (<?= (int)$topic['posts_count'] ?> шт.)? Действие необратимо.')">
+                <?= csrf_field() ?>
+                <button class="btn btn--danger" type="submit">🗑 Удалить тему</button>
+            </form>
+        <?php endif; ?>
     </div>
+<?php endif; ?>
 
-    <?php if (can('topic.pin') || can('topic.close') || can('topic.move') || $canDeleteTopic): ?>
-        <div class="mod-actions">
-            <?php if (can('topic.pin')): ?>
-                <form method="post" action="<?= url('/topic/' . $topic['id'] . '/pin') ?>" class="inline">
-                    <?= csrf_field() ?>
-                    <button class="btn btn--ghost" type="submit"><?= empty($topic['is_pinned']) ? '📌 Закрепить' : 'Открепить' ?></button>
-                </form>
-            <?php endif; ?>
-            <?php if (can('topic.close')): ?>
-                <form method="post" action="<?= url('/topic/' . $topic['id'] . '/close') ?>" class="inline">
-                    <?= csrf_field() ?>
-                    <button class="btn btn--ghost" type="submit"><?= empty($topic['is_closed']) ? '🔒 Закрыть' : '🔓 Открыть' ?></button>
-                </form>
-            <?php endif; ?>
-            <?php if (can('topic.move')): ?>
-                <form method="post" action="<?= url('/topic/' . $topic['id'] . '/move') ?>" class="inline-form">
-                    <?= csrf_field() ?>
-                    <select name="section_id" required>
-                        <?php foreach ($moveCategories as $cat): ?>
-                            <optgroup label="<?= e($cat['title']) ?>">
-                                <?php foreach ($moveSections[$cat['id']] ?? [] as $s): ?>
-                                    <option value="<?= (int)$s['id'] ?>" <?= (int)$s['id'] === (int)$topic['section_id'] ? 'disabled' : '' ?>>
-                                        <?= e($s['title']) ?>
-                                    </option>
-                                <?php endforeach; ?>
-                            </optgroup>
-                        <?php endforeach; ?>
-                    </select>
-                    <button class="btn btn--ghost" type="submit">Переместить</button>
-                </form>
-            <?php endif; ?>
-            <?php if ($canDeleteTopic): ?>
-                <form method="post" action="<?= url('/topic/' . $topic['id'] . '/delete') ?>" class="inline"
-                      onsubmit="return confirm('Удалить тему целиком вместе с сообщениями (<?= (int)$topic['posts_count'] ?> шт.)? Действие необратимо.')">
-                    <?= csrf_field() ?>
-                    <button class="btn btn--danger" type="submit">🗑 Удалить тему</button>
-                </form>
-            <?php endif; ?>
-        </div>
-    <?php endif; ?>
-</div>
+<?= \App\Core\View::partial('partials/post/lead', [
+    'topic'   => $topic,
+    'post'    => $leadPost,
+    'users'   => $users,
+    'views'   => (int)$views,
+    'section' => $section,
+]) ?>
 
 <?= paginate_links($pagination) ?>
 
-<div class="posts">
-    <?php foreach ($posts as $i => $post):
-        $author = $users[(int)$post['author_id']] ?? null;
-        $isFirstPost = ((int)$pagination['page'] === 1 && $i === 0);
-    ?>
-    <article class="post card" id="post-<?= (int)$post['id'] ?>">
-        <aside class="post__author">
-            <a class="post__author-link" href="<?= url('/user/' . (int)$post['author_id']) ?>" title="Профиль пользователя">
-                <div class="avatar" style="<?= avatar_style($author['username'] ?? '?') ?>">
-                    <?= e(mb_strtoupper(mb_substr($author['username'] ?? '?', 0, 1))) ?>
-                </div>
-                <div class="post__username"><?= e($author['username'] ?? 'Неизвестный') ?></div>
-            </a>
-            <?php if ($author !== null): ?>
-                <?php $roleName = (string)($author['role'] ?? 'user'); ?>
-                <span class="badge badge--role badge--role-<?= e($roleName) ?>"><?= e(role_label($roleName)) ?></span>
-            <?php endif; ?>
-        </aside>
-        <div class="post__content">
-            <header class="post__meta muted">
-                <span>#<?= ($pagination['page'] - 1) * \App\Core\Paginator::PER_PAGE + $i + 1 ?></span>
-                <time><?= format_date((int)$post['created_at']) ?></time>
-                <?php if (!empty($post['updated_at'])): ?>
-                    <span title="Редактировал: <?= e($users[(int)($post['updated_by'] ?? 0)]['username'] ?? '—') ?>">
-                        изменено <?= format_date((int)$post['updated_at']) ?>
-                    </span>
-                <?php endif; ?>
-                <span class="post__actions">
-                    <?php if (can_for('post.edit', (int)$post['author_id'])): ?>
-                        <a class="post__action" href="<?= url('/topic/' . $topic['id'] . '/post/' . $post['id'] . '/edit') ?>">Изменить</a>
-                    <?php endif; ?>
-                    <?php if (!$isFirstPost && can_for('post.delete', (int)$post['author_id'])): ?>
-                        <form method="post" action="<?= url('/topic/' . $topic['id'] . '/post/' . $post['id'] . '/delete') ?>" class="inline"
-                              onsubmit="return confirm('Удалить сообщение?')">
-                            <?= csrf_field() ?>
-                            <button class="post__action post__action--danger" type="submit">Удалить</button>
-                        </form>
-                    <?php endif; ?>
-                    <?php if (auth_check() && can('report.create') && auth_id() !== (int)$post['author_id']): ?>
-                        <a class="post__action" href="<?= url('/report/post/' . $topic['id'] . '/' . $post['id']) ?>">Пожаловаться</a>
-                    <?php endif; ?>
-                    <a class="post__permalink" href="#post-<?= (int)$post['id'] ?>" title="Ссылка на сообщение">¶</a>
-                </span>
-            </header>
-            <div class="markdown"><?= $post['html'] ?></div>
-        </div>
-    </article>
-    <?php endforeach; ?>
-</div>
+<section class="card comments">
+    <header class="comments__head">
+        <span>Ответы</span>
+        <span class="comments__count"><?= $replies ?></span>
+    </header>
+
+    <?php if ($comments === []): ?>
+        <div class="empty">Ответов пока нет — будьте первым.</div>
+    <?php else: ?>
+        <?php foreach ($comments as $i => $post): ?>
+            <?= \App\Core\View::partial('partials/post/comment', [
+                'topic'  => $topic,
+                'post'   => $post,
+                'users'  => $users,
+                'number' => $offset + $i + 1,
+            ]) ?>
+        <?php endforeach; ?>
+    <?php endif; ?>
+</section>
 
 <?= paginate_links($pagination) ?>
 
