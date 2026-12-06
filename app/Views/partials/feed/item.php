@@ -1,9 +1,15 @@
 <?php
-/** @var array $item */
-/** @var array $reads */
-/** @var int $readsBaseline */
+/**
+ * Карточка темы — общая для главной, раздела и непрочитанных.
+ *
+ * @var array  $item
+ * @var array  $reads
+ * @var int    $readsBaseline
+ * @var string $moreLabel подпись ссылки перехода
+ */
 $reads         = $reads ?? [];
 $readsBaseline = (int)($readsBaseline ?? 0);
+$moreLabel     = (string)($moreLabel ?? 'Читать →');
 $isUnread      = auth_check() && \App\Models\Reads::isUnread($item['topic'], $reads, $readsBaseline);
 ?>
 <article class="card feed-item">
@@ -36,6 +42,6 @@ $isUnread      = auth_check() && \App\Models\Reads::isUnread($item['topic'], $re
         <?php if ($item['section_title'] !== ''): ?>
             <a href="<?= url('/section/' . (int)$item['section_id']) ?>"><?= e($item['section_title']) ?></a>
         <?php endif; ?>
-        <a class="feed-item__more" href="<?= e(url($item['url'])) ?>">Читать →</a>
+        <a class="feed-item__more" href="<?= e(url($item['url'])) ?>"><?= e($moreLabel) ?></a>
     </footer>
 </article>
