@@ -2,7 +2,7 @@
    layout.css — каркас публичных страниц.
    Подключается ПОСЛЕ style.css (базовые компоненты + админка).
    Слои: шапка → меню → сетка 2/3 + 1/3 → сайдбар → автор →
-         лента/первое сообщение → комментарии → адаптив.
+         лента/первое сообщение → комментарии → подсветка → адаптив.
    ============================================================ */
 
 /* ---------- Шапка: одна строка, три зоны ---------- */
@@ -166,7 +166,6 @@
 
 .post-lead { scroll-margin-top: 76px; }
 .post-lead .feed-item__title { font-size: 22px; }
-.post-lead:target { box-shadow: inset 3px 0 0 var(--primary); }
 .post-edited { margin: 10px 0 0; font-size: 12px; }
 
 .topic-toolbar { justify-content: flex-end; margin-bottom: 14px; }
@@ -176,6 +175,7 @@
 .comments__head {
     display: flex; align-items: center; gap: 8px;
     padding: 12px 20px; background: #fafbfd; border-bottom: 1px solid var(--border);
+    border-radius: var(--radius) var(--radius) 0 0;
     font-size: 12px; font-weight: 700; text-transform: uppercase;
     letter-spacing: .04em; color: var(--muted);
 }
@@ -185,10 +185,28 @@
 }
 .comment { padding: 16px 20px; border-top: 1px solid var(--border); scroll-margin-top: 76px; }
 .comment:first-of-type { border-top: 0; }
-.comment:target { background: #f8fafc; box-shadow: inset 3px 0 0 var(--primary); }
+.comment:last-child { border-radius: 0 0 var(--radius) var(--radius); }
 .comment__head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .comment__num { margin-left: auto; font-size: 12px; color: var(--muted); }
 .comment__body { min-width: 0; overflow-wrap: anywhere; }
+
+/* ---------- Dropdown не должен обрезаться карточкой ----------
+   Базовый .card (style.css) имеет overflow: hidden — он режет .menu__list.
+   Карточкам с меню возвращаем overflow: visible, а скругления переносим
+   на внутренние элементы (шапка блока ответов и последний комментарий). */
+.feed-item, .comments { overflow: visible; }
+
+/* ---------- Подсветка целевого сообщения ----------
+   :target работает только при настоящей навигации по #anchor; после
+   history.replaceState его ставит ui.js классом .is-target. */
+.post-lead:target, .post-lead.is-target { box-shadow: inset 3px 0 0 var(--primary); }
+.comment:target, .comment.is-target { background: #f8fafc; box-shadow: inset 3px 0 0 var(--primary); }
+.post-lead.is-target, .comment.is-target { animation: target-flash 1.4s ease-out 1; }
+
+@keyframes target-flash {
+    0%   { background: #e0e7ff; }
+    100% { background: transparent; }
+}
 
 /* ---------- Адаптив ---------- */
 @media (max-width: 960px) {
@@ -206,4 +224,8 @@
     .comments__head { padding: 10px 16px; }
     .feed-item__more { margin-left: 0; }
     .post-lead .feed-item__title { font-size: 19px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .post-lead.is-target, .comment.is-target { animation: none; }
 }
