@@ -12,7 +12,7 @@ body {
 a { color: var(--primary); text-decoration: none; }
 a:hover { text-decoration: underline; }
 h1, h2, h3 { line-height: 1.25; }
-.container { max-width: 1080px; margin: 0 auto; padding: 0 16px; }
+.container { max-width: 1240px; margin: 0 auto; padding: 0 16px; }
 .muted { color: var(--muted); font-size: 13px; }
 .inline { display: inline; }
 
