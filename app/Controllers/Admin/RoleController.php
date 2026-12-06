@@ -7,6 +7,7 @@ use App\Core\Gate;
 use App\Core\Paginator;
 use App\Core\Request;
 use App\Core\Session;
+use App\Models\ModerationLog;
 use App\Models\Role;
 use App\Models\User;
 
@@ -61,8 +62,17 @@ final class RoleController extends BaseController
             redirect('/admin/roles/new');
         }
 
-        Role::create($name, $label, $position, $permissions);
+        $created = Role::create($name, $label, $position, $permissions);
         Gate::flush();
+
+        ModerationLog::record(
+            'role.create',
+            'Роль «' . $label . '» (' . $name . '), позиция ' . $position
+                . ', прав выдано: ' . self::grantedCount($permissions),
+            0,
+            ['role_id' => (int)$created['id'], 'name' => $name, 'permissions' => $permissions]
+        );
+
         Session::flash('success', 'Роль создана.');
         redirect('/admin/roles');
     }
@@ -100,12 +110,30 @@ final class RoleController extends BaseController
             redirect('/admin/roles/' . $id . '/edit');
         }
 
+        $before  = (array)($role['permissions'] ?? []);
+        $changes = self::permissionDiff($before, $permissions);
+        if ((string)$role['label'] !== $label) {
+            $changes[] = 'название: «' . $role['label'] . '» → «' . $label . '»';
+        }
+        if ((int)($role['position'] ?? 0) !== $position) {
+            $changes[] = 'позиция: ' . (int)($role['position'] ?? 0) . ' → ' . $position;
+        }
+
         Role::update((int)$id, [
             'label'       => $label,
             'position'    => $position,
             'permissions' => $permissions,
         ]);
         Gate::flush();
+
+        ModerationLog::record(
+            'role.update',
+            'Роль «' . $label . '» (' . $role['name'] . '): '
+                . ($changes === [] ? 'сохранена без изменений' : implode('; ', $changes)),
+            0,
+            ['role_id' => (int)$id, 'name' => (string)$role['name'], 'before' => $before, 'after' => $permissions]
+        );
+
         Session::flash('success', 'Роль обновлена.');
         redirect('/admin/roles');
     }
@@ -127,7 +155,48 @@ final class RoleController extends BaseController
 
         Role::delete((int)$id);
         Gate::flush();
+
+        ModerationLog::record(
+            'role.delete',
+            'Роль «' . $role['label'] . '» (' . $role['name'] . ') удалена; прав было: '
+                . self::grantedCount((array)($role['permissions'] ?? [])),
+            0,
+            ['role_id' => (int)$id, 'name' => (string)$role['name'], 'permissions' => (array)($role['permissions'] ?? [])]
+        );
+
         Session::flash('success', 'Роль удалена.');
         redirect('/admin/roles');
+    }
+
+    /** @return string[] человекочитаемый дифф прав */
+    private static function permissionDiff(array $before, array $after): array
+    {
+        $out = [];
+        foreach (Gate::definitions() as $key => $def) {
+            $old = $before[$key] ?? ($def['type'] === 'level' ? 'none' : false);
+            $new = $after[$key]  ?? ($def['type'] === 'level' ? 'none' : false);
+            if ($old === $new) continue;
+
+            if ($def['type'] === 'level') {
+                $out[] = $def['label'] . ': ' . (Gate::LEVELS[(string)$old] ?? (string)$old)
+                    . ' → ' . (Gate::LEVELS[(string)$new] ?? (string)$new);
+            } else {
+                $out[] = $def['label'] . ': ' . ($new ? 'включено' : 'выключено');
+            }
+        }
+        return $out;
+    }
+
+    private static function grantedCount(array $permissions): int
+    {
+        $n = 0;
+        foreach (Gate::definitions() as $key => $def) {
+            $value = $permissions[$key] ?? null;
+            $on = $def['type'] === 'level'
+                ? (is_string($value) && $value !== 'none')
+                : $value === true;
+            if ($on) $n++;
+        }
+        return $n;
     }
 }

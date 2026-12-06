@@ -39,7 +39,19 @@ final class UserController extends BaseController
             redirect('/admin/users');
         }
 
+        $old = (string)($user['role'] ?? 'user');
         User::setRole((int)$user['id'], $role);
+
+        if ($old !== (string)$role) {
+            ModerationLog::record(
+                'user.role',
+                'Пользователь ' . $user['username'] . ': роль «' . Gate::roleLabel($old)
+                    . '» → «' . Gate::roleLabel((string)$role) . '»',
+                0,
+                ['user_id' => (int)$user['id'], 'old_role' => $old, 'new_role' => (string)$role]
+            );
+        }
+
         Session::flash('success', 'Роль пользователя ' . $user['username'] . ' → ' . Gate::roleLabel($role) . '.');
         redirect('/admin/users');
     }
@@ -51,6 +63,16 @@ final class UserController extends BaseController
 
         $blocked = empty($user['is_blocked']);
         User::setBlocked((int)$user['id'], $blocked);
+
+        ModerationLog::record(
+            $blocked ? 'user.block' : 'user.unblock',
+            'Пользователь ' . $user['username']
+                . ' (роль: ' . Gate::roleLabel((string)($user['role'] ?? 'user')) . ') '
+                . ($blocked ? 'заблокирован' : 'разблокирован'),
+            0,
+            ['user_id' => (int)$user['id']]
+        );
+
         Session::flash('success', $blocked ? 'Пользователь заблокирован.' : 'Пользователь разблокирован.');
         redirect('/admin/users');
     }
@@ -68,26 +90,41 @@ final class UserController extends BaseController
 
         User::setActivated((int)$user['id'], true);
         EmailVerification::forgetForUser((int)$user['id']);
+
+        ModerationLog::record(
+            'user.activate',
+            'Аккаунт ' . $user['username'] . ' активирован вручную, без подтверждения e-mail',
+            0,
+            ['user_id' => (int)$user['id']]
+        );
+
         Session::flash('success', 'Аккаунт ' . $user['username'] . ' активирован вручную.');
         redirect('/admin/users');
     }
 
-    /** Удаление аккаунта каскадно убирает его темы, сообщения и связанные данные */
+    /**
+     * Удаление аккаунта каскадно убирает его темы, сообщения и связанные данные.
+     * Сам каскад асинхронный: его итог пишет в лог User::purge (user.purge).
+     */
     public function delete(string $id): void
     {
         $this->requirePermission('admin.users');
         $user = $this->findTarget($id);
 
-        User::delete((int)$user['id']);
+        [$actorId, $actorName] = ModerationLog::actor();
+        User::delete((int)$user['id'], $actorId, $actorName);
 
-        $actor = Auth::user();
         ModerationLog::add(
             'user.delete',
-            (int)$actor['id'],
-            (string)$actor['username'],
-            'Пользователь ' . $user['username'] . ' (тем: ' . (int)($user['topics_count'] ?? 0)
-                . ', сообщений: ' . (int)($user['posts_count'] ?? 0) . ')',
-            0
+            $actorId,
+            $actorName,
+            'Пользователь ' . $user['username']
+                . ' (роль: ' . Gate::roleLabel((string)($user['role'] ?? 'user'))
+                . ', тем: ' . (int)($user['topics_count'] ?? 0)
+                . ', сообщений: ' . (int)($user['posts_count'] ?? 0)
+                . '); каскад удаления поставлен в очередь',
+            0,
+            ['user_id' => (int)$user['id']]
         );
 
         Session::flash('success', 'Пользователь ' . $user['username'] . ' удалён вместе со всеми темами и сообщениями.');

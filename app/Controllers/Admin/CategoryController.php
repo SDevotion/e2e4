@@ -7,6 +7,7 @@ use App\Core\Paginator;
 use App\Core\Request;
 use App\Core\Session;
 use App\Models\Category;
+use App\Models\ModerationLog;
 use App\Models\Section;
 
 final class CategoryController extends BaseController
@@ -56,7 +57,16 @@ final class CategoryController extends BaseController
             Session::flashOld($fields);
             redirect('/admin/categories/new');
         }
-        Category::create($fields['title'], $fields['description'], $fields['position']);
+
+        $category = Category::create($fields['title'], $fields['description'], $fields['position']);
+
+        ModerationLog::record(
+            'category.create',
+            'Категория «' . $fields['title'] . '» создана (позиция ' . $fields['position'] . ')',
+            0,
+            ['category_id' => (int)$category['id']]
+        );
+
         Session::flash('success', 'Категория создана.');
         redirect('/admin/categories');
     }
@@ -72,7 +82,8 @@ final class CategoryController extends BaseController
     public function update(string $id): void
     {
         $this->requirePermission('admin.structure');
-        if (!Category::find((int)$id)) $this->abort(404, 'Категория не найдена.');
+        $category = Category::find((int)$id);
+        if (!$category) $this->abort(404, 'Категория не найдена.');
 
         [$errors, $fields] = $this->validated();
 
@@ -87,7 +98,21 @@ final class CategoryController extends BaseController
             Session::flashOld($fields);
             redirect('/admin/categories/' . $id . '/edit');
         }
+
+        $changes = ModerationLog::diff($category, $fields, [
+            'title' => 'название', 'description' => 'описание', 'position' => 'позиция',
+        ]);
+
         Category::update((int)$id, $fields);
+
+        ModerationLog::record(
+            'category.update',
+            'Категория «' . $category['title'] . '»: '
+                . ($changes === [] ? 'сохранена без изменений' : implode('; ', $changes)),
+            0,
+            ['category_id' => (int)$id, 'before' => $category, 'after' => $fields]
+        );
+
         Session::flash('success', 'Категория обновлена.');
         redirect('/admin/categories');
     }
@@ -95,13 +120,23 @@ final class CategoryController extends BaseController
     public function delete(string $id): void
     {
         $this->requirePermission('admin.structure');
-        if (!Category::find((int)$id)) $this->abort(404, 'Категория не найдена.');
+        $category = Category::find((int)$id);
+        if (!$category) $this->abort(404, 'Категория не найдена.');
 
         if (Section::countByCategory((int)$id) > 0) {
             Session::flash('error', 'В категории есть разделы — сначала удалите или перенесите их.');
             redirect('/admin/categories');
         }
+
         Category::delete((int)$id);
+
+        ModerationLog::record(
+            'category.delete',
+            'Категория «' . $category['title'] . '» удалена',
+            0,
+            ['category_id' => (int)$id, 'before' => $category]
+        );
+
         Session::flash('success', 'Категория удалена.');
         redirect('/admin/categories');
     }

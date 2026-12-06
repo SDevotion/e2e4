@@ -7,11 +7,13 @@ use App\Core\Auth;
 use App\Core\Mailer;
 use App\Core\Request;
 use App\Core\Session;
+use App\Models\ModerationLog;
 use App\Models\Settings;
 
 /**
  * v3.8: тест SMTP вызывает Mailer::sendNow() — синхронно, чтобы админ увидел
  * настоящую ошибку сервера. Остальная почта форума идёт через Mailer::queue().
+ * v3.9: смена настроек и тестовая отправка пишутся в лог модерации (без секретов).
  */
 final class MailController extends BaseController
 {
@@ -89,6 +91,30 @@ final class MailController extends BaseController
         }
 
         Settings::saveMail($fields);
+
+        $changes = ModerationLog::diff($current, $fields, [
+            'enabled'    => 'отправка',
+            'host'       => 'SMTP-сервер',
+            'port'       => 'порт',
+            'encryption' => 'шифрование',
+            'username'   => 'логин',
+            'password'   => 'пароль',
+            'from_email' => 'адрес отправителя',
+            'from_name'  => 'имя отправителя',
+            'site_url'   => 'адрес форума',
+        ], ['password']);
+
+        $context = $fields;
+        unset($context['password']); // секрет в лог не попадает никогда
+        $context['password_changed'] = $fields['password'] !== $current['password'];
+
+        ModerationLog::record(
+            'mail.settings',
+            $changes === [] ? 'Настройки почты сохранены без изменений' : 'Настройки почты: ' . implode('; ', $changes),
+            0,
+            $context
+        );
+
         Session::flash('success', 'Настройки почты сохранены.');
         redirect('/admin/mail');
     }
@@ -121,6 +147,14 @@ final class MailController extends BaseController
             . ' (' . Settings::ENCRYPTIONS[$settings['encryption']] . ")\n"
             . 'Время: ' . date('d.m.Y H:i:s') . "\n\n"
             . 'Если вы получили это письмо — настройки почты работают.'
+        );
+
+        ModerationLog::record(
+            'mail.test',
+            'Тестовое письмо на ' . $to . ': '
+                . ($result['ok'] ? 'отправлено' : 'ошибка — ' . mb_substr((string)$result['error'], 0, 200)),
+            0,
+            ['to' => $to, 'ok' => (bool)$result['ok']]
         );
 
         if ($result['ok']) {

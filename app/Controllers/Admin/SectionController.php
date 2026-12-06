@@ -7,6 +7,7 @@ use App\Core\Paginator;
 use App\Core\Request;
 use App\Core\Session;
 use App\Models\Category;
+use App\Models\ModerationLog;
 use App\Models\Section;
 use App\Models\Stats;
 use App\Models\Topic;
@@ -56,8 +57,17 @@ final class SectionController extends BaseController
             Session::flashOld($fields);
             redirect('/admin/sections/new');
         }
+
         $section = Section::create($fields['category_id'], $fields['title'], $fields['description'], $fields['position']);
         Stats::refreshSection((int)$section['id']);
+
+        ModerationLog::record(
+            'section.create',
+            'Раздел «' . $fields['title'] . '» создан (позиция ' . $fields['position'] . ')',
+            0,
+            ['section_id' => (int)$section['id'], 'category_id' => $fields['category_id']]
+        );
+
         Session::flash('success', 'Раздел создан.');
         redirect('/admin/sections');
     }
@@ -73,7 +83,8 @@ final class SectionController extends BaseController
     public function update(string $id): void
     {
         $this->requirePermission('admin.structure');
-        if (!Section::find((int)$id)) $this->abort(404, 'Раздел не найден.');
+        $section = Section::find((int)$id);
+        if (!$section) $this->abort(404, 'Раздел не найден.');
 
         [$errors, $fields] = $this->validated();
 
@@ -88,7 +99,26 @@ final class SectionController extends BaseController
             Session::flashOld($fields);
             redirect('/admin/sections/' . $id . '/edit');
         }
+
+        $changes = ModerationLog::diff($section, $fields, [
+            'title' => 'название', 'description' => 'описание', 'position' => 'позиция',
+        ]);
+        if ((int)$section['category_id'] !== $fields['category_id']) {
+            $from = Category::find((int)$section['category_id']);
+            $to   = Category::find($fields['category_id']);
+            $changes[] = 'категория: «' . ($from['title'] ?? '?') . '» → «' . ($to['title'] ?? '?') . '»';
+        }
+
         Section::update((int)$id, $fields);
+
+        ModerationLog::record(
+            'section.update',
+            'Раздел «' . $section['title'] . '»: '
+                . ($changes === [] ? 'сохранён без изменений' : implode('; ', $changes)),
+            0,
+            ['section_id' => (int)$id, 'before' => $section, 'after' => $fields]
+        );
+
         Session::flash('success', 'Раздел обновлён.');
         redirect('/admin/sections');
     }
@@ -96,14 +126,24 @@ final class SectionController extends BaseController
     public function delete(string $id): void
     {
         $this->requirePermission('admin.structure');
-        if (!Section::find((int)$id)) $this->abort(404, 'Раздел не найден.');
+        $section = Section::find((int)$id);
+        if (!$section) $this->abort(404, 'Раздел не найден.');
 
         if (Topic::countBySection((int)$id) > 0) {
             Session::flash('error', 'В разделе есть темы — удаление запрещено (перенос тем будет позже).');
             redirect('/admin/sections');
         }
+
         Section::delete((int)$id);
         Stats::refreshSection((int)$id);
+
+        ModerationLog::record(
+            'section.delete',
+            'Раздел «' . $section['title'] . '» удалён',
+            0,
+            ['section_id' => (int)$id, 'before' => $section]
+        );
+
         Session::flash('success', 'Раздел удалён.');
         redirect('/admin/sections');
     }
