@@ -13,14 +13,13 @@ $unread = (int)($unread ?? 0);
         </a>
 
         <div class="topbar__center">
-            <a class="unread-link <?= $unread > 0 ? 'has-unread' : '' ?>"
-               href="<?= url($user !== null ? '/unread' : '/login') ?>">
-                <span aria-hidden="true">📬</span>
-                <span class="unread-link__label">Непрочитанные</span>
-                <?php if ($user !== null): ?>
+            <?php if ($user !== null): ?>
+                <a class="unread-link <?= $unread > 0 ? 'has-unread' : '' ?>" href="<?= url('/unread') ?>">
+                    <span aria-hidden="true">📬</span>
+                    <span class="unread-link__label">Непрочитанные</span>
                     <span class="unread-link__count"><?= $unread ?></span>
-                <?php endif; ?>
-            </a>
+                </a>
+            <?php endif; ?>
         </div>
 
         <div class="topbar__right">
