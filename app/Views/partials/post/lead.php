@@ -4,19 +4,22 @@
  * в ленте на главной: автор (аватар + имя/дата), заголовок, текст,
  * просмотры/ответы. Действия — в dropdown справа от автора.
  *
- * Если $post === null (страница 2+), рисуем компактную шапку темы:
- * автор темы, заголовок, счётчики и ссылка к первому сообщению.
+ * Показывается на КАЖДОЙ странице темы. Если страница не первая,
+ * помечаем карточку бейджем «начало темы», чтобы не путать с ответами.
+ * $post === null остаётся только для темы без сообщений.
  *
  * @var array      $topic
  * @var array|null $post
  * @var array      $users
  * @var int        $views
  * @var array|null $section
+ * @var bool       $isRepeated
  */
-$post    = $post ?? null;
-$users   = $users ?? [];
-$views   = (int)($views ?? 0);
-$section = $section ?? null;
+$post       = $post ?? null;
+$users      = $users ?? [];
+$views      = (int)($views ?? 0);
+$section    = $section ?? null;
+$isRepeated = (bool)($isRepeated ?? false);
 
 $hasBody   = $post !== null;
 $authorId  = $hasBody ? (int)$post['author_id'] : (int)$topic['author_id'];
@@ -35,6 +38,7 @@ $replies   = max(0, (int)$topic['posts_count'] - 1);
         ]) ?>
 
         <div class="feed-item__tools">
+            <?php if ($isRepeated): ?><span class="badge" title="Первое сообщение темы">начало темы</span><?php endif; ?>
             <?php if (!empty($topic['is_pinned'])): ?><span class="badge" title="Закреплена">📌</span><?php endif; ?>
             <?php if (!empty($topic['is_closed'])): ?><span class="badge" title="Закрыта">🔒</span><?php endif; ?>
             <?php if ($hasBody): ?>
