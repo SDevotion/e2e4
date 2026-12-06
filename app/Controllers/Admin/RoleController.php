@@ -22,7 +22,7 @@ final class RoleController extends BaseController
         $this->view('admin/roles', [
             'title'      => 'Роли и права',
             'roles'      => $result['items'],
-            'pagination' => $result, // восстановлено: требуется шаблону для paginate_links()
+            'pagination' => $result,
             'counts'     => User::roleCounts(),
         ]);
     }
@@ -37,7 +37,7 @@ final class RoleController extends BaseController
     {
         $this->requirePermission('admin.roles');
 
-        $name     = strtolower(trim(Request::input('name'))); // системное имя — только ASCII по регулярке ниже
+        $name     = strtolower(trim(Request::input('name')));
         $label    = trim(Request::text('label'));
         $position = (int)Request::input('position', '0');
         $permissions = Gate::normalize(Request::postArray('perm'));
@@ -62,6 +62,7 @@ final class RoleController extends BaseController
         }
 
         Role::create($name, $label, $position, $permissions);
+        Gate::flush();
         Session::flash('success', 'Роль создана.');
         redirect('/admin/roles');
     }
@@ -104,6 +105,7 @@ final class RoleController extends BaseController
             'position'    => $position,
             'permissions' => $permissions,
         ]);
+        Gate::flush();
         Session::flash('success', 'Роль обновлена.');
         redirect('/admin/roles');
     }
@@ -124,6 +126,7 @@ final class RoleController extends BaseController
         }
 
         Role::delete((int)$id);
+        Gate::flush();
         Session::flash('success', 'Роль удалена.');
         redirect('/admin/roles');
     }

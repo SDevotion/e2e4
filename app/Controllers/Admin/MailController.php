@@ -9,6 +9,10 @@ use App\Core\Request;
 use App\Core\Session;
 use App\Models\Settings;
 
+/**
+ * v3.8: тест SMTP вызывает Mailer::sendNow() — синхронно, чтобы админ увидел
+ * настоящую ошибку сервера. Остальная почта форума идёт через Mailer::queue().
+ */
 final class MailController extends BaseController
 {
     private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
@@ -47,7 +51,6 @@ final class MailController extends BaseController
         ];
         if (!isset(Settings::ENCRYPTIONS[$fields['encryption']])) $fields['encryption'] = 'ssl';
 
-        // Раньше невалидный UTF-8 в «имени отправителя» и т.п. обнулял settings/mail.json
         if (Request::invalidText() !== []) {
             Session::flash('error', self::ENCODING_ERROR);
             Session::flashOld($fields); // пароль из old-значений вырезается автоматически
@@ -81,7 +84,7 @@ final class MailController extends BaseController
 
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
-            Session::flashOld($fields); // пароль из old-значений вырезается автоматически
+            Session::flashOld($fields);
             redirect('/admin/mail');
         }
 
@@ -108,7 +111,8 @@ final class MailController extends BaseController
             redirect('/admin/mail');
         }
 
-        $result = Mailer::send(
+        // Синхронно: админ должен увидеть реальную ошибку SMTP
+        $result = Mailer::sendNow(
             $settings,
             $to,
             'Тест SMTP — Форум',

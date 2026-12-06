@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Controllers\Admin;
 
 use App\Core\Profiler;
+use App\Core\Queue;
 use App\Models\Category;
 use App\Models\Section;
 use App\Models\Stats;
@@ -27,6 +28,7 @@ final class DashboardController extends BaseController
             'recentUsers'  => User::recent(5),
             'recentTopics' => Stats::recent(5),
             'cpu'          => Profiler::today(),
+            'queue'        => Queue::stats(),
         ]);
     }
 }
