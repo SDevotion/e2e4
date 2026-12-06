@@ -140,3 +140,46 @@
         </form>
     </section>
 <?php endif; ?>
+
+<?php if (!empty($landing)): ?>
+<script>
+(function () {
+    var target = <?= json_encode(url(topic_url((int)$topic['id'], (int)$pagination['page'], !empty($anchorPost) ? 'post-' . (int)$anchorPost : '')), JSON_UNESCAPED_SLASHES) ?>;
+    if (window.history && history.replaceState) history.replaceState(null, '', target);
+    <?php if (!empty($anchorPost)): ?>
+    var el = document.getElementById('post-<?= (int)$anchorPost ?>');
+    if (el && el.scrollIntoView) el.scrollIntoView({block: 'start'});
+    <?php endif; ?>
+})();
+</script>
+<?php endif; ?>
+
+<?php if (!auth_check()): ?>
+<script>
+(function () {
+    var id = <?= (int)$topic['id'] ?>;
+    var ttl = 1800000; // 30 минут
+    var now = Date.now();
+    var store = {};
+    try { store = JSON.parse(localStorage.getItem('vt') || '{}') || {}; } catch (e) { store = {}; }
+    if (now - (parseInt(store[id], 10) || 0) < ttl) return;
+
+    store[id] = now;
+    // не раздуваем localStorage: оставляем 40 свежих меток
+    var keys = Object.keys(store);
+    if (keys.length > 40) {
+        keys.sort(function (a, b) { return (store[a] || 0) - (store[b] || 0); });
+        keys.slice(0, keys.length - 40).forEach(function (k) { delete store[k]; });
+    }
+    try { localStorage.setItem('vt', JSON.stringify(store)); } catch (e) {}
+
+    var u = <?= json_encode(url('/topic/' . $topic['id'] . '/view'), JSON_UNESCAPED_SLASHES) ?>;
+    if (window.fetch) {
+        fetch(u, {method: 'GET', cache: 'no-store', keepalive: true, credentials: 'omit'}).catch(function () {});
+    } else {
+        var img = new Image();
+        img.src = u;
+    }
+})();
+</script>
+<?php endif; ?>
