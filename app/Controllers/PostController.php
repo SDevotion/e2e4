@@ -7,6 +7,7 @@ use App\Core\Auth;
 use App\Core\Controller;
 use App\Core\Request;
 use App\Core\Session;
+use App\Models\ContentRevision;
 use App\Models\ModerationLog;
 use App\Models\Post;
 use App\Models\Topic;
@@ -15,6 +16,9 @@ use App\Models\User;
 final class PostController extends Controller
 {
     private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
+
+    /** true — писать в лог и правки собственных сообщений (по умолчанию только чужие) */
+    private const LOG_OWN_EDITS = false;
 
     public function edit(string $topicId, string $postId): void
     {
@@ -64,11 +68,50 @@ final class PostController extends Controller
         }
 
         // Заголовок принадлежит теме: меняем его только при правке первого сообщения
-        if ($isFirst && $title !== (string)$topic['title']) {
+        $oldTitle = (string)$topic['title'];
+        $renamed  = $isFirst && $title !== $oldTitle;
+        if ($renamed) {
             Topic::rename((int)$topicId, $title);
         }
 
-        Post::updateBody((int)$topicId, (int)$postId, Auth::id(), $body);
+        $actor    = Auth::user();
+        $actorId  = (int)$actor['id'];
+        $authorId = (int)$post['author_id'];
+        $oldBody  = (string)($post['body'] ?? '');
+        $audited  = $actorId !== $authorId || self::LOG_OWN_EDITS;
+
+        // Чужой текст перезаписывается безвозвратно: снапшот → запись → лог
+        $revision = $audited
+            ? ContentRevision::savePostBody((int)$topicId, (int)$postId, $oldBody, $actorId)
+            : null;
+
+        Post::updateBody((int)$topicId, (int)$postId, $actorId, $body);
+
+        if ($audited) {
+            $author = User::find($authorId);
+            ModerationLog::add(
+                'post.edit',
+                $actorId,
+                (string)$actor['username'],
+                'Сообщение #' . $postId . ' в теме «' . $oldTitle . '» (автор: ' . ($author['username'] ?? '—') . ')'
+                    . '; символов: ' . mb_strlen($oldBody) . ' → ' . mb_strlen($body)
+                    . ($revision !== null ? '; прежний текст: ' . $revision : '; снапшот не сохранён'),
+                (int)$topicId,
+                ['post_id' => (int)$postId, 'author_id' => $authorId, 'revision' => $revision]
+            );
+        }
+
+        if ($renamed && ($actorId !== (int)$topic['author_id'] || self::LOG_OWN_EDITS)) {
+            ModerationLog::add(
+                'topic.rename',
+                $actorId,
+                (string)$actor['username'],
+                'Тема «' . $oldTitle . '» → «' . $title . '»',
+                (int)$topicId,
+                ['old_title' => $oldTitle, 'new_title' => $title]
+            );
+        }
+
         Session::flash('success', 'Сообщение изменено.');
 
         redirect(topic_url(
@@ -90,7 +133,8 @@ final class PostController extends Controller
             redirect(topic_url((int)$topicId, $page));
         }
 
-        Post::delete((int)$topicId, (int)$postId);
+        $forgotten = [];
+        Post::delete((int)$topicId, (int)$postId, $forgotten);
         Topic::refreshAfterDelete((int)$topicId);
 
         $author = User::find((int)$post['author_id']);
@@ -102,6 +146,18 @@ final class PostController extends Controller
             'Сообщение #' . $postId . ' в теме «' . $topic['title'] . '» (автор: ' . ($author['username'] ?? '—') . ')',
             (int)$topicId
         );
+
+        if ($forgotten !== []) {
+            ModerationLog::add(
+                'report.purge',
+                (int)$actor['id'],
+                (string)$actor['username'],
+                'Снято жалоб: ' . count($forgotten) . ' (' . ModerationLog::idList($forgotten)
+                    . ') — удалено сообщение #' . $postId,
+                (int)$topicId,
+                ['report_ids' => $forgotten]
+            );
+        }
 
         $page = min($page, Post::pages((int)$topicId));
 
