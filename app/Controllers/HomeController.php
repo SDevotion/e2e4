@@ -3,31 +3,29 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Core\Auth;
 use App\Core\Controller;
-use App\Models\Category;
-use App\Models\Section;
-use App\Models\Stats;
-use App\Models\User;
+use App\Core\Paginator;
+use App\Models\Feed;
+use App\Models\Reads;
 
+/**
+ * Главная — лента новых сообщений с пагинацией.
+ * Категории/разделы и топ авторов приходят из ViewModels\Layout (правая колонка),
+ * поэтому контроллер отвечает только за содержимое левой колонки.
+ */
 final class HomeController extends Controller
 {
     public function index(): void
     {
-        $stats = Stats::sectionStats();
-
-        $authorIds = [];
-        foreach ($stats as $section) {
-            if (!empty($section['last']['last_post_user_id'])) {
-                $authorIds[] = (int)$section['last']['last_post_user_id'];
-            }
-        }
+        $result = Feed::page(Paginator::currentPage());
 
         $this->view('home/index', [
-            'title'      => 'Главная',
-            'categories' => Category::all(),
-            'sections'   => Section::grouped(),
-            'stats'      => $stats,
-            'users'      => User::mapFor($authorIds),
+            'title'         => 'Главная',
+            'items'         => $result['items'],
+            'pagination'    => $result,
+            'reads'         => Auth::check() ? Reads::map(Auth::id()) : [],
+            'readsBaseline' => Auth::check() ? Reads::baseline(Auth::id()) : 0,
         ]);
     }
 }
