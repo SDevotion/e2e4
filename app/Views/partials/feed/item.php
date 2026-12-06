@@ -1,0 +1,41 @@
+<?php
+/** @var array $item */
+/** @var array $reads */
+/** @var int $readsBaseline */
+$reads         = $reads ?? [];
+$readsBaseline = (int)($readsBaseline ?? 0);
+$isUnread      = auth_check() && \App\Models\Reads::isUnread($item['topic'], $reads, $readsBaseline);
+?>
+<article class="card feed-item">
+    <header class="feed-item__head">
+        <?= \App\Core\View::partial('partials/author', [
+            'id'        => (int)$item['author_id'],
+            'name'      => (string)$item['author_name'],
+            'createdAt' => (int)$item['created_at'],
+            'size'      => 'lg',
+        ]) ?>
+
+        <div class="feed-item__tools">
+            <?php if ($isUnread): ?><span class="badge badge--unread" title="Есть непрочитанные">новые</span><?php endif; ?>
+            <?php if ($item['is_pinned']): ?><span class="badge" title="Закреплена">📌</span><?php endif; ?>
+            <?php if ($item['is_closed']): ?><span class="badge" title="Закрыта">🔒</span><?php endif; ?>
+        </div>
+    </header>
+
+    <h2 class="feed-item__title">
+        <a href="<?= e(url($item['url'])) ?>"><?= e($item['title']) ?></a>
+    </h2>
+
+    <?php if ($item['excerpt'] !== ''): ?>
+        <p class="feed-item__text"><?= e($item['excerpt']) ?></p>
+    <?php endif; ?>
+
+    <footer class="feed-item__meta">
+        <span class="feed-item__stat" title="Просмотров темы">👁 <b><?= (int)$item['views'] ?></b></span>
+        <span class="feed-item__stat" title="Ответов в теме">💬 <b><?= (int)$item['replies'] ?></b></span>
+        <?php if ($item['section_title'] !== ''): ?>
+            <a href="<?= url('/section/' . (int)$item['section_id']) ?>"><?= e($item['section_title']) ?></a>
+        <?php endif; ?>
+        <a class="feed-item__more" href="<?= e(url($item['url'])) ?>">Читать →</a>
+    </footer>
+</article>
