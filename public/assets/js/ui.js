@@ -1,11 +1,13 @@
 /**
- * UI каркаса: dropdown-меню (шапка + действия сообщений) и сворачивание
- * категорий в правой колонке.
+ * UI каркаса: dropdown-меню, сворачивание категорий, посадка на непрочитанное
+ * и подсветка целевого сообщения.
  *
- * Разметка работает и без JS (<details>): скрипт только добавляет удобство —
+ * Разметка работает и без JS (<details>, :target). Скрипт добавляет:
  *  - одновременно открыто одно меню, закрытие по клику вне и по Esc;
- *  - состояние категорий запоминается в localStorage;
- *  - категория текущего раздела всегда раскрыта.
+ *  - состояние категорий в localStorage, категория текущего раздела раскрыта;
+ *  - лендинг: адрес корректируется history.replaceState, сообщение подсвечивается
+ *    классом .is-target и скроллится (replaceState НЕ обновляет :target);
+ *  - подсветка любого #post-N на загрузке и при hashchange.
  */
 (function () {
     'use strict';
@@ -18,6 +20,33 @@
 
     function writeState(state) {
         try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+    }
+
+    /** Ставит .is-target на сообщение из #post-N, возвращает его (или null). */
+    function markTarget() {
+        document.querySelectorAll('.is-target').forEach(function (el) {
+            el.classList.remove('is-target');
+        });
+
+        var match = /^#post-(\d+)$/.exec(window.location.hash || '');
+        if (!match) return null;
+
+        var el = document.getElementById('post-' + match[1]);
+        if (el) el.classList.add('is-target');
+        return el;
+    }
+
+    /** Посадка на первое непрочитанное: адрес, подсветка, скролл. */
+    function applyLanding() {
+        var landing = document.querySelector('[data-landing]');
+        if (!landing) return false;
+
+        var url = landing.getAttribute('data-landing-url');
+        if (url && window.history && history.replaceState) history.replaceState(null, '', url);
+
+        var target = markTarget();
+        if (target && target.scrollIntoView) target.scrollIntoView({block: 'start'});
+        return true;
     }
 
     document.addEventListener('DOMContentLoaded', function () {
@@ -73,5 +102,8 @@
                 writeState(next);
             });
         });
+
+        if (!applyLanding()) markTarget();
+        window.addEventListener('hashchange', markTarget);
     });
 })();
