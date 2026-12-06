@@ -1,0 +1,117 @@
+<?php
+declare(strict_types=1);
+
+use App\Core\FileDB;
+use App\Models\Post;
+use App\Models\Reads;
+use App\Models\Topic;
+
+test('liveIndex: содержит живые темы и не содержит удалённые', function () {
+    seedForum();
+    $t1 = Topic::create(1, 10, 'Первая тема');
+    $t2 = Topic::create(1, 10, 'Вторая тема');
+    $p = Post::create((int)$t1['id'], 10, 'тело');
+    Topic::onNewPost((int)$t1['id'], 10, (int)$p['id']);
+
+    $live = Topic::liveIndex();
+    assertTrue(isset($live[(int)$t1['id']]), 'первая тема должна быть в индексе');
+    assertTrue(isset($live[(int)$t2['id']]), 'вторая тема должна быть в индексе');
+    assertSame(1, $live[(int)$t1['id']]['last_post_id']);
+
+    Topic::delete((int)$t2['id']);
+    assertFalse(isset(Topic::liveIndex()[(int)$t2['id']]), 'удалённая тема должна исчезнуть');
+});
+
+test('unreadPage: непрочитанные, полные записи, markAll обнуляет', function () {
+    seedForum();
+    for ($i = 0; $i < 3; $i++) {
+        $t = Topic::create(1, 10, 'Тема ' . $i);
+        $p = Post::create((int)$t['id'], 10, 'текст');
+        Topic::onNewPost((int)$t['id'], 10, (int)$p['id']);
+    }
+
+    $r = Reads::unreadPage(99, 1);
+    assertSame(3, $r['total']);
+    assertSame(3, count($r['items']));
+    assertTrue(isset($r['items'][0]['title']), 'элементы страницы — полные записи тем');
+
+    assertSame(3, Reads::markAll(99));
+    assertSame(0, Reads::unreadPage(99, 1)['total']);
+    assertSame(0, Reads::markAll(99), 'повторный markAll ничего не двигает');
+});
+
+test('markAll: O(1) запись — только baseline, без карты всех тем', function () {
+    seedForum();
+    for ($i = 0; $i < 20; $i++) {
+        $t = Topic::create(1, 10, 'Тема ' . $i);
+        $p = Post::create((int)$t['id'], 10, 'текст');
+        Topic::onNewPost((int)$t['id'], 10, (int)$p['id']);
+    }
+
+    assertSame(20, Reads::markAll(99));
+    $raw = FileDB::jsonRead('reads/user_99');
+    assertSame(1, count($raw), 'в файле должна остаться только служебная метка baseline');
+    assertTrue(Reads::baseline(99) > 0);
+    assertSame([], Reads::map(99));
+});
+
+test('baseline: новое сообщение после отметки снова непрочитанное', function () {
+    seedForum();
+    $t = Topic::create(1, 10, 'Тема');
+    $p = Post::create((int)$t['id'], 10, 'первый');
+    Topic::onNewPost((int)$t['id'], 10, (int)$p['id']);
+    Reads::markAll(99);
+    assertSame(0, Reads::unreadPage(99, 1)['total']);
+
+    // имитируем более позднее сообщение
+    FileDB::logAppend('posts/topic_' . $t['id'], ['id' => 2, 'topic_id' => (int)$t['id'], 'author_id' => 10, 'created_at' => time() + 10]);
+    FileDB::mutate('topics/' . $t['id'], static function (array &$d): void {
+        $d['last_post_id'] = 2;
+        $d['last_post_at'] = time() + 10;
+        $d['posts_count'] = 2;
+    });
+    FileDB::logAppend('topics/section_1', [
+        'id' => (int)$t['id'], 'last_post_at' => time() + 10, 'is_pinned' => false,
+        'posts_count' => 2, 'last_post_id' => 2,
+    ]);
+    setStatic(Topic::class, 'live', null);
+
+    assertSame(1, Reads::unreadPage(99, 1)['total']);
+});
+
+test('unreadPage: ленивая уборка меток удалённых тем', function () {
+    seedForum();
+    $t = Topic::create(1, 10, 'Удаляемая');
+    $p = Post::create((int)$t['id'], 10, 'x');
+    Topic::onNewPost((int)$t['id'], 10, (int)$p['id']);
+    Reads::mark(99, (int)$t['id'], (int)$p['id']);
+    assertTrue(isset(Reads::map(99)[(int)$t['id']]));
+
+    Topic::delete((int)$t['id']);
+    Reads::unreadPage(99, 1);
+    assertFalse(isset(Reads::map(99)[(int)$t['id']]), 'метка удалённой темы должна быть убрана');
+});
+
+test('Reads::mark: метка движется только вперёд', function () {
+    seedForum();
+    Reads::mark(7, 1, 10);
+    Reads::mark(7, 1, 5);
+    assertSame(10, Reads::watermark(7, 1));
+    Reads::mark(7, 1, 12);
+    assertSame(12, Reads::watermark(7, 1));
+});
+
+test('isUnread: учитывает baseline и метку темы', function () {
+    $topic = ['id' => 5, 'last_post_id' => 10, 'last_post_at' => 1000];
+    assertTrue(Reads::isUnread($topic, [], 0));
+    assertFalse(Reads::isUnread($topic, [], 1000), 'тема старше baseline прочитана');
+    assertFalse(Reads::isUnread($topic, [5 => 10], 0), 'метка покрывает last_post_id');
+    assertTrue(Reads::isUnread($topic, [5 => 9], 0));
+});
+
+test('старый формат reads (без baseline) работает как раньше', function () {
+    FileDB::put('reads/user_5.json', json_encode([3 => 7]), false);
+    assertSame(0, Reads::baseline(5));
+    assertSame([3 => 7], Reads::map(5));
+    assertSame(7, Reads::watermark(5, 3));
+});
