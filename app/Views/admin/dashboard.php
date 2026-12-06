@@ -1,57 +1,139 @@
-<h1 class="page-title">Сводка</h1>
-
 <div class="stats-grid">
-    <div class="card stat-card"><div class="stat-card__num"><?= (int)$stats['users'] ?></div><div class="muted">Пользователей</div></div>
-    <div class="card stat-card"><div class="stat-card__num"><?= (int)$stats['categories'] ?></div><div class="muted">Категорий</div></div>
-    <div class="card stat-card"><div class="stat-card__num"><?= (int)$stats['sections'] ?></div><div class="muted">Разделов</div></div>
-    <div class="card stat-card"><div class="stat-card__num"><?= (int)$stats['topics'] ?></div><div class="muted">Тем</div></div>
-    <div class="card stat-card"><div class="stat-card__num"><?= (int)$stats['posts'] ?></div><div class="muted">Сообщений</div></div>
-</div>
-
-<section class="card admin-block">
-    <h2>Расход CPU сегодня</h2>
-    <div class="cpu-meter">
-        <div class="cpu-meter__fill <?= $cpu['percent'] > 80 ? 'is-danger' : ($cpu['percent'] > 50 ? 'is-warn' : '') ?>"
-             style="width: <?= (int)round($cpu['percent']) ?>%"></div>
+    <div class="card stat-card">
+        <div class="stat-card__num"><?= (int)$stats['users'] ?></div>
+        <div class="muted">пользователей</div>
     </div>
-    <p class="muted">
-        <b><?= number_format($cpu['cpu_minutes'], 2) ?></b> мин из <?= (int)$cpu['limit_minutes'] ?> мин
-        (<?= number_format($cpu['percent'], 1) ?>%) ·
-        запросов: <b><?= (int)$cpu['requests'] ?></b> ·
-        кэш: <b><?= e(['apcu' => 'APCu', 'php' => 'OPcache (PHP-массивы)', 'file' => 'файловый (serialize)'][$cpu['driver']] ?? $cpu['driver']) ?></b>
-    </p>
-    <table class="admin-table">
-        <tr><td class="muted">Средняя CPU на запрос</td><td><b><?= number_format($cpu['avg_ms'], 1) ?></b> мс</td></tr>
-        <tr><td class="muted">Максимальная CPU на запрос</td><td><?= number_format($cpu['max_ms'], 1) ?> мс</td></tr>
-        <tr><td class="muted">Среднее ожидание I/O (не тарифицируется)</td><td><?= number_format($cpu['wait_ms'], 1) ?> мс</td></tr>
-    </table>
-    <p class="muted">Медленные запросы пишутся в <span class="role-name">storage/logs/slow_<?= date('Y-m-d') ?>.log</span></p>
-</section>
+    <div class="card stat-card">
+        <div class="stat-card__num"><?= (int)$stats['categories'] ?></div>
+        <div class="muted">категорий</div>
+    </div>
+    <div class="card stat-card">
+        <div class="stat-card__num"><?= (int)$stats['sections'] ?></div>
+        <div class="muted">разделов</div>
+    </div>
+    <div class="card stat-card">
+        <div class="stat-card__num"><?= (int)$stats['topics'] ?></div>
+        <div class="muted">тем</div>
+    </div>
+    <div class="card stat-card">
+        <div class="stat-card__num"><?= (int)$stats['posts'] ?></div>
+        <div class="muted">сообщений</div>
+    </div>
+</div>
 
 <div class="admin-cols">
     <section class="card admin-block">
-        <h2>Новые пользователи</h2>
+        <h2>CPU сегодня</h2>
+        <?php
+        $percent = (float)($cpu['percent'] ?? 0);
+        $meterClass = $percent >= 90 ? 'is-danger' : ($percent >= 70 ? 'is-warn' : '');
+        ?>
+        <div class="cpu-meter">
+            <div class="cpu-meter__fill <?= $meterClass ?>" style="width: <?= max(0, min(100, $percent)) ?>%"></div>
+        </div>
+        <p class="muted">
+            <?= number_format((float)($cpu['cpu_minutes'] ?? 0), 1) ?> /
+            <?= (int)($cpu['limit_minutes'] ?? 0) ?> мин
+            · запросов: <?= (int)($cpu['requests'] ?? 0) ?>
+        </p>
         <table class="admin-table">
-            <?php foreach ($recentUsers as $u): ?>
-            <tr>
-                <td><b><?= e($u['username']) ?></b></td>
-                <td><span class="badge badge--role"><?= e(role_label($u['role'] ?? 'user')) ?></span></td>
-                <td class="muted"><?= format_date((int)$u['created_at']) ?></td>
-            </tr>
-            <?php endforeach; ?>
+            <tr><td>avg CPU</td><td><?= number_format((float)($cpu['avg_ms'] ?? 0), 1) ?> мс</td></tr>
+            <tr><td>max CPU</td><td><?= number_format((float)($cpu['max_ms'] ?? 0), 1) ?> мс</td></tr>
+            <tr><td>ожидание (wall−cpu)</td><td><?= number_format((float)($cpu['wait_ms'] ?? 0), 1) ?> мс</td></tr>
+            <tr><td>кэш-драйвер</td><td><code><?= e((string)($cpu['driver'] ?? '')) ?></code></td></tr>
         </table>
+        <?php if (($cpu['driver'] ?? '') !== 'apcu'): ?>
+            <p class="muted">Рекомендуется APCu: меньше файловых операций и быстрее общий кэш.</p>
+        <?php endif; ?>
     </section>
 
     <section class="card admin-block">
-        <h2>Свежие темы</h2>
+        <h2>Кэш и HTTP</h2>
         <table class="admin-table">
-            <?php foreach ($recentTopics as $t): ?>
             <tr>
-                <td><a href="<?= url('/topic/' . $t['id']) ?>"><?= e($t['title']) ?></a></td>
-                <td class="muted"><?= (int)$t['posts_count'] ?> сообщ.</td>
-                <td class="muted"><?= format_date((int)$t['last_post_at']) ?></td>
+                <td>Cache hit-ratio</td>
+                <td><?= number_format((float)($cpu['cache_hit_percent'] ?? 0), 1) ?>%</td>
             </tr>
-            <?php endforeach; ?>
+            <tr>
+                <td>Cache hits / misses</td>
+                <td><?= (int)($cpu['cache_hits'] ?? 0) ?> / <?= (int)($cpu['cache_misses'] ?? 0) ?></td>
+            </tr>
+            <tr>
+                <td>Micro-cache hit-ratio</td>
+                <td><?= number_format((float)($cpu['http_hit_percent'] ?? 0), 1) ?>%</td>
+            </tr>
+            <tr>
+                <td>Micro-cache hits / misses</td>
+                <td><?= (int)($cpu['http_hits'] ?? 0) ?> / <?= (int)($cpu['http_misses'] ?? 0) ?></td>
+            </tr>
+            <tr>
+                <td>304 Not Modified</td>
+                <td><?= (int)($cpu['not_modified'] ?? 0) ?></td>
+            </tr>
         </table>
+        <p class="muted">Счётчики агрегируются из CPU-лога за сегодня; попадание micro-cache не запускает диспетчеризацию.</p>
     </section>
 </div>
+
+<div class="admin-cols">
+    <section class="card admin-block">
+        <h2>Очередь фоновых задач</h2>
+        <table class="admin-table">
+            <tr><td>всего активных</td><td><?= (int)($queue['total'] ?? 0) ?></td></tr>
+            <tr><td>pending</td><td><?= (int)($queue['pending'] ?? 0) ?></td></tr>
+            <tr><td>retryable</td><td><?= (int)($queue['retryable'] ?? 0) ?></td></tr>
+            <tr><td>failed (всего)</td><td><?= (int)($queue['failed'] ?? 0) ?></td></tr>
+            <tr><td>dead (исчерпан retry)</td><td><?= (int)($queue['dead'] ?? 0) ?></td></tr>
+        </table>
+        <?php if (!empty($queue['by_type'])): ?>
+            <table class="admin-table">
+                <tr><th>тип</th><th>pending</th><th>retryable</th><th>dead</th></tr>
+                <?php foreach ($queue['by_type'] as $type => $row): ?>
+                    <tr>
+                        <td><code><?= e((string)$type) ?></code></td>
+                        <td><?= (int)($row['pending'] ?? 0) ?></td>
+                        <td><?= (int)($row['retryable'] ?? 0) ?></td>
+                        <td><?= (int)($row['dead'] ?? 0) ?></td>
+                    </tr>
+                <?php endforeach; ?>
+            </table>
+        <?php else: ?>
+            <p class="muted">Очередь пуста.</p>
+        <?php endif; ?>
+        <p class="muted">Воркер: <code>php bin/worker.php</code> каждую минуту; maintenance: <code>php bin/cron.php</code> каждые 15 минут.</p>
+    </section>
+
+    <section class="card admin-block">
+        <h2>Последние пользователи</h2>
+        <?php if (!$recentUsers): ?>
+            <p class="muted">Пока нет пользователей.</p>
+        <?php else: ?>
+            <table class="admin-table">
+                <?php foreach ($recentUsers as $u): ?>
+                    <tr>
+                        <td><a href="<?= url('/user/' . (int)$u['id']) ?>"><?= e($u['username']) ?></a></td>
+                        <td class="muted"><?= format_date((int)$u['created_at']) ?></td>
+                    </tr>
+                <?php endforeach; ?>
+            </table>
+        <?php endif; ?>
+    </section>
+</div>
+
+<section class="card admin-block">
+    <h2>Последние темы</h2>
+    <?php if (!$recentTopics): ?>
+        <p class="muted">Пока нет тем.</p>
+    <?php else: ?>
+        <table class="admin-table">
+            <tr><th>тема</th><th>сообщений</th><th>последнее</th></tr>
+            <?php foreach ($recentTopics as $t): ?>
+                <tr>
+                    <td><a href="<?= url('/topic/' . (int)$t['id']) ?>"><?= e($t['title']) ?></a></td>
+                    <td><?= (int)$t['posts_count'] ?></td>
+                    <td class="muted"><?= format_date((int)$t['last_post_at']) ?></td>
+                </tr>
+            <?php endforeach; ?>
+        </table>
+    <?php endif; ?>
+</section>
