@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Core\Auth;
 use App\Core\FileDB;
 use App\Core\Paginator;
 
@@ -10,42 +11,171 @@ use App\Core\Paginator;
  * Лог модерации: append-only журнал storage/moderation.jsonl.
  * Каждая запись хранит снапшоты (имя модератора, описание объекта),
  * поэтому лог остаётся осмысленным после удаления тем/сообщений/пользователей.
+ *
+ * v3.9: покрываются ВСЕ действия модераторов/админов: правки чужого контента,
+ * роли и права, блокировки, структура форума, настройки почты, а также
+ * фоновые каскады удаления (актор передаётся через payload очереди).
  */
 final class ModerationLog
 {
     public const ACTIONS = [
-        'topic.pin'     => 'Закрепление темы',
-        'topic.unpin'   => 'Открепление темы',
-        'topic.close'   => 'Закрытие темы',
-        'topic.open'    => 'Открытие темы',
-        'topic.move'    => 'Перенос темы',
-        'topic.delete'  => 'Удаление темы',
-        'post.delete'   => 'Удаление сообщения',
-        'report.create' => 'Новая жалоба',
-        'report.accept' => 'Жалоба принята',
-        'report.reject' => 'Жалоба отклонена',
-        'user.delete'   => 'Удаление пользователя',
+        // Темы
+        'topic.pin'       => 'Закрепление темы',
+        'topic.unpin'     => 'Открепление темы',
+        'topic.close'     => 'Закрытие темы',
+        'topic.open'      => 'Открытие темы',
+        'topic.move'      => 'Перенос темы',
+        'topic.rename'    => 'Переименование темы',
+        'topic.delete'    => 'Удаление темы',
+        'topic.purge'     => 'Очистка удалённой темы',
+        // Сообщения
+        'post.edit'       => 'Правка сообщения',
+        'post.delete'     => 'Удаление сообщения',
+        // Пользователи
+        'user.role'       => 'Смена роли',
+        'user.block'      => 'Блокировка пользователя',
+        'user.unblock'    => 'Разблокировка пользователя',
+        'user.activate'   => 'Активация аккаунта',
+        'user.delete'     => 'Удаление пользователя',
+        'user.purge'      => 'Очистка данных пользователя',
+        // Жалобы
+        'report.create'   => 'Новая жалоба',
+        'report.accept'   => 'Жалоба принята',
+        'report.reject'   => 'Жалоба отклонена',
+        'report.purge'    => 'Удаление жалоб',
+        // Роли и права
+        'role.create'     => 'Создание роли',
+        'role.update'     => 'Изменение роли',
+        'role.delete'     => 'Удаление роли',
+        // Структура форума
+        'category.create' => 'Создание категории',
+        'category.update' => 'Изменение категории',
+        'category.delete' => 'Удаление категории',
+        'section.create'  => 'Создание раздела',
+        'section.update'  => 'Изменение раздела',
+        'section.delete'  => 'Удаление раздела',
+        // Настройки и обслуживание
+        'mail.settings'   => 'Настройки почты',
+        'mail.test'       => 'Тестовое письмо',
+        'storage.gc'      => 'Уборка хранилища',
     ];
 
-    private const LOG = 'moderation';
-    private const META = 'moderation/meta';
+    /** Актор задач, у которых нет инициатора-человека */
+    public const SYSTEM_ID   = 0;
+    public const SYSTEM_NAME = 'Система';
 
-    public static function add(string $action, int $actorId, string $actorName, string $details, int $topicId = 0): void
-    {
+    private const LOG  = 'moderation';
+    private const META = 'moderation/meta';
+    private const MAX_DETAILS = 2000;
+    private const MAX_VALUE   = 80;
+
+    /**
+     * Низкоуровневая запись с явным актором (совместима со старыми вызовами).
+     * $context — машинные подробности (id, «до/после»): в UI не показываются,
+     * но остаются в журнале для разбора инцидентов.
+     */
+    public static function add(
+        string $action,
+        int $actorId,
+        string $actorName,
+        string $details,
+        int $topicId = 0,
+        array $context = []
+    ): void {
+        if (defined('APP_DEBUG') && APP_DEBUG && !isset(self::ACTIONS[$action])) {
+            throw new \InvalidArgumentException('Действие не заведено в ModerationLog::ACTIONS: ' . $action);
+        }
+
         $id = FileDB::mutate(self::META, function (array &$meta): int {
             $meta['next_id'] = (int)($meta['next_id'] ?? 0) + 1;
             return (int)$meta['next_id'];
         });
 
-        FileDB::logAppend(self::LOG, [
+        $row = [
             'id'         => $id,
             'action'     => $action,
             'actor_id'   => $actorId,
-            'actor_name' => $actorName,
-            'details'    => $details,
+            'actor_name' => $actorName !== '' ? $actorName : self::SYSTEM_NAME,
+            'details'    => mb_substr($details, 0, self::MAX_DETAILS),
             'topic_id'   => $topicId,
             'created_at' => time(),
-        ]);
+        ];
+        if ($context !== []) $row['context'] = $context;
+
+        FileDB::logAppend(self::LOG, $row);
+    }
+
+    /** Запись от имени текущего пользователя; в CLI — «Система». */
+    public static function record(string $action, string $details, int $topicId = 0, array $context = []): void
+    {
+        [$id, $name] = self::actor();
+        self::add($action, $id, $name, $details, $topicId, $context);
+    }
+
+    /**
+     * Запись от имени инициатора фоновой задачи: actor_id/actor_name кладутся
+     * в payload очереди в момент действия (в воркере сессии нет).
+     */
+    public static function recordAs(array $payload, string $action, string $details, int $topicId = 0, array $context = []): void
+    {
+        self::add(
+            $action,
+            (int)($payload['actor_id'] ?? self::SYSTEM_ID),
+            (string)($payload['actor_name'] ?? ''),
+            $details,
+            $topicId,
+            $context
+        );
+    }
+
+    /** @return array{0:int,1:string} */
+    public static function actor(): array
+    {
+        if (PHP_SAPI === 'cli') return [self::SYSTEM_ID, self::SYSTEM_NAME];
+        $user = Auth::user();
+        if ($user === null) return [self::SYSTEM_ID, self::SYSTEM_NAME];
+        return [(int)$user['id'], (string)$user['username']];
+    }
+
+    /**
+     * Человекочитаемый список изменений полей.
+     * $labels — поле => подпись, $secret — поля, значения которых писать нельзя.
+     * @return string[]
+     */
+    public static function diff(array $before, array $after, array $labels, array $secret = []): array
+    {
+        $out = [];
+        foreach ($labels as $field => $label) {
+            $old = $before[$field] ?? null;
+            $new = $after[$field] ?? null;
+            if ($old === $new) continue;
+            if (($old === null || $old === '') && ($new === null || $new === '')) continue;
+
+            if (in_array($field, $secret, true)) {
+                $out[] = $label . ': изменён';
+                continue;
+            }
+            $out[] = $label . ': ' . self::readable($old) . ' → ' . self::readable($new);
+        }
+        return $out;
+    }
+
+    /** «#1, #2, … и ещё N» — чтобы список id не раздувал строку лога */
+    public static function idList(array $ids, int $limit = 10): string
+    {
+        $shown = array_slice($ids, 0, $limit);
+        $text  = implode(', ', array_map(static fn ($id): string => '#' . (int)$id, $shown));
+        $rest  = count($ids) - count($shown);
+        return $rest > 0 ? $text . ' и ещё ' . $rest : $text;
+    }
+
+    private static function readable(mixed $value): string
+    {
+        if (is_bool($value)) return $value ? 'да' : 'нет';
+        if ($value === null || $value === '') return '—';
+        if (is_array($value)) return (string)json_encode($value, JSON_UNESCAPED_UNICODE);
+        $text = (string)$value;
+        return '«' . (mb_strlen($text) > self::MAX_VALUE ? mb_substr($text, 0, self::MAX_VALUE) . '…' : $text) . '»';
     }
 
     public static function label(string $action): string

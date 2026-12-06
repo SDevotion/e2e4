@@ -12,6 +12,8 @@ use App\Core\Paginator;
  * v3: мемоизация отсортированных rows().
  * v3.1: deleteMany() — батч-удаление сообщений одного автора в теме:
  * один проход tombstone + один батч жалоб + один сдвиг счётчиков.
+ * v3.9: delete()/deleteMany() отдают снятые жалобы через out-параметр —
+ * вызывающий код пишет их в лог модерации.
  */
 final class Post
 {
@@ -125,9 +127,12 @@ final class Post
         });
     }
 
-    public static function delete(int $topicId, int $postId): bool
+    /**
+     * @param array|null $forgottenReports сюда попадают id жалоб, снятых вместе с сообщением
+     */
+    public static function delete(int $topicId, int $postId, ?array &$forgottenReports = null): bool
     {
-        return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $postId): bool {
+        return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $postId, &$forgottenReports): bool {
             $authorId = 0;
             $found = false;
             foreach (self::rows($topicId) as $row) {
@@ -143,7 +148,7 @@ final class Post
             FileDB::deleteFile(self::body($topicId, $postId));
             FileDB::deleteFile(self::html($topicId, $postId));
             unset(self::$sorted[$topicId]);
-            Report::forgetForPost($topicId, $postId);
+            $forgottenReports = Report::forgetForPost($topicId, $postId);
             User::adjustCounters($authorId, 0, -1);
             return true;
         });
@@ -154,13 +159,15 @@ final class Post
      * Идемпотентно: повторный вызов с уже удалёнными id не меняет счётчики
      * (считаем только реально присутствующие в журнале строки).
      * Возвращает число удалённых сообщений.
+     *
+     * @param array|null $forgottenReports сюда попадают id снятых жалоб
      */
-    public static function deleteMany(int $topicId, array $postIds, int $authorId): int
+    public static function deleteMany(int $topicId, array $postIds, int $authorId, ?array &$forgottenReports = null): int
     {
         $set = array_flip(array_map('intval', $postIds));
         if ($set === []) return 0;
 
-        return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $set, $authorId): int {
+        return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $set, $authorId, &$forgottenReports): int {
             $existing = [];
             foreach (self::rows($topicId) as $row) {
                 $id = (int)$row['id'];
@@ -177,7 +184,7 @@ final class Post
             }
             unset(self::$sorted[$topicId]);
 
-            Report::forgetForPostBatch($topicId, $existing);
+            $forgottenReports = Report::forgetForPostBatch($topicId, $existing);
             User::adjustCounters($authorId, 0, -count($existing));
             return count($existing);
         });

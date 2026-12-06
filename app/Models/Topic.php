@@ -15,6 +15,9 @@ use App\Core\Queue;
  * фоновая задача purgeTrash(). Счётчики/статистика обновляются синхронно.
  * liveIndex() — агрегат живых тем для Reads/User::purge.
  *
+ * v3.9: инициатор удаления едет в payload очереди, purgeTrash() пишет
+ * в лог модерации окончательное удаление файлов и снятие жалоб.
+ *
  * Порядок блокировок: topics/{id}.json → topics/section_*.jsonl → posts/* →
  * views/* → reports → users/* → reads/* → stats.json.
  */
@@ -223,10 +226,17 @@ final class Topic
      * Удаление темы: O(1) в запросе.
      * Контент тел перемещается в trash (rename), журнал/мета/просмотры удаляются,
      * тема скрывается из индекса и записи. Очистка trash и жалоб — фоновая задача.
+     *
+     * Актор необязателен: если не передан (веб-запрос), берётся из сессии.
+     * В фоне (CLI) без явного актора будет «Система».
      */
-    public static function delete(int $id): bool
+    public static function delete(int $id, int $actorId = 0, string $actorName = ''): bool
     {
-        return FileDB::withLock(self::DIR . '/' . $id . '.json', function () use ($id): bool {
+        if ($actorId === 0 && $actorName === '') {
+            [$actorId, $actorName] = ModerationLog::actor();
+        }
+
+        return FileDB::withLock(self::DIR . '/' . $id . '.json', function () use ($id, $actorId, $actorName): bool {
             $topic = self::find($id);
             if (!$topic) return false;
 
@@ -251,9 +261,11 @@ final class Topic
 
             // Фоновая очистка trash + жалоб (идемпотентно)
             Queue::enqueue('topic.purge', [
-                'topic_id' => $id,
-                'trash'    => $trashRel,
-                'topic'    => $topic,
+                'topic_id'   => $id,
+                'trash'      => $trashRel,
+                'topic'      => $topic,
+                'actor_id'   => $actorId,
+                'actor_name' => $actorName,
             ]);
 
             // Счётчики и статистика — синхронно (точность UI)
@@ -272,13 +284,37 @@ final class Topic
     /** Фоновая задача: удалить trash-каталог и жалобы темы. Идемпотентно. */
     public static function purgeTrash(array $payload): void
     {
-        $trash = (string)($payload['trash'] ?? '');
+        $trash   = (string)($payload['trash'] ?? '');
         $topicId = (int)($payload['topic_id'] ?? 0);
+        $topic   = is_array($payload['topic'] ?? null) ? $payload['topic'] : [];
+        $title   = (string)($topic['title'] ?? ('#' . $topicId));
+
+        $deleted = false;
         if ($trash !== '' && str_starts_with($trash, 'trash/')) {
-            FileDB::deleteDir($trash);
+            $deleted = FileDB::deleteDir($trash);
         }
+        if ($deleted) {
+            ModerationLog::recordAs(
+                $payload,
+                'topic.purge',
+                'Тема «' . $title . '»: файлы сообщений окончательно удалены из корзины',
+                0,
+                ['topic_id' => $topicId, 'trash' => $trash]
+            );
+        }
+
         if ($topicId > 0) {
-            Report::forgetForTopic($topicId);
+            $reports = Report::forgetForTopic($topicId);
+            if ($reports !== []) {
+                ModerationLog::recordAs(
+                    $payload,
+                    'report.purge',
+                    'Снято жалоб: ' . count($reports) . ' (' . ModerationLog::idList($reports)
+                        . ') — удалена тема «' . $title . '»',
+                    0,
+                    ['report_ids' => $reports, 'topic_id' => $topicId]
+                );
+            }
         }
     }
 

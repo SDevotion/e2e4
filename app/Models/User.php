@@ -14,6 +14,9 @@ use App\Core\RateLimiter;
  * v3.1: delete() — O(1) в запросе: блокировка, постановка фонового каскада,
  * очистка индекса и записи. Тяжёлый каскад по контенту выполняет purge()
  * в bin/worker.php батчами (Post::deleteMany / Topic::delete).
+ *
+ * v3.9: инициатор едет в payload очереди; purge() пишет в лог модерации
+ * каждую удалённую тему, пачку сообщений, снятые жалобы и итог каскада.
  */
 final class User
 {
@@ -168,19 +171,26 @@ final class User
      * Удаление аккаунта: O(1) в запросе.
      * Аккаунт блокируется и исчезает из индекса/записи сразу; каскад по контенту
      * и личные файлы (жалобы/токены) доубираются фоновой задачей user.purge.
+     * Актор необязателен: если не передан, берётся из сессии (в CLI — «Система»).
      */
-    public static function delete(int $id): bool
+    public static function delete(int $id, int $actorId = 0, string $actorName = ''): bool
     {
         $user = self::find($id);
         if (!$user) return false;
 
+        if ($actorId === 0 && $actorName === '') {
+            [$actorId, $actorName] = ModerationLog::actor();
+        }
+
         self::setBlocked($id, true);
 
         Queue::enqueue('user.purge', [
-            'id'       => $id,
-            'username' => (string)$user['username'],
-            'email'    => (string)$user['email'],
-            'role'     => (string)($user['role'] ?? 'user'),
+            'id'         => $id,
+            'username'   => (string)$user['username'],
+            'email'      => (string)$user['email'],
+            'role'       => (string)($user['role'] ?? 'user'),
+            'actor_id'   => $actorId,
+            'actor_name' => $actorName,
         ]);
 
         // Быстрая личная уборка (O(1))
@@ -200,8 +210,15 @@ final class User
         $id = (int)($payload['id'] ?? 0);
         if ($id <= 0) return;
         $username = (string)($payload['username'] ?? '');
-        $email = (string)($payload['email'] ?? '');
-        $role = (string)($payload['role'] ?? 'user');
+        $email    = (string)($payload['email'] ?? '');
+        $role     = (string)($payload['role'] ?? 'user');
+
+        $actorId   = (int)($payload['actor_id'] ?? 0);
+        $actorName = (string)($payload['actor_name'] ?? '');
+
+        $topicsDeleted  = 0;
+        $postsDeleted   = 0;
+        $reportsRemoved = [];
 
         // Каскад по живым темам батчами
         $live = Topic::liveIndex();
@@ -210,7 +227,20 @@ final class User
             if (!$topic) continue;
 
             if ((int)$topic['author_id'] === $id) {
-                Topic::delete((int)$topicId); // сам поставит topic.purge
+                $title = (string)$topic['title'];
+                $count = (int)$topic['posts_count'];
+
+                Topic::delete((int)$topicId, $actorId, $actorName); // сам поставит topic.purge
+                $topicsDeleted++;
+                $postsDeleted += $count;
+
+                ModerationLog::recordAs(
+                    $payload,
+                    'topic.delete',
+                    'Тема «' . $title . '» (сообщений: ' . $count . ') — каскад удаления аккаунта ' . $username,
+                    0,
+                    ['topic_id' => (int)$topicId, 'user_id' => $id, 'cascade' => 'user.purge']
+                );
                 continue;
             }
 
@@ -219,8 +249,32 @@ final class User
                 if ((int)$postRow['author_id'] === $id) $victim[] = (int)$postRow['id'];
             }
             if ($victim !== []) {
-                Post::deleteMany((int)$topicId, $victim, $id);
+                $forgotten = [];
+                $removed = Post::deleteMany((int)$topicId, $victim, $id, $forgotten);
                 Topic::refreshAfterDelete((int)$topicId);
+                $postsDeleted += $removed;
+
+                if ($removed > 0) {
+                    ModerationLog::recordAs(
+                        $payload,
+                        'post.delete',
+                        'В теме «' . $topic['title'] . '» удалено сообщений: ' . $removed
+                            . ' (автор: ' . $username . ') — каскад удаления аккаунта',
+                        (int)$topicId,
+                        ['post_ids' => $victim, 'user_id' => $id, 'cascade' => 'user.purge']
+                    );
+                }
+                if ($forgotten !== []) {
+                    $reportsRemoved = array_merge($reportsRemoved, $forgotten);
+                    ModerationLog::recordAs(
+                        $payload,
+                        'report.purge',
+                        'Снято жалоб: ' . count($forgotten) . ' (' . ModerationLog::idList($forgotten)
+                            . ') — удалены сообщения автора ' . $username,
+                        (int)$topicId,
+                        ['report_ids' => $forgotten, 'user_id' => $id]
+                    );
+                }
             }
         }
 
@@ -228,7 +282,20 @@ final class User
         Reads::forgetForUser($id);
         PasswordReset::forgetForUser($id);
         EmailVerification::forgetForUser($id);
-        Report::forgetForUser($id);
+
+        $ownReports = Report::forgetForUser($id);
+        if ($ownReports !== []) {
+            $reportsRemoved = array_merge($reportsRemoved, $ownReports);
+            ModerationLog::recordAs(
+                $payload,
+                'report.purge',
+                'Снято жалоб: ' . count($ownReports) . ' (' . ModerationLog::idList($ownReports)
+                    . ') — аккаунт ' . $username . ' удалён (автор жалоб или их адресат)',
+                0,
+                ['report_ids' => $ownReports, 'user_id' => $id]
+            );
+        }
+
         foreach (['topic.create', 'post.create', 'post.edit', 'profile.update', 'profile.password', 'unread.markAll', 'mail.test'] as $action) {
             RateLimiter::clear($action, (string)$id);
         }
@@ -236,6 +303,20 @@ final class User
         // Индекс/запись — на случай сбоя между enqueue и синхронной уборкой
         self::removeFromIndex($id, $username, $email, $role);
         FileDB::recordDelete(self::DIR, $id);
+
+        ModerationLog::recordAs(
+            $payload,
+            'user.purge',
+            'Каскад удаления аккаунта ' . $username . ' завершён: тем — ' . $topicsDeleted
+                . ', сообщений — ' . $postsDeleted . ', жалоб снято — ' . count($reportsRemoved),
+            0,
+            [
+                'user_id' => $id,
+                'topics'  => $topicsDeleted,
+                'posts'   => $postsDeleted,
+                'reports' => count($reportsRemoved),
+            ]
+        );
     }
 
     private static function removeFromIndex(int $id, string $username, string $email, string $role): void

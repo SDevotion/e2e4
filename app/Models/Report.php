@@ -10,6 +10,8 @@ use App\Core\Paginator;
  * Жалобы: append-only журнал storage/reports.jsonl.
  * v3.1: батч-очистка forgetForPostBatch() — один проход по журналу вместо
  * скана на каждое сообщение (каскад удаления аккаунта/темы).
+ * v3.9: forgetFor*() возвращают id снятых жалоб — чтобы удаление жалоб
+ * вместе с контентом попадало в лог модерации, а не происходило молча.
  */
 final class Report
 {
@@ -109,46 +111,68 @@ final class Report
         return $report;
     }
 
-    /** Удаление жалоб на тему и на сообщения внутри неё (при удалении темы) */
-    public static function forgetForTopic(int $topicId): void
+    /**
+     * Удаление жалоб на тему и на сообщения внутри неё (при удалении темы).
+     * @return int[] id снятых жалоб
+     */
+    public static function forgetForTopic(int $topicId): array
     {
+        $removed = [];
         foreach (FileDB::logRead(self::LOG) as $row) {
             $type = (string)($row['type'] ?? '');
             if (($type === 'topic' && (int)$row['target_id'] === $topicId)
                 || ($type === 'post' && (int)($row['topic_id'] ?? 0) === $topicId)) {
+                $removed[] = (int)$row['id'];
                 FileDB::logAppend(self::LOG, ['id' => (int)$row['id'], 'deleted' => true]);
             }
         }
+        return $removed;
     }
 
-    /** Удаление жалоб на конкретное сообщение */
-    public static function forgetForPost(int $topicId, int $postId): void
+    /**
+     * Удаление жалоб на конкретное сообщение.
+     * @return int[] id снятых жалоб
+     */
+    public static function forgetForPost(int $topicId, int $postId): array
     {
-        self::forgetForPostBatch($topicId, [$postId]);
+        return self::forgetForPostBatch($topicId, [$postId]);
     }
 
-    /** Батч: удаление жалоб на набор сообщений темы — один проход по журналу */
-    public static function forgetForPostBatch(int $topicId, array $postIds): void
+    /**
+     * Батч: удаление жалоб на набор сообщений темы — один проход по журналу.
+     * @return int[] id снятых жалоб
+     */
+    public static function forgetForPostBatch(int $topicId, array $postIds): array
     {
         $set = array_flip(array_map('intval', $postIds));
-        if ($set === []) return;
+        if ($set === []) return [];
+
+        $removed = [];
         foreach (FileDB::logRead(self::LOG) as $row) {
             if ((string)($row['type'] ?? '') === 'post'
                 && (int)($row['topic_id'] ?? 0) === $topicId
                 && isset($set[(int)$row['target_id']])) {
+                $removed[] = (int)$row['id'];
                 FileDB::logAppend(self::LOG, ['id' => (int)$row['id'], 'deleted' => true]);
             }
         }
+        return $removed;
     }
 
-    /** Удаление жалоб, поданных пользователем или на его профиль */
-    public static function forgetForUser(int $userId): void
+    /**
+     * Удаление жалоб, поданных пользователем или на его профиль.
+     * @return int[] id снятых жалоб
+     */
+    public static function forgetForUser(int $userId): array
     {
+        $removed = [];
         foreach (FileDB::logRead(self::LOG) as $row) {
             if ((int)$row['author_id'] === $userId
                 || ((string)($row['type'] ?? '') === 'user' && (int)$row['target_id'] === $userId)) {
+                $removed[] = (int)$row['id'];
                 FileDB::logAppend(self::LOG, ['id' => (int)$row['id'], 'deleted' => true]);
             }
         }
+        return $removed;
     }
 }
