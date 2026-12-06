@@ -17,17 +17,36 @@ function url(string $path = '/'): string
     return Request::basePath() . '/' . ltrim($path, '/');
 }
 
+/**
+ * URL ассета с версией по mtime (cache-busting при деплое).
+ * Если рядом есть собранный .min-вариант не старее исходника — отдаём его.
+ * Без build-step прозрачно откатываемся на исходник.
+ */
+function asset_url(string $path): string
+{
+    static $cache = [];
+    if (isset($cache[$path])) return $cache[$path];
+
+    $file = BASE_PATH . '/public' . $path;
+    $srcMtime = @filemtime($file);
+
+    if (!str_contains($path, '.min.') && preg_match('/\.(css|js)$/', $path)) {
+        $minPath = preg_replace('/\.(css|js)$/', '.min.$1', $path);
+        $minMtime = @filemtime(BASE_PATH . '/public' . $minPath);
+        if ($minMtime !== false && ($srcMtime === false || $minMtime >= $srcMtime)) {
+            return $cache[$path] = url($minPath) . '?v=' . $minMtime;
+        }
+    }
+
+    return $cache[$path] = url($path) . '?v=' . ($srcMtime !== false ? $srcMtime : '1');
+}
+
 function redirect(string $path): never
 {
     header('Location: ' . url($path));
     exit;
 }
 
-/**
- * Путь к теме с нужной страницей и якорем: /topic/5?page=2#post-20
- * Страница указывается всегда (в т.ч. 1): явный ?page= отключает
- * автопереход к непрочитанному и защищает от редирект-циклов.
- */
 function topic_url(int $topicId, int $page = 1, string $anchor = ''): string
 {
     $path = '/topic/' . $topicId . '?page=' . max(1, $page);
@@ -79,7 +98,6 @@ function markdown(?string $text): string
     return Markdown::toHtml((string)$text);
 }
 
-/** Блок пагинации (15 элементов на страницу зашито в Paginator) */
 function paginate_links(array $pagination): string
 {
     return View::partial('partials/pagination', ['pagination' => $pagination]);

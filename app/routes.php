@@ -51,6 +51,8 @@ $router->get('/section/{id}/new-topic',  'TopicController@create');
 $router->post('/section/{id}/new-topic', 'TopicController@store');
 
 $router->get('/topic/{id}',        'TopicController@show');
+// Гостевой бикон просмотра (должен быть ПОСЛЕ /topic/{id}, но путь длиннее — не конфликтует)
+$router->get('/topic/{id}/view',   'ViewController@topic');
 $router->post('/topic/{id}/reply', 'TopicController@reply');
 
 // ---- Модерация тем ----
