@@ -1,0 +1,73 @@
+<?php
+/**
+ * Первое сообщение темы — карточка ровно в том же виде, что и сообщение
+ * в ленте на главной: автор (аватар + имя/дата), заголовок, текст,
+ * просмотры/ответы. Действия — в dropdown справа от автора.
+ *
+ * Если $post === null (страница 2+), рисуем компактную шапку темы:
+ * автор темы, заголовок, счётчики и ссылка к первому сообщению.
+ *
+ * @var array      $topic
+ * @var array|null $post
+ * @var array      $users
+ * @var int        $views
+ * @var array|null $section
+ */
+$post    = $post ?? null;
+$users   = $users ?? [];
+$views   = (int)($views ?? 0);
+$section = $section ?? null;
+
+$hasBody   = $post !== null;
+$authorId  = $hasBody ? (int)$post['author_id'] : (int)$topic['author_id'];
+$createdAt = $hasBody ? (int)$post['created_at'] : (int)$topic['created_at'];
+$author    = $users[$authorId] ?? null;
+$replies   = max(0, (int)$topic['posts_count'] - 1);
+?>
+<article class="card feed-item post-lead"<?= $hasBody ? ' id="post-' . (int)$post['id'] . '"' : '' ?>>
+    <header class="feed-item__head">
+        <?= \App\Core\View::partial('partials/author', [
+            'id'        => $authorId,
+            'name'      => (string)($author['username'] ?? 'Неизвестный'),
+            'createdAt' => $createdAt,
+            'size'      => 'lg',
+            'role'      => $author['role'] ?? null,
+        ]) ?>
+
+        <div class="feed-item__tools">
+            <?php if (!empty($topic['is_pinned'])): ?><span class="badge" title="Закреплена">📌</span><?php endif; ?>
+            <?php if (!empty($topic['is_closed'])): ?><span class="badge" title="Закрыта">🔒</span><?php endif; ?>
+            <?php if ($hasBody): ?>
+                <?= \App\Core\View::partial('partials/post/menu', [
+                    'topicId'  => (int)$topic['id'],
+                    'postId'   => (int)$post['id'],
+                    'authorId' => $authorId,
+                    'isFirst'  => true,
+                ]) ?>
+            <?php endif; ?>
+        </div>
+    </header>
+
+    <h1 class="feed-item__title"><?= e($topic['title']) ?></h1>
+
+    <?php if ($hasBody): ?>
+        <div class="markdown"><?= $post['html'] ?></div>
+        <?php if (!empty($post['updated_at'])): ?>
+            <p class="post-edited muted">
+                изменено <?= format_date((int)$post['updated_at']) ?>
+                · <?= e($users[(int)($post['updated_by'] ?? 0)]['username'] ?? '—') ?>
+            </p>
+        <?php endif; ?>
+    <?php endif; ?>
+
+    <footer class="feed-item__meta">
+        <span class="feed-item__stat" title="Просмотров темы">👁 <b><?= $views ?></b></span>
+        <span class="feed-item__stat" title="Ответов в теме">💬 <b><?= $replies ?></b></span>
+        <?php if ($section !== null): ?>
+            <a href="<?= url('/section/' . (int)$section['id']) ?>"><?= e($section['title']) ?></a>
+        <?php endif; ?>
+        <?php if (!$hasBody): ?>
+            <a class="feed-item__more" href="<?= e(url(topic_url((int)$topic['id'], 1))) ?>">← К первому сообщению</a>
+        <?php endif; ?>
+    </footer>
+</article>
