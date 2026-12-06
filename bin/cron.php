@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 /**
  * Maintenance-джобы вне веб-запросов.
- * Запуск: php bin/cron.php  (рекомендуется каждые 15 минут).
+ * Запуск: php bin/cron.php (рекомендуется каждые 15 минут).
  * Фоновые задачи удаления выполняет отдельный bin/worker.php (каждую минуту).
  */
 
@@ -37,11 +37,29 @@ use App\Core\Installer;
 use App\Core\Profiler;
 use App\Core\RateLimiter;
 use App\Core\StorageGC;
+use App\Models\ModerationLog;
 
 Installer::run();          // guarantee storage/boot (дешёвый fast-path)
 StorageGC::run(true);      // осиротевшие lock-сайдкары
 FileDB::gcTmp(true);       // осиротевшие *.tmp
-FileDB::gcTrash(true);     // старые/осиротевшие trash-каталоги
+
+// Старые/осиротевшие trash-каталоги: считаем, что реально исчезло, и пишем в лог
+$trashDir  = STORAGE_PATH . '/trash';
+$trashBefore = is_dir($trashDir) ? (glob($trashDir . '/*', GLOB_ONLYDIR) ?: []) : [];
+FileDB::gcTrash(true);
+$trashAfter  = is_dir($trashDir) ? (glob($trashDir . '/*', GLOB_ONLYDIR) ?: []) : [];
+$purged = array_values(array_diff($trashBefore, $trashAfter));
+if ($purged !== []) {
+    $names = array_map(static fn (string $path): string => basename($path), $purged);
+    ModerationLog::record(
+        'storage.gc',
+        'Плановая уборка: окончательно удалено каталогов корзины — ' . count($names)
+            . ' (' . implode(', ', array_slice($names, 0, 5)) . (count($names) > 5 ? ', …' : '') . ')',
+        0,
+        ['dirs' => $names]
+    );
+}
+
 Cache::gc(true);           // протухший кэш (+ opcache_invalidate)
 Profiler::gc(true);        // старые cpu/slow логи
 RateLimiter::gc(true);     // старые счётчики лимитов
