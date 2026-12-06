@@ -6,12 +6,16 @@ namespace App\Core;
 /**
  * Меряет ровно то, что считает хостер: user+system CPU процесса (getrusage).
  * Пишет суточные итоги и лог медленных запросов. Срабатывает и на exit/redirect.
+ *
+ * Версия 2: добавлена ротация логов (хранение 14 дней), чтобы каталог logs/
+ * не рос бесконечно и не приводил к заполнению диска (ENOSPC → порча данных).
  */
 final class Profiler
 {
     public const ENABLED = true;
     public const DAILY_LIMIT_MINUTES = 120; // квота хостинга
     public const SLOW_MS = 100;             // порог медленного запроса
+    private const LOG_KEEP_DAYS = 14;
 
     private static ?array $start = null;
     private static float $wall = 0.0;
@@ -44,17 +48,36 @@ final class Profiler
             });
 
             if ($cpuMs >= self::SLOW_MS) {
-                FileDB::append('logs/slow_' . $day . '.log', json_encode([
+                $line = json_encode([
                     'time'      => date('c'),
                     'method'    => Request::method(),
                     'path'      => Request::path(),
                     'cpu_ms'    => round($cpuMs, 1),
                     'wall_ms'   => round($wallMs, 1),
                     'memory_kb' => (int)(memory_get_peak_usage(true) / 1024),
-                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n");
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                if ($line !== false) {
+                    FileDB::append('logs/slow_' . $day . '.log', $line . "\n");
+                }
             }
+
+            self::gc();
         } catch (\Throwable $e) {
             error_log('[profiler] ' . $e->getMessage());
+        }
+    }
+
+    /** Изредка убираем устаревшие суточные логи (ограничение роста диска). */
+    private static function gc(): void
+    {
+        if (random_int(1, 200) !== 1) return;
+        $dir = STORAGE_PATH . '/logs';
+        if (!is_dir($dir)) return;
+        $cutoff = time() - self::LOG_KEEP_DAYS * 86400;
+        foreach ([glob($dir . '/cpu_*.json') ?: [], glob($dir . '/slow_*.log') ?: []] as $files) {
+            foreach ($files as $file) {
+                if ((int)@filemtime($file) < $cutoff) @unlink($file);
+            }
         }
     }
 

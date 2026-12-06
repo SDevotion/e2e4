@@ -5,6 +5,9 @@ namespace App\Core;
 
 final class Request
 {
+    /** @var array<string, string> поля, отклонённые из-за недопустимой кодировки/символов */
+    private static array $invalidText = [];
+
     public static function method(): string
     {
         return strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
@@ -29,10 +32,42 @@ final class Request
         return '/' . trim($uri, '/');
     }
 
+    /**
+     * Сырое значение поля. Используется для паролей и служебных значений,
+     * которые не попадают в JSON (пароль хэшируется, бинарные байты допустимы).
+     */
     public static function input(string $key, string $default = ''): string
     {
         $value = $_POST[$key] ?? $_GET[$key] ?? $default;
         return is_string($value) ? $value : $default;
+    }
+
+    /**
+     * Текстовое поле, которое будет сохранено в JSON/JSONL.
+     * Невалидный UTF-8 и управляющие символы не допускаются к записи:
+     * возвращается $default, поле помечается как отклонённое.
+     *
+     * Контроллер ОБЯЗАН проверить invalidText() и показать ошибку пользователю.
+     * Это второй эшелон защиты: первый — FileDB::encodeJson(), который
+     * отказывается писать несериализуемые данные, не повреждая файл.
+     */
+    public static function text(string $key, string $default = ''): string
+    {
+        $value = self::input($key, $default);
+        if ($value === '') return $default;
+
+        // mb_check_encoding, в отличие от mb_strlen, реально проверяет корректность UTF-8
+        if (!mb_check_encoding($value, 'UTF-8') || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F]/', $value)) {
+            self::$invalidText[$key] = $key;
+            return $default;
+        }
+        return $value;
+    }
+
+    /** @return string[] имена полей, отклонённых из-за кодировки/недопустимых символов */
+    public static function invalidText(): array
+    {
+        return array_values(self::$invalidText);
     }
 
     /** Массив из POST (например, perm[topic.create]) */

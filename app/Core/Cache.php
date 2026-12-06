@@ -7,9 +7,16 @@ namespace App\Core;
  * Кэш с автовыбором драйвера:
  *   apcu — расширение APCu (лучший вариант, если есть);
  *   php  — файл "<?php return [...]" под OPcache — аналог APCu на shared-хостинге;
- *   file — serialize/unserialize (в 2–3 раза быстрее json_decode).
+ *   file — serialize/unserialize.
  * Поверх любого драйвера работает per-request кэш.
- * Ключи версионируются по mtime+size+inode файла-источника.
+ *
+ * Ключи версионируются по mtime+size+inode файла-источника. Поскольку FileDB теперь
+ * пишет через tmp+rename, inode меняется при КАЖДОЙ записи — коллизии версий
+ * «та же секунда + тот же размер» исключены. Дополнительно FileDB::invalidate
+ * гасит старую и новую версии ключа и чистит per-request кэш по префиксу.
+ *
+ * Запись файлов кэша — через FileDB::atomicWrite (проверка результатов + fsync).
+ * Мьютекс кэшу не нужен: ключи версионированы, конкурентная запись безвредна.
  */
 final class Cache
 {
@@ -91,6 +98,14 @@ final class Cache
         }
     }
 
+    /** Очистка per-request кэша по префиксу (все версии ключей файла-источника). */
+    public static function purgeLocal(string $prefix): void
+    {
+        foreach (self::$local as $k => $_) {
+            if (str_starts_with((string)$k, $prefix)) unset(self::$local[$k]);
+        }
+    }
+
     // ---------- Драйверы ----------
 
     private static function apcuGet(string $key): ?array
@@ -111,10 +126,7 @@ final class Cache
     private static function phpSet(string $key, array $value): void
     {
         $file = self::cacheFile($key, 'php');
-        FileDB::ensureDir(dirname($file));
-        $tmp = $file . '.' . bin2hex(random_bytes(4)) . '.tmp';
-        file_put_contents($tmp, "<?php return " . var_export($value, true) . ";\n", LOCK_EX);
-        rename($tmp, $file);
+        FileDB::atomicWrite($file, "<?php return " . var_export($value, true) . ";\n");
         if (function_exists('opcache_invalidate')) @opcache_invalidate($file, true);
         self::gc();
     }
@@ -132,10 +144,7 @@ final class Cache
     private static function fileSet(string $key, array $value): void
     {
         $file = self::cacheFile($key, 'ser');
-        FileDB::ensureDir(dirname($file));
-        $tmp = $file . '.' . bin2hex(random_bytes(4)) . '.tmp';
-        file_put_contents($tmp, serialize($value), LOCK_EX);
-        rename($tmp, $file);
+        FileDB::atomicWrite($file, serialize($value));
         self::gc();
     }
 
@@ -144,14 +153,14 @@ final class Cache
         return STORAGE_PATH . '/cache/' . sha1($key) . '.' . $ext;
     }
 
-    /** Изредка чистим протухшие файлы кэша (имена версионированы, копятся) */
+    /** Изредка чистим протухшие файлы кэша и осиротевшие tmp после сбоев записи. */
     private static function gc(): void
     {
         if (random_int(1, 100) !== 1) return;
         $dir = STORAGE_PATH . '/cache';
         if (!is_dir($dir)) return;
         $cutoff = time() - 3600;
-        foreach ([glob($dir . '/*.php') ?: [], glob($dir . '/*.ser') ?: []] as $files) {
+        foreach ([glob($dir . '/*.php') ?: [], glob($dir . '/*.ser') ?: [], glob($dir . '/*.tmp') ?: []] as $files) {
             foreach ($files as $file) {
                 if ((int)@filemtime($file) < $cutoff) @unlink($file);
             }

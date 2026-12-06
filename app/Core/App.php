@@ -10,6 +10,7 @@ final class App
         Profiler::start();
         Session::start();
         Installer::run();
+        StorageGC::run(); // вероятностная уборка осиротевших *.lock-сайдкаров
 
         $router = new Router();
         require APP_PATH . '/routes.php';

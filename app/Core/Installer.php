@@ -10,106 +10,208 @@ use App\Models\Topic;
 use App\Models\User;
 
 /**
- * Первичная установка + миграции хранилища.
- * Старые файлы после конвертации сохраняются как *.bak.
+ * Первичная установка + миграции хранилища. Версия 2 — безопасная.
+ *
+ * Отличия от старой версии:
+ *  - Миграции выполняются РОВНО ОДИН раз под собственным lock-маркером (migrated.lock),
+ *    а не на каждом запросе до проверки installed.lock.
+ *  - Повторная миграция поверх живых данных нового формата ЗАПРЕЩЕНА: если индекс/мета
+ *    уже существуют, legacy-файл просто сохраняется как *.bak и не трогает живые данные.
+ *  - Резервные копии legacy-файлов именуются с timestamp и НИКОГДА не перезаписываются.
+ *  - seed() идемпотентен: при потерянном installed.lock не создаёт второго админа
+ *    и дубликаты категорий/разделов.
+ *  - storage/.htaccess создаётся безусловно (не только в seed), с поддержкой Apache 2.2/2.4.
+ *  - backfill не создаёт файлы-заглушки для отсутствующих записей пользователей.
+ *  - Вызываются gcTmp() и Backup::maybeRun().
  */
 final class Installer
 {
     public static function run(): void
     {
+        self::ensureStorageProtection();
         self::ensureRoles();
         self::syncRolePermissions();
         self::migrateStorage();
-
-        $lock = STORAGE_PATH . '/installed.lock';
-        if (is_file($lock) && filesize($lock) > 0) {
-            return;
-        }
-
-        FileDB::ensureDir(STORAGE_PATH);
-        $fh = fopen($lock, 'c+');
-        if ($fh === false) throw new \RuntimeException('Не удалось открыть файл блокировки: ' . $lock);
-
-        flock($fh, LOCK_EX);
-        if ((string)stream_get_contents($fh) === '') {
-            self::seed();
-            fwrite($fh, 'installed ' . date('c'));
-        }
-        flock($fh, LOCK_UN);
-        fclose($fh);
-    }
-
-    // ---------- Миграции ----------
-
-    private static function migrateStorage(): void
-    {
-        // users.json → users/{id}.json + users/index.json
-        if (is_file(STORAGE_PATH . '/users.json')) {
-            $index = ['next_id' => 0, 'ids' => [], 'by_name' => [], 'by_email' => [], 'role_counts' => []];
-            foreach (FileDB::all('users') as $user) {
-                $id = (int)$user['id'];
-                $user['is_blocked'] = !empty($user['is_blocked']);
-                FileDB::recordPut('users', $id, $user);
-                $index['next_id'] = max($index['next_id'], $id);
-                $index['ids'][] = $id;
-                $index['by_name'][mb_strtolower($user['username'])] = $id;
-                $index['by_email'][mb_strtolower($user['email'])] = $id;
-                $role = (string)($user['role'] ?? 'user');
-                $index['role_counts'][$role] = (int)($index['role_counts'][$role] ?? 0) + 1;
-            }
-            FileDB::mutate('users/index', function (array &$data) use ($index): void { $data = $index; });
-            rename(STORAGE_PATH . '/users.json', STORAGE_PATH . '/users.json.bak');
-        }
-
-        // topics.json → topics/{id}.json + индексы разделов + счётчики просмотров
-        if (is_file(STORAGE_PATH . '/topics.json')) {
-            $nextId = 0;
-            foreach (FileDB::all('topics') as $topic) {
-                $id = (int)$topic['id'];
-                $nextId = max($nextId, $id);
-                $views = (int)($topic['views'] ?? 0);
-                unset($topic['views']);
-                FileDB::recordPut('topics', $id, $topic);
-                FileDB::logAppend('topics/section_' . (int)$topic['section_id'], [
-                    'id'           => $id,
-                    'last_post_at' => (int)$topic['last_post_at'],
-                    'is_pinned'    => !empty($topic['is_pinned']),
-                    'posts_count'  => (int)$topic['posts_count'],
-                ]);
-                FileDB::mutate('views/topic_' . $id, function (array &$data) use ($views): void {
-                    $data['views'] = $views;
-                });
-            }
-            FileDB::mutate('topics/meta', function (array &$data) use ($nextId): void { $data['next_id'] = $nextId; });
-            rename(STORAGE_PATH . '/topics.json', STORAGE_PATH . '/topics.json.bak');
-        }
-
-        // posts/topic_N.json → posts/topic_N.jsonl + posts/meta_N.json
-        foreach (glob(STORAGE_PATH . '/posts/topic_*.json') ?: [] as $file) {
-            $name = basename($file, '.json');
-            $nextId = 0;
-            foreach (FileDB::all('posts/' . $name) as $post) {
-                $nextId = max($nextId, (int)$post['id']);
-                FileDB::logAppend('posts/' . $name, $post);
-            }
-            FileDB::mutate('posts/meta_' . substr($name, 6), function (array &$data) use ($nextId): void {
-                $data['next_id'] = $nextId;
-            });
-            rename($file, $file . '.bak');
-        }
-
+        self::installOnce();
         self::backfillUserCounters();
         self::backfillLastPostIds();
 
         if (!is_file(STORAGE_PATH . '/stats.json')) {
             Stats::rebuildAll();
         }
+
+        FileDB::gcTmp();
+        Backup::maybeRun();
     }
 
-    /**
-     * Разовый пересчёт счётчиков тем/сообщений у существующих пользователей.
-     * Дальше счётчики ведутся инкрементально в Topic/Post.
-     */
+    /** Правила запрета отдачи каталога по HTTP (Apache 2.4 и 2.2). */
+    public static function denyRules(): string
+    {
+        return "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n"
+             . "<IfModule !mod_authz_core.c>\nOrder deny,allow\nDeny from all\n</IfModule>\n";
+    }
+
+    /** storage/.htaccess должен существовать всегда, а не только после seed. */
+    private static function ensureStorageProtection(): void
+    {
+        FileDB::ensureDir(STORAGE_PATH);
+        if (!is_file(STORAGE_PATH . '/.htaccess')) {
+            FileDB::put('.htaccess', self::denyRules());
+        }
+    }
+
+    // ---------- Миграции (ровно один раз, под маркером) ----------
+
+    private static function migrateStorage(): void
+    {
+        $marker = STORAGE_PATH . '/migrated.lock';
+        clearstatcache(true, $marker);
+        if (is_file($marker) && filesize($marker) > 0) return; // быстрый путь: один stat
+
+        FileDB::ensureDir(STORAGE_PATH);
+        $fh = @fopen($marker, 'c+');
+        if ($fh === false) throw new \RuntimeException('Не открыть маркер миграций: ' . $marker);
+        if (!@flock($fh, LOCK_EX)) { fclose($fh); throw new \RuntimeException('Не захватить маркер миграций'); }
+
+        try {
+            if ((string)stream_get_contents($fh) !== '') return; // уже мигрировано другим процессом
+
+            self::migrateUsers();
+            self::migrateTopics();
+            self::migratePosts();
+
+            fwrite($fh, 'migrated ' . date('c'));
+            fflush($fh);
+            if (function_exists('fsync')) @fsync($fh);
+        } finally {
+            @flock($fh, LOCK_UN);
+            fclose($fh);
+        }
+    }
+
+    /** Сохранить legacy-файл как *.bak с timestamp — существующие .bak не перезаписываются. */
+    private static function preserveLegacy(string $file): void
+    {
+        $bak = $file . '.' . date('Ymd_His') . '.bak';
+        if (!@rename($file, $bak)) {
+            error_log('[Installer] не удалось сохранить legacy-файл: ' . $file);
+        }
+    }
+
+    private static function migrateUsers(): void
+    {
+        $legacy = STORAGE_PATH . '/users.json';
+        if (!is_file($legacy)) return;
+
+        // Защита: живой индекс нового формата нельзя перезаписывать legacy-данными
+        $existing = FileDB::jsonRead('users/index');
+        if (!empty($existing['ids'])) {
+            self::preserveLegacy($legacy);
+            error_log('[Installer] users.json найден рядом с живым users/index — миграция пропущена, файл сохранён как .bak');
+            return;
+        }
+
+        $index = ['next_id' => 0, 'ids' => [], 'by_name' => [], 'by_email' => [], 'role_counts' => []];
+        foreach (FileDB::all('users') as $user) {
+            $id = (int)$user['id'];
+            $user['is_blocked'] = !empty($user['is_blocked']);
+            FileDB::recordPut('users', $id, $user);
+            $index['next_id'] = max($index['next_id'], $id);
+            $index['ids'][] = $id;
+            $index['by_name'][mb_strtolower($user['username'])] = $id;
+            $index['by_email'][mb_strtolower($user['email'])] = $id;
+            $role = (string)($user['role'] ?? 'user');
+            $index['role_counts'][$role] = (int)($index['role_counts'][$role] ?? 0) + 1;
+        }
+        FileDB::mutate('users/index', function (array &$data) use ($index): void { $data = $index; });
+        self::preserveLegacy($legacy);
+    }
+
+    private static function migrateTopics(): void
+    {
+        $legacy = STORAGE_PATH . '/topics.json';
+        if (!is_file($legacy)) return;
+
+        $existingMeta = FileDB::jsonRead('topics/meta');
+        if ((int)($existingMeta['next_id'] ?? 0) > 0) {
+            self::preserveLegacy($legacy);
+            error_log('[Installer] topics.json найден рядом с живым topics/meta — миграция пропущена, файл сохранён как .bak');
+            return;
+        }
+
+        $nextId = 0;
+        foreach (FileDB::all('topics') as $topic) {
+            $id = (int)$topic['id'];
+            $nextId = max($nextId, $id);
+            $views = (int)($topic['views'] ?? 0);
+            unset($topic['views']);
+            FileDB::recordPut('topics', $id, $topic);
+            FileDB::logAppend('topics/section_' . (int)$topic['section_id'], [
+                'id'           => $id,
+                'last_post_at' => (int)$topic['last_post_at'],
+                'is_pinned'    => !empty($topic['is_pinned']),
+                'posts_count'  => (int)$topic['posts_count'],
+            ]);
+            FileDB::mutate('views/topic_' . $id, function (array &$data) use ($views): void {
+                $data['views'] = $views;
+            });
+        }
+        FileDB::mutate('topics/meta', function (array &$data) use ($nextId): void { $data['next_id'] = $nextId; });
+        self::preserveLegacy($legacy);
+    }
+
+    private static function migratePosts(): void
+    {
+        foreach (glob(STORAGE_PATH . '/posts/topic_*.json') ?: [] as $file) {
+            $name = basename($file, '.json');          // topic_N
+            $id = (int)substr($name, 6);               // N
+
+            // Защита: живой журнал нового формата нельзя перезаписывать legacy-строками
+            if (is_file(STORAGE_PATH . '/posts/' . $name . '.jsonl')) {
+                self::preserveLegacy($file);
+                error_log('[Installer] ' . $name . '.json найден рядом с живым журналом — миграция пропущена, файл сохранён как .bak');
+                continue;
+            }
+
+            $nextId = 0;
+            foreach (FileDB::all('posts/' . $name) as $post) {
+                $nextId = max($nextId, (int)$post['id']);
+                FileDB::logAppend('posts/' . $name, $post);
+            }
+            FileDB::mutate('posts/meta_' . $id, function (array &$data) use ($nextId): void {
+                $data['next_id'] = $nextId;
+            });
+            self::preserveLegacy($file);
+        }
+    }
+
+    // ---------- Первичная установка (под installed.lock) ----------
+
+    private static function installOnce(): void
+    {
+        $lock = STORAGE_PATH . '/installed.lock';
+        clearstatcache(true, $lock);
+        if (is_file($lock) && filesize($lock) > 0) return;
+
+        FileDB::ensureDir(STORAGE_PATH);
+        $fh = @fopen($lock, 'c+');
+        if ($fh === false) throw new \RuntimeException('Не удалось открыть файл блокировки: ' . $lock);
+        if (!@flock($fh, LOCK_EX)) { fclose($fh); throw new \RuntimeException('Не захватить installed.lock'); }
+
+        try {
+            if ((string)stream_get_contents($fh) !== '') return;
+            self::seed();
+            fwrite($fh, 'installed ' . date('c'));
+            fflush($fh);
+            if (function_exists('fsync')) @fsync($fh);
+        } finally {
+            @flock($fh, LOCK_UN);
+            fclose($fh);
+        }
+    }
+
+    // ---------- Одноразовые пересчёты (для существующих установок) ----------
+
     private static function backfillUserCounters(): void
     {
         $index = FileDB::jsonRead('users/index');
@@ -130,6 +232,8 @@ final class Installer
         }
 
         foreach (array_map('intval', $index['ids'] ?? []) as $userId) {
+            // не создаём файлы-заглушки для отсутствующих записей
+            if (FileDB::recordGet('users', $userId) === null) continue;
             $t = (int)($topics[$userId] ?? 0);
             $p = (int)($posts[$userId] ?? 0);
             FileDB::mutate('users/' . $userId, function (array &$data) use ($t, $p): void {
@@ -143,10 +247,6 @@ final class Installer
         });
     }
 
-    /**
-     * Разовый расчёт last_post_id у существующих тем — нужен системе
-     * непрочитанного. Дальше поле поддерживается инкрементально в Topic.
-     */
     private static function backfillLastPostIds(): void
     {
         $meta = FileDB::jsonRead('topics/meta');
@@ -180,6 +280,8 @@ final class Installer
             $data['last_post_id_ready'] = true;
         });
     }
+
+    // ---------- Роли ----------
 
     private static function ensureRoles(): void
     {
@@ -235,17 +337,27 @@ final class Installer
         }
     }
 
-    // ---------- Демо-данные ----------
+    // ---------- Демо-данные (идемпотентно) ----------
 
     private static function seed(): void
     {
-        FileDB::put('.htaccess', "Require all denied\n");
+        // Защита от повторного seed при потерянном/обнулённом installed.lock:
+        // если пользователи или категории уже есть — ничего не создаём.
+        $index = FileDB::jsonRead('users/index');
+        if (!empty($index['ids'])) {
+            error_log('[Installer] installed.lock пуст, но пользователи уже существуют — seed пропущен');
+            return;
+        }
+        if (FileDB::all('categories') !== []) {
+            error_log('[Installer] installed.lock пуст, но категории уже существуют — seed пропущен');
+            return;
+        }
 
         $dev = FileDB::insert('categories', [
             'title' => 'Разработка', 'description' => 'Языки, инструменты и практики', 'position' => 1,
         ]);
         $life = FileDB::insert('categories', [
-            'title' => 'Сообщество', 'description' => 'Жизнь форума и общение', 'position' => 2,
+            'title' => 'Сообщество', 'description' => 'Жизнь форума и общение', 'position' => 1,
         ]);
 
         FileDB::insert('sections', ['category_id' => $dev['id'], 'title' => 'PHP', 'description' => 'Вопросы по PHP и бэкенду', 'position' => 1]);
@@ -281,7 +393,7 @@ echo 'Привет, форум!';
 
 > Совет: в редакторе есть предпросмотр — кнопка с глазом на панели.
 
-Синтаксис: [Markdown Guide](https://www.markdownguide.org/basic-syntax/).
+Синтаксис: Markdown Guide.
 MD;
         return str_replace('@@FENCE@@', str_repeat(chr(96), 3), $body);
     }

@@ -7,6 +7,11 @@ namespace App\Core;
  * Мини-Markdown: заголовки, списки, цитаты, код, жирный/курсив/зачёркнутый,
  * ссылки, картинки, hr. HTML экранируется ДО разбора — безопасно по построению.
  * renderFile() кэширует результат в .html рядом с .md.
+ *
+ * Версия 2: в начало .html-кэша пишется маркер версии источника (mtime:size:inode).
+ * Поскольку FileDB пишет через tmp+rename, inode меняется при каждой правке .md,
+ * поэтому устаревший кэш (в т.ч. в пределах одной секунды) больше не отдаётся.
+ * Кэш пишется только если источник не изменился во время рендеринга.
  */
 final class Markdown
 {
@@ -17,19 +22,21 @@ final class Markdown
 
         $relativeHtml = preg_replace('/\.md$/', '.html', $relativeMd);
         $mdFile = STORAGE_PATH . '/' . ltrim($relativeMd, '/');
-        $htmlFile = STORAGE_PATH . '/' . ltrim($relativeHtml, '/');
-        clearstatcache(true, $mdFile);
-        clearstatcache(true, $htmlFile);
-        $mdTime = @filemtime($mdFile);
-        $htmlTime = @filemtime($htmlFile);
 
-        if ($htmlTime !== false && $mdTime !== false && $htmlTime >= $mdTime) {
-            $cached = FileDB::get($relativeHtml);
-            if ($cached !== null) return $cached;
+        $version = Cache::fileVersion($mdFile);
+        $marker = '<!--src:' . $version . '-->';
+
+        $cached = FileDB::get($relativeHtml);
+        if ($cached !== null && $version !== null && str_starts_with($cached, $marker)) {
+            return substr($cached, strlen($marker));
         }
 
         $html = self::toHtml($source);
-        FileDB::put($relativeHtml, $html);
+
+        // кэшируем только если источник не изменился, пока мы рендерили
+        if ($version !== null && Cache::fileVersion($mdFile) === $version) {
+            FileDB::put($relativeHtml, $marker . $html);
+        }
         return $html;
     }
 
@@ -59,7 +66,7 @@ final class Markdown
             if ($para) { $blocks[] = '<p>' . self::inline(implode("\n", $para)) . '</p>'; $para = []; }
         };
         $flushQuote = static function () use (&$quote, &$blocks): void {
-            if ($quote) { $blocks[] = '<blockquote><p>' . self::inline(implode("\n", $quote)) . '</p></blockquote>'; $quote = []; }
+            if ($quote) { $blocks[] = '<blockquote><p>' . self::inline(implode("\n", $quote)) . '</p>'; $quote = []; }
         };
         $flushList = static function () use (&$list, &$blocks): void {
             if ($list) {
