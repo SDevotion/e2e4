@@ -166,3 +166,42 @@ test('css: карточки с меню не режут dropdown, есть по�
     assertTrue(str_contains($css, '.feed-item, .comments { overflow: visible; }'), 'dropdown будет обрезан карточкой');
     assertTrue(str_contains($css, '.is-target'), 'нет подсветки целевого сообщения');
 });
+
+test('шапка: гостю кнопка «Непрочитанные» не показывается', function () {
+    seedForum();
+    viewsSeedTopic('Тема');
+
+    $feed = Feed::page(1);
+    $html = View::render('home/index', [
+        'title' => 'Главная', 'items' => $feed['items'], 'pagination' => $feed,
+        'reads' => [], 'readsBaseline' => 0,
+    ]);
+
+    assertFalse(str_contains($html, 'unread-link'), 'гость не должен видеть кнопку непрочитанных');
+    assertFalse(str_contains($html, 'Непрочитанные'), 'текст кнопки не должен попадать в разметку гостя');
+    assertTrue(str_contains($html, 'topbar__center'), 'центральная колонка шапки должна остаться');
+    assertTrue(str_contains($html, 'Войти'), 'нет ссылки входа');
+    assertTrue(str_contains($html, 'Регистрация'), 'нет ссылки регистрации');
+});
+
+test('шапка: авторизованному кнопка «Непрочитанные» со счётчиком показывается', function () {
+    seedForum();
+    viewsSeedTopic('Тема');
+    $user = User::create('reader', 'reader@example.com', 'secret123');
+
+    \App\Core\Session::start();
+    $_SESSION['user_id']    = (int)$user['id'];
+    $_SESSION['auth_stamp'] = (int)$user['password_changed_at'];
+    $_SESSION['_token']     = 'test-token';
+
+    $feed = Feed::page(1);
+    $html = View::render('home/index', [
+        'title' => 'Главная', 'items' => $feed['items'], 'pagination' => $feed,
+        'reads' => [], 'readsBaseline' => 0,
+    ]);
+
+    assertTrue(str_contains($html, 'unread-link'), 'нет кнопки непрочитанных');
+    assertTrue(str_contains($html, 'unread-link__count'), 'нет счётчика непрочитанных');
+    assertTrue(str_contains($html, 'href="' . url('/unread') . '"'), 'кнопка должна вести на /unread');
+    assertFalse(str_contains($html, 'Регистрация'), 'авторизованному не нужна регистрация');
+});
