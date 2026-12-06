@@ -12,6 +12,8 @@ use App\Models\User;
 
 final class ProfileController extends Controller
 {
+    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
+
     /** Публичный профиль /user/{id} */
     public function show(string $id): void
     {
@@ -38,10 +40,16 @@ final class ProfileController extends Controller
         $this->throttle('profile.update', 10, 300, '/profile', (string)Auth::id());
 
         // Имя и e-mail из формы не принимаются: они неизменяемы.
-        // E-mail — основа активации и восстановления пароля
-        $location = trim(Request::input('location'));
-        $website  = trim(Request::input('website'));
-        $about    = trim(Request::input('about'));
+        $location = trim(Request::text('location'));
+        $website  = trim(Request::text('website'));
+        $about    = trim(Request::text('about'));
+
+        // Раньше невалидный UTF-8 в этих полях обнулял файл пользователя
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld(['location' => $location, 'website' => $website, 'about' => $about]);
+            redirect('/profile');
+        }
 
         $errors = [];
         if (mb_strlen($location) > 100) $errors[] = 'Город: до 100 символов.';
@@ -72,6 +80,7 @@ final class ProfileController extends Controller
         $this->throttle('profile.password', 5, 900, '/profile', (string)Auth::id());
         $user = Auth::user();
 
+        // Пароли читаются сырыми: они хэшируются и в JSON не попадают
         $current = Request::input('current_password');
         $password = Request::input('password');
         $confirm  = Request::input('password_confirm');
@@ -90,7 +99,6 @@ final class ProfileController extends Controller
         $updated = User::setPassword((int)$user['id'], $password);
         PasswordReset::forgetForUser((int)$user['id']);
 
-        // Обновляем метку текущей сессии; все остальные сессии станут недействительны
         Auth::login($updated);
         Session::flash('success', 'Пароль изменён.');
         redirect('/profile');

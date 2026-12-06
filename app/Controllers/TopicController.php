@@ -19,6 +19,8 @@ use App\Models\User;
 
 final class TopicController extends Controller
 {
+    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
+
     public function show(string $id): void
     {
         $topic = Topic::find((int)$id);
@@ -37,7 +39,6 @@ final class TopicController extends Controller
         $result = Post::page((int)$id, Paginator::currentPage());
 
         // Прочитано всё до конца показанной страницы включительно
-        // (прыжок на последнюю страницу закрывает и пропущенные)
         if (Auth::check() && $result['items'] !== []) {
             Reads::mark(Auth::id(), (int)$id, (int)$result['items'][count($result['items']) - 1]['id']);
         }
@@ -81,8 +82,15 @@ final class TopicController extends Controller
         $section = Section::find((int)$id);
         if (!$section) $this->abort(404, 'Раздел не найден.');
 
-        $title = trim(Request::input('title'));
-        $body  = rtrim(Request::input('body'));
+        $title = trim(Request::text('title'));
+        $body  = rtrim(Request::text('body'));
+
+        // Кодировка проверяется до всех остальных проверок и до любой записи
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld(['title' => $title, 'body' => $body]);
+            redirect('/section/' . $section['id'] . '/new-topic');
+        }
 
         $errors = [];
         if (mb_strlen($title) < 3 || mb_strlen($title) > 150) $errors[] = 'Заголовок: от 3 до 150 символов.';
@@ -116,7 +124,14 @@ final class TopicController extends Controller
             redirect('/topic/' . $topic['id']);
         }
 
-        $body = rtrim(Request::input('body'));
+        $body = rtrim(Request::text('body'));
+
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld(['body' => $body]);
+            redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
+        }
+
         if (mb_strlen(trim($body)) < 2) {
             Session::flash('error', 'Напишите текст сообщения.');
             Session::flashOld(['body' => $body]);

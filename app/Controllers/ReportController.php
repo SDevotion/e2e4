@@ -19,6 +19,8 @@ use App\Models\User;
  */
 final class ReportController extends Controller
 {
+    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
+
     public function topicForm(string $id): void  { $this->form('topic', (int)$id, 0); }
     public function topicStore(string $id): void { $this->store('topic', (int)$id, 0); }
     public function userForm(string $id): void   { $this->form('user', (int)$id, 0); }
@@ -59,7 +61,15 @@ final class ReportController extends Controller
             redirect($target['back_url']);
         }
 
-        $reason = trim(Request::input('reason'));
+        $reason = trim(Request::text('reason'));
+
+        // Раньше невалидный UTF-8 в причине приводил к молчаливой потере жалобы
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld(['reason' => $reason]);
+            redirect($this->actionUrl($type, $targetId, $topicId));
+        }
+
         if (mb_strlen($reason) < 2 || mb_strlen($reason) > Report::MAX_REASON) {
             Session::flash('error', 'Опишите причину жалобы: от 2 до ' . Report::MAX_REASON . ' символов.');
             Session::flashOld(['reason' => $reason]);

@@ -14,6 +14,8 @@ use App\Models\User;
 
 final class PostController extends Controller
 {
+    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
+
     public function edit(string $topicId, string $postId): void
     {
         [$topic, $post] = $this->findPair($topicId, $postId);
@@ -37,8 +39,16 @@ final class PostController extends Controller
         $this->throttle('post.edit', 20, 60, $editUrl, (string)Auth::id());
 
         $isFirst = Post::isFirst((int)$topicId, (int)$postId);
-        $title = trim(Request::input('title'));
-        $body  = rtrim(Request::input('body'));
+        $title = trim(Request::text('title'));
+        $body  = rtrim(Request::text('body'));
+
+        // Проверка кодировки до любой записи: раньше именно правка заголовка
+        // с невалидным UTF-8 обнуляла файл темы
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld(['title' => $title, 'body' => $body]);
+            redirect($editUrl);
+        }
 
         $errors = [];
         if ($isFirst && (mb_strlen($title) < 3 || mb_strlen($title) > 150)) {
