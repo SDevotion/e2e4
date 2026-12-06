@@ -11,6 +11,8 @@ use App\Models\Settings;
 
 final class MailController extends BaseController
 {
+    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
+
     public function index(): void
     {
         $this->requirePermission('admin.mail');
@@ -29,7 +31,7 @@ final class MailController extends BaseController
         $this->requirePermission('admin.mail');
         $current = Settings::mail();
 
-        $password = Request::input('password');
+        $password = Request::text('password');
         if ($password === '') $password = $current['password']; // пустое поле — пароль не менять
 
         $fields = [
@@ -37,13 +39,20 @@ final class MailController extends BaseController
             'host'       => trim(Request::input('host')),
             'port'       => (int)Request::input('port', '465'),
             'encryption' => Request::input('encryption', 'ssl'),
-            'username'   => trim(Request::input('username')),
+            'username'   => trim(Request::text('username')),
             'password'   => $password,
             'from_email' => trim(Request::input('from_email')),
-            'from_name'  => trim(Request::input('from_name')),
-            'site_url'   => rtrim(trim(Request::input('site_url')), '/'),
+            'from_name'  => trim(Request::text('from_name')),
+            'site_url'   => rtrim(trim(Request::text('site_url')), '/'),
         ];
         if (!isset(Settings::ENCRYPTIONS[$fields['encryption']])) $fields['encryption'] = 'ssl';
+
+        // Раньше невалидный UTF-8 в «имени отправителя» и т.п. обнулял settings/mail.json
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld($fields); // пароль из old-значений вырезается автоматически
+            redirect('/admin/mail');
+        }
 
         $errors = [];
         if ($fields['host'] !== '' && !preg_match('/^[a-zA-Z0-9.\-]+$/', $fields['host'])) {

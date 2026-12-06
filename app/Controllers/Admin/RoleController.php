@@ -12,6 +12,8 @@ use App\Models\User;
 
 final class RoleController extends BaseController
 {
+    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
+
     public function index(): void
     {
         $this->requirePermission('admin.roles');
@@ -20,7 +22,7 @@ final class RoleController extends BaseController
         $this->view('admin/roles', [
             'title'      => 'Роли и права',
             'roles'      => $result['items'],
-            'pagination' => $result,
+            'pagination' => $result, // восстановлено: требуется шаблону для paginate_links()
             'counts'     => User::roleCounts(),
         ]);
     }
@@ -35,10 +37,16 @@ final class RoleController extends BaseController
     {
         $this->requirePermission('admin.roles');
 
-        $name     = strtolower(trim(Request::input('name')));
-        $label    = trim(Request::input('label'));
+        $name     = strtolower(trim(Request::input('name'))); // системное имя — только ASCII по регулярке ниже
+        $label    = trim(Request::text('label'));
         $position = (int)Request::input('position', '0');
         $permissions = Gate::normalize(Request::postArray('perm'));
+
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld(['name' => $name, 'label' => $label, 'position' => $position, 'perm' => $permissions]);
+            redirect('/admin/roles/new');
+        }
 
         $errors = [];
         if (!preg_match('/^[a-z][a-z0-9_]{1,30}$/', $name)) {
@@ -63,7 +71,6 @@ final class RoleController extends BaseController
         $this->requirePermission('admin.roles');
         $role = Role::find((int)$id);
         if (!$role) $this->abort(404, 'Роль не найдена.');
-
         $this->view('admin/role_form', ['title' => 'Роль: ' . $role['label'], 'role' => $role]);
     }
 
@@ -73,9 +80,15 @@ final class RoleController extends BaseController
         $role = Role::find((int)$id);
         if (!$role) $this->abort(404, 'Роль не найдена.');
 
-        $label    = trim(Request::input('label'));
+        $label    = trim(Request::text('label'));
         $position = (int)Request::input('position', '0');
         $permissions = Gate::normalize(Request::postArray('perm'), (string)$role['name']);
+
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld(['label' => $label, 'position' => $position, 'perm' => $permissions]);
+            redirect('/admin/roles/' . $id . '/edit');
+        }
 
         $errors = [];
         if (mb_strlen($label) < 2 || mb_strlen($label) > 50) $errors[] = 'Название: от 2 до 50 символов.';

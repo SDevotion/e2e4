@@ -11,6 +11,8 @@ use App\Models\Section;
 
 final class CategoryController extends BaseController
 {
+    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
+
     public function index(): void
     {
         $this->requirePermission('admin.structure');
@@ -24,10 +26,10 @@ final class CategoryController extends BaseController
         $result = Paginator::paginate(Category::all(), Paginator::currentPage());
 
         $this->view('admin/categories', [
-            'title'      => 'Категории',
-            'categories' => $result['items'],
-            'pagination' => $result,
-            'counts'     => $counts,
+            'title'       => 'Категории',
+            'categories'  => $result['items'],
+            'pagination'  => $result,
+            'counts'      => $counts,
         ]);
     }
 
@@ -41,6 +43,14 @@ final class CategoryController extends BaseController
     {
         $this->requirePermission('admin.structure');
         [$errors, $fields] = $this->validated();
+
+        // Раньше невалидный UTF-8 в названии обнулял ВЕСЬ файл categories.json
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld($fields);
+            redirect('/admin/categories/new');
+        }
+
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
             Session::flashOld($fields);
@@ -65,6 +75,13 @@ final class CategoryController extends BaseController
         if (!Category::find((int)$id)) $this->abort(404, 'Категория не найдена.');
 
         [$errors, $fields] = $this->validated();
+
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld($fields);
+            redirect('/admin/categories/' . $id . '/edit');
+        }
+
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
             Session::flashOld($fields);
@@ -92,8 +109,8 @@ final class CategoryController extends BaseController
     private function validated(): array
     {
         $fields = [
-            'title'       => trim(Request::input('title')),
-            'description' => trim(Request::input('description')),
+            'title'       => trim(Request::text('title')),
+            'description' => trim(Request::text('description')),
             'position'    => (int)Request::input('position', '0'),
         ];
         $errors = [];

@@ -13,6 +13,8 @@ use App\Models\Topic;
 
 final class SectionController extends BaseController
 {
+    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
+
     public function index(): void
     {
         $this->requirePermission('admin.structure');
@@ -41,6 +43,14 @@ final class SectionController extends BaseController
     {
         $this->requirePermission('admin.structure');
         [$errors, $fields] = $this->validated();
+
+        // Раньше невалидный UTF-8 в названии обнулял ВЕСЬ файл sections.json
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld($fields);
+            redirect('/admin/sections/new');
+        }
+
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
             Session::flashOld($fields);
@@ -66,6 +76,13 @@ final class SectionController extends BaseController
         if (!Section::find((int)$id)) $this->abort(404, 'Раздел не найден.');
 
         [$errors, $fields] = $this->validated();
+
+        if (Request::invalidText() !== []) {
+            Session::flash('error', self::ENCODING_ERROR);
+            Session::flashOld($fields);
+            redirect('/admin/sections/' . $id . '/edit');
+        }
+
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
             Session::flashOld($fields);
@@ -95,8 +112,8 @@ final class SectionController extends BaseController
     {
         $fields = [
             'category_id' => (int)Request::input('category_id', '0'),
-            'title'       => trim(Request::input('title')),
-            'description' => trim(Request::input('description')),
+            'title'       => trim(Request::text('title')),
+            'description' => trim(Request::text('description')),
             'position'    => (int)Request::input('position', '0'),
         ];
         $errors = [];
