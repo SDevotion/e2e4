@@ -1,13 +1,17 @@
 <?php
 /**
  * Тема: первое сообщение — отдельная карточка (как в ленте на главной),
- * остальные — комментарии внутри одного блока. Действия над сообщениями
- * спрятаны в dropdown справа от автора.
+ * видно на любой странице; остальные — комментарии внутри одного блока.
+ * Действия над сообщениями спрятаны в dropdown справа от автора.
+ *
+ * Посадка на непрочитанное и подсветка сообщения — в ui.js: инлайн-скрипт
+ * исполнялся раньше defer-бандла, а :target не обновляется при replaceState.
  */
 $page        = (int)$pagination['page'];
 $isFirstPage = $page === 1;
-$leadPost    = ($isFirstPage && $posts !== []) ? $posts[0] : null;
-$comments    = $isFirstPage ? array_slice($posts, 1) : $posts;
+$leadPost    = $leadPost ?? null;
+$leadId      = $leadPost !== null ? (int)$leadPost['id'] : 0;
+$comments    = array_values(array_filter($posts, static fn (array $p): bool => (int)$p['id'] !== $leadId));
 $offset      = ($page - 1) * \App\Core\Paginator::PER_PAGE + ($isFirstPage ? 1 : 0);
 $replies     = max(0, (int)$topic['posts_count'] - 1);
 
@@ -21,6 +25,12 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
     <a href="<?= url('/section/' . $section['id']) ?>"><?= e($section['title']) ?></a> <span>›</span>
     <?= e($topic['title']) ?>
 </nav>
+
+<?php if (!empty($landing)): ?>
+    <div hidden data-landing
+         data-landing-url="<?= e(url(topic_url((int)$topic['id'], $page, !empty($anchorPost) ? 'post-' . (int)$anchorPost : ''))) ?>"
+         data-landing-post="<?= (int)($anchorPost ?? 0) ?>"></div>
+<?php endif; ?>
 
 <?php if ($hasToolbar): ?>
     <div class="mod-actions topic-toolbar">
@@ -67,11 +77,12 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
 <?php endif; ?>
 
 <?= \App\Core\View::partial('partials/post/lead', [
-    'topic'   => $topic,
-    'post'    => $leadPost,
-    'users'   => $users,
-    'views'   => (int)$views,
-    'section' => $section,
+    'topic'      => $topic,
+    'post'       => $leadPost,
+    'users'      => $users,
+    'views'      => (int)$views,
+    'section'    => $section,
+    'isRepeated' => !$isFirstPage,
 ]) ?>
 
 <?= paginate_links($pagination) ?>
@@ -121,19 +132,6 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
             </div>
         </form>
     </section>
-<?php endif; ?>
-
-<?php if (!empty($landing)): ?>
-<script>
-(function () {
-    var target = <?= json_encode(url(topic_url((int)$topic['id'], (int)$pagination['page'], !empty($anchorPost) ? 'post-' . (int)$anchorPost : '')), JSON_UNESCAPED_SLASHES) ?>;
-    if (window.history && history.replaceState) history.replaceState(null, '', target);
-    <?php if (!empty($anchorPost)): ?>
-    var el = document.getElementById('post-<?= (int)$anchorPost ?>');
-    if (el && el.scrollIntoView) el.scrollIntoView({block: 'start'});
-    <?php endif; ?>
-})();
-</script>
 <?php endif; ?>
 
 <?php if (!auth_check()): ?>
