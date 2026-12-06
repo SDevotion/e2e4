@@ -8,22 +8,22 @@ use App\Core\Paginator;
 use App\Core\ViewCounter;
 
 /**
- * Лента «Новые сообщения» для главной страницы.
+ * Карточка темы — единый источник данных для всех списков:
+ * главная, раздел, непрочитанные. Разметка одна: partials/feed/item.php.
  *
- * Источник — агрегированный индекс живых тем Topic::liveIndex(): из каждой
- * темы берётся её последнее сообщение. Отдельного журнала и миграций не нужно,
- * удаление тем/аккаунтов подхватывается само (индекс уже чистится каскадом).
+ * Главная строит список по агрегированному индексу живых тем
+ * (Topic::liveIndex(), последнее сообщение темы, свежие сверху).
+ * Раздел и непрочитанные отдают уже готовые записи тем — forTopics()
+ * превращает их в те же карточки без повторного чтения тем.
  *
- * Стоимость: сортировка параллельных массивов (array_multisort, без замыканий)
- * по индексу, который и так живёт в кэше FileDB; тела, авторы, разделы и
- * счётчики просмотров читаются ТОЛЬКО для текущей страницы (15 записей).
- * Гостей сверху накрывает micro-cache HttpCache.
+ * Стоимость: тела, авторы, разделы и счётчики просмотров читаются только
+ * для текущей страницы (15 записей); индекс живёт в кэше FileDB.
  */
 final class Feed
 {
     public const EXCERPT = 300;
 
-    /** Страница ленты: items — готовые карточки, остальное как у Paginator. */
+    /** Страница ленты главной: items — карточки, остальное как у Paginator. */
     public static function page(int $page): array
     {
         $ids   = [];
@@ -51,29 +51,61 @@ final class Feed
         return $result;
     }
 
-    private static function item(int $topicId): ?array
+    /**
+     * Записи тем (Topic::forSection / Reads::unreadPage) → карточки.
+     * $landing = true — ссылка без ?page и #anchor: сервер сам посадит
+     * на первое непрочитанное (используется на /unread).
+     *
+     * @param array[] $topics
+     * @return array[]
+     */
+    public static function forTopics(array $topics, bool $landing = false): array
+    {
+        $items = [];
+        foreach ($topics as $topic) {
+            $item = self::forTopic($topic, $landing);
+            if ($item !== null) $items[] = $item;
+        }
+        return $items;
+    }
+
+    public static function item(int $topicId): ?array
     {
         $topic = Topic::find($topicId);
-        if ($topic === null) return null;
+        return $topic === null ? null : self::forTopic($topic);
+    }
+
+    /**
+     * Карточка по записи темы. Тема без сообщений не исчезает из списка:
+     * показываем автора темы, дату создания и пустое превью.
+     */
+    public static function forTopic(array $topic, bool $landing = false): ?array
+    {
+        $topicId = (int)($topic['id'] ?? 0);
+        if ($topicId <= 0) return null;
 
         $postId = (int)($topic['last_post_id'] ?? 0);
         $post   = $postId > 0 ? Post::find($topicId, $postId) : null;
-        if ($post === null) return null;
 
-        $authorId = (int)$post['author_id'];
-        $author   = User::find($authorId);
-        $section  = Section::find((int)$topic['section_id']);
-        $url      = topic_url($topicId, Post::pageOf($topicId, $postId), 'post-' . $postId);
+        $authorId  = $post !== null ? (int)$post['author_id'] : (int)$topic['author_id'];
+        $createdAt = $post !== null ? (int)$post['created_at'] : (int)$topic['created_at'];
+        $author    = User::find($authorId);
+        $section   = Section::find((int)$topic['section_id']);
+
+        $url = '/topic/' . $topicId;
+        if (!$landing && $post !== null) {
+            $url = topic_url($topicId, Post::pageOf($topicId, $postId), 'post-' . $postId);
+        }
 
         return [
             'topic'         => $topic, // для Reads::isUnread в шаблоне
             'topic_id'      => $topicId,
-            'post_id'       => $postId,
+            'post_id'       => $post !== null ? $postId : 0,
             'title'         => (string)$topic['title'],
             'author_id'     => $authorId,
             'author_name'   => (string)($author['username'] ?? '—'),
-            'created_at'    => (int)$post['created_at'],
-            'excerpt'       => self::excerpt((string)($post['body'] ?? '')),
+            'created_at'    => $createdAt,
+            'excerpt'       => $post !== null ? self::excerpt((string)($post['body'] ?? '')) : '',
             'views'         => ViewCounter::get($topicId),
             'replies'       => max(0, (int)$topic['posts_count'] - 1),
             'section_id'    => (int)$topic['section_id'],

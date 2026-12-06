@@ -103,6 +103,23 @@ final class Post
         return null;
     }
 
+    /**
+     * Первое сообщение темы с телом и отрендеренным HTML.
+     * Нужно на каждой странице темы: карточка-лид видна всегда.
+     */
+    public static function first(int $topicId): ?array
+    {
+        $rows = self::rows($topicId);
+        if ($rows === []) return null;
+
+        $row = $rows[0];
+        $id  = (int)$row['id'];
+        $row['body'] = FileDB::get(self::body($topicId, $id)) ?? '';
+        $row['html'] = Markdown::renderFile(self::body($topicId, $id));
+
+        return $row;
+    }
+
     public static function isFirst(int $topicId, int $postId): bool
     {
         $rows = self::rows($topicId);
