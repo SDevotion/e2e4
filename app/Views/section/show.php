@@ -21,7 +21,7 @@
             $author = $users[$authorId] ?? null;
             $lastUserId = (int)$t['last_post_user_id'];
             $lastUser = $users[$lastUserId] ?? null;
-            $isUnread = auth_check() && (int)($t['last_post_id'] ?? 0) > (int)($reads[(int)$t['id']] ?? 0);
+            $isUnread = auth_check() && \App\Models\Reads::isUnread($t, $reads, (int)($readsBaseline ?? 0));
         ?>
         <div class="topic-row">
             <div class="topic-row__main">
