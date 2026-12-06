@@ -2,8 +2,8 @@ Options -Indexes
 
 RewriteEngine On
 
-# 1) Служебные папки наружу не отдаём
-RewriteRule ^(app|storage)(/|$) - [F]
+# 1) Служебные папки наружу не отдаём (storage — данные, backups — снапшоты)
+RewriteRule ^(app|storage|backups)(/|$) - [F]
 
 # 2) Старые адреса /public/... → чистые /... (только исходные запросы, не внутренние)
 RewriteCond %{ENV:REDIRECT_STATUS} ^$
