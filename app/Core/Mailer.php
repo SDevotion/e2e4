@@ -3,18 +3,111 @@ declare(strict_types=1);
 
 namespace App\Core;
 
+use App\Models\Settings;
+
 /**
  * Минимальный SMTP-клиент без внешних зависимостей.
- * Шифрование: ssl (implicit TLS, обычно 465), tls (STARTTLS, обычно 587), none (25).
- * Авторизация AUTH LOGIN. Письмо — text/plain UTF-8 в base64
- * (base64 не содержит точек, dot-stuffing не нужен).
+ *
+ * v3.8: ЯВНЫЙ API вместо угадывания контекста по URL.
+ *   - queue()   — поставить письмо в очередь и отправить ПОСЛЕ ответа (веб-путь).
+ *   - sendNow() — синхронная отправка с реальным результатом (воркер, админ-тест).
+ *   - send()    — @deprecated алиас queue() для совместимости.
+ *   Мост isSyncContext()/SYNC_PATHS удалён: контроллеры вызывают нужный метод сами.
+ *
+ * Очередь БЕЗ СЕКРЕТОВ: в payload только to/subject/body; SMTP-настройки
+ * резолвятся в момент отправки из settings/mail.json (поддерживает ротацию пароля).
+ * Legacy-задачи с payload['settings'] продолжают работать.
+ *
+ * Шифрование: ssl (465), tls (STARTTLS, 587), none (25). AUTH LOGIN. text/plain base64.
  */
 final class Mailer
 {
     private const TIMEOUT = 15;
 
-    /** @return array{ok: bool, error: string} */
+    /** @var array<int, array> */
+    private static array $deferred = [];
+    private static bool $flushRegistered = false;
+
+    /** Payload очереди — БЕЗ настроек и секретов. */
+    public static function buildPayload(string $to, string $subject, string $body): array
+    {
+        return ['to' => $to, 'subject' => $subject, 'body' => $body];
+    }
+
+    /** Настройки для отправки: актуальные из хранилища; legacy payload — как есть. */
+    public static function resolveSettings(array $payload): array
+    {
+        if (isset($payload['settings']) && is_array($payload['settings'])) {
+            return $payload['settings'];
+        }
+        return Settings::mail();
+    }
+
+    /**
+     * Отложенная отправка: письмо ставится в очередь и уходит после ответа клиенту.
+     * ok=true означает «принято к отправке», а не «доставлено».
+     * @return array{ok: bool, error: string}
+     */
+    public static function queue(array $settings, string $to, string $subject, string $body): array
+    {
+        if (!Settings::mailReady($settings)) {
+            return self::fail('Почтовый сервер не настроен.');
+        }
+
+        $payload = self::buildPayload($to, $subject, $body);
+        $id = Queue::enqueue('mail.send', $payload);
+        self::$deferred[] = ['id' => $id, 'payload' => $payload];
+
+        if (!self::$flushRegistered) {
+            self::$flushRegistered = true;
+            register_shutdown_function([self::class, 'flush']);
+        }
+        return ['ok' => true, 'error' => ''];
+    }
+
+    /**
+     * @deprecated используй queue() (веб) или sendNow() (воркер/тест).
+     * @return array{ok: bool, error: string}
+     */
     public static function send(array $settings, string $to, string $subject, string $body): array
+    {
+        return self::queue($settings, $to, $subject, $body);
+    }
+
+    /** Отправка отложенных писем после отдачи ответа. */
+    public static function flush(): void
+    {
+        if (self::$deferred === []) return;
+        $jobs = self::$deferred;
+        self::$deferred = [];
+
+        if (session_status() === PHP_SESSION_ACTIVE) @session_write_close();
+        if (function_exists('fastcgi_finish_request')) @fastcgi_finish_request();
+
+        foreach ($jobs as $job) {
+            $p = $job['payload'];
+            $result = self::sendNow(
+                self::resolveSettings($p),
+                (string)$p['to'],
+                (string)$p['subject'],
+                (string)$p['body']
+            );
+            if ($result['ok']) {
+                Queue::complete((int)$job['id']);
+            } else {
+                Queue::fail([
+                    'id' => (int)$job['id'],
+                    'type' => 'mail.send',
+                    'payload' => $p,
+                    'attempts' => 0,
+                ], $result['error']);
+                error_log('[mailer] deferred send failed: ' . $result['error']);
+            }
+        }
+    }
+
+    /** Синхронная отправка. @return array{ok: bool, error: string} */
+    public static function sendNow(array $settings, string $to, string $subject, string $body): array
     {
         $host = (string)($settings['host'] ?? '');
         $from = (string)($settings['from_email'] ?? '');
@@ -62,9 +155,9 @@ final class Mailer
                 }
             }
 
-            if (!self::command($socket, 'MAIL FROM:<' . $from . '>', [250], $error))      return self::fail($error);
-            if (!self::command($socket, 'RCPT TO:<' . $to . '>', [250, 251], $error))     return self::fail($error);
-            if (!self::command($socket, 'DATA', [354], $error))                           return self::fail($error);
+            if (!self::command($socket, 'MAIL FROM:<' . $from . '>', [250], $error))  return self::fail($error);
+            if (!self::command($socket, 'RCPT TO:<' . $to . '>', [250, 251], $error)) return self::fail($error);
+            if (!self::command($socket, 'DATA', [354], $error))                      return self::fail($error);
             if (!self::command($socket, self::compose($settings, $to, $subject, $body) . "\r\n.", [250], $error)) {
                 return self::fail($error);
             }
@@ -111,13 +204,13 @@ final class Mailer
         return self::expect($socket, $expectedCodes, $error);
     }
 
-    /** Читает (возможно многострочный) ответ SMTP и сверяет код */
+    /** @param resource $socket */
     private static function expect($socket, array $expectedCodes, ?string &$error): bool
     {
         $response = '';
         while (($line = fgets($socket, 515)) !== false) {
             $response .= $line;
-            if (isset($line[3]) && $line[3] === ' ') break; // последняя строка ответа: "250 OK"
+            if (isset($line[3]) && $line[3] === ' ') break;
         }
         $code = (int)substr($response, 0, 3);
         if (in_array($code, $expectedCodes, true)) return true;

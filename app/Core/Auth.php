@@ -5,32 +5,45 @@ namespace App\Core;
 
 final class Auth
 {
+    private static ?array $cached = null;
+    private static int $cachedId = 0;
+    private static bool $resolved = false;
+
     public static function user(): ?array
     {
-        $id = Session::get('user_id');
-        if ($id === null) return null;
-
-        $user = FileDB::recordGet('users', (int)$id);
-        if ($user === null || !empty($user['is_blocked'])) {
-            Session::forget('user_id');
+        $id = (int)Session::get('user_id', 0);
+        if ($id <= 0) {
+            self::$resolved = false;
+            self::$cached = null;
+            self::$cachedId = 0;
             return null;
         }
 
-        // Неактивированный по e-mail аккаунт не имеет активной сессии.
-        // Старые записи без поля is_activated считаются активированными.
-        if (array_key_exists('is_activated', $user) && empty($user['is_activated'])) {
-            Session::forget('user_id');
-            return null;
+        // Per-request мемоизация: один recordGet на запрос вместо десятков.
+        if (self::$resolved && self::$cachedId === $id) {
+            return self::$cached;
         }
 
-        // Сессии, выданные до смены/сброса пароля, недействительны.
-        // У старых сессий и старых записей метка равна 0 — совместимость сохранена.
-        if ((int)Session::get('auth_stamp', 0) !== (int)($user['password_changed_at'] ?? 0)) {
+        $user = FileDB::recordGet('users', $id);
+        $result = null;
+
+        if ($user !== null && empty($user['is_blocked'])) {
+            $activated = !array_key_exists('is_activated', $user) || !empty($user['is_activated']);
+            $stampOk = (int)Session::get('auth_stamp', 0) === (int)($user['password_changed_at'] ?? 0);
+            if ($activated && $stampOk) {
+                $result = $user;
+            }
+        }
+
+        if ($result === null) {
             Session::forget('user_id');
             Session::forget('auth_stamp');
-            return null;
         }
-        return $user;
+
+        self::$resolved = true;
+        self::$cachedId = $id;
+        self::$cached = $result;
+        return $result;
     }
 
     public static function check(): bool
@@ -48,6 +61,9 @@ final class Auth
         Session::regenerate();
         Session::put('user_id', (int)$user['id']);
         Session::put('auth_stamp', (int)($user['password_changed_at'] ?? 0));
+        self::$resolved = false;
+        self::$cached = null;
+        self::$cachedId = 0;
     }
 
     public static function logout(): void
@@ -55,5 +71,8 @@ final class Auth
         Session::forget('user_id');
         Session::forget('auth_stamp');
         Session::regenerate();
+        self::$resolved = false;
+        self::$cached = null;
+        self::$cachedId = 0;
     }
 }

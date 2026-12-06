@@ -5,7 +5,7 @@ namespace App\Core;
 
 /**
  * Ограничение частоты: фиксированное окно, счётчик на файл.
- * Ключ = действие + IP (для гостей) или id пользователя (для авторизованных).
+ * v3: запись без fsync (восстановимые счётчики); GC — из cron.
  */
 final class RateLimiter
 {
@@ -28,13 +28,11 @@ final class RateLimiter
                 return false;
             }
             return true;
-        });
+        }, false);
 
-        self::gc();
         return ['allowed' => (bool)$allowed, 'retry' => $retry];
     }
 
-    /** Сброс счётчика (например, после успешного входа) */
     public static function clear(string $action, string $id = ''): void
     {
         $id = $id !== '' ? $id : self::clientIp();
@@ -46,9 +44,10 @@ final class RateLimiter
         return (string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
     }
 
-    private static function gc(): void
+    /** Уборка устаревших счётчиков. $force=true — из cron. */
+    public static function gc(bool $force = false): void
     {
-        if (random_int(1, 200) !== 1) return;
+        if (!$force && random_int(1, 200) !== 1) return;
         $dir = STORAGE_PATH . '/ratelimit';
         if (!is_dir($dir)) return;
         $cutoff = time() - 86400;

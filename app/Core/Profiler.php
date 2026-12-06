@@ -4,17 +4,16 @@ declare(strict_types=1);
 namespace App\Core;
 
 /**
- * Меряет ровно то, что считает хостер: user+system CPU процесса (getrusage).
- * Пишет суточные итоги и лог медленных запросов. Срабатывает и на exit/redirect.
- *
- * Версия 2: добавлена ротация логов (хранение 14 дней), чтобы каталог logs/
- * не рос бесконечно и не приводил к заполнению диска (ENOSPC → порча данных).
+ * CPU-профайлер под квоту хостинга.
+ * v3: O(1) append строки в logs/cpu_{day}.jsonl без fsync; агрегация лениво.
+ * v3.4: в строку добавляются счётчики Cache/HttpCache текущего запроса;
+ * today() агрегирует cache hit-ratio, micro-cache hit/miss и 304.
  */
 final class Profiler
 {
     public const ENABLED = true;
-    public const DAILY_LIMIT_MINUTES = 120; // квота хостинга
-    public const SLOW_MS = 100;             // порог медленного запроса
+    public const DAILY_LIMIT_MINUTES = 120;
+    public const SLOW_MS = 100;
     private const LOG_KEEP_DAYS = 14;
 
     private static ?array $start = null;
@@ -34,47 +33,114 @@ final class Profiler
         if (self::$done || self::$start === null) return;
         self::$done = true;
 
+        if (session_status() === PHP_SESSION_ACTIVE) @session_write_close();
+        if (function_exists('fastcgi_finish_request')) @fastcgi_finish_request();
+
         try {
             $end = getrusage();
             $cpuMs = (self::delta(self::$start, $end, 'ru_utime') + self::delta(self::$start, $end, 'ru_stime')) * 1000;
             $wallMs = (microtime(true) - self::$wall) * 1000;
             $day = date('Y-m-d');
 
-            FileDB::mutate('logs/cpu_' . $day, function (array &$data) use ($cpuMs, $wallMs): void {
-                $data['requests'] = (int)($data['requests'] ?? 0) + 1;
-                $data['cpu_ms'] = (float)($data['cpu_ms'] ?? 0) + $cpuMs;
-                $data['wall_ms'] = (float)($data['wall_ms'] ?? 0) + $wallMs;
-                $data['max_cpu_ms'] = max((float)($data['max_cpu_ms'] ?? 0), $cpuMs);
-            });
+            $cache = Cache::counters();
+            $http = HttpCache::counters();
 
-            if ($cpuMs >= self::SLOW_MS) {
-                $line = json_encode([
-                    'time'      => date('c'),
-                    'method'    => Request::method(),
-                    'path'      => Request::path(),
-                    'cpu_ms'    => round($cpuMs, 1),
-                    'wall_ms'   => round($wallMs, 1),
-                    'memory_kb' => (int)(memory_get_peak_usage(true) / 1024),
-                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-                if ($line !== false) {
-                    FileDB::append('logs/slow_' . $day . '.log', $line . "\n");
+            $line = json_encode([
+                't'   => time(),
+                'm'   => Request::method(),
+                'p'   => Request::path(),
+                'cpu' => round($cpuMs, 2),
+                'wal' => round($wallMs, 2),
+                'mem' => (int)(memory_get_peak_usage(true) / 1024),
+                'ch'  => $cache['hits'],
+                'cm'  => $cache['misses'],
+                'hh'  => $http['hits'],
+                'hm'  => $http['misses'],
+                'nm'  => $http['not_modified'],
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+            if ($line !== false) {
+                FileDB::append('logs/cpu_' . $day . '.jsonl', $line . "\n", false);
+                if ($cpuMs >= self::SLOW_MS) {
+                    FileDB::append('logs/slow_' . $day . '.log', $line . "\n", false);
                 }
             }
-
-            self::gc();
         } catch (\Throwable $e) {
             error_log('[profiler] ' . $e->getMessage());
         }
     }
 
-    /** Изредка убираем устаревшие суточные логи (ограничение роста диска). */
-    private static function gc(): void
+    /** Суточная сводка: CPU + кэш + HTTP. Кэш агрегации — на минуту. */
+    public static function today(): array
     {
-        if (random_int(1, 200) !== 1) return;
+        $day = date('Y-m-d');
+        $key = Cache::prefix() . ':cpuagg:' . $day . ':' . intdiv(time(), 60);
+        $cached = Cache::get($key);
+        if (is_array($cached)) return $cached;
+
+        $requests = 0; $cpuMs = 0.0; $wallMs = 0.0; $maxCpu = 0.0;
+        $ch = 0; $cm = 0; $hh = 0; $hm = 0; $nm = 0;
+
+        $legacy = FileDB::jsonRead('logs/cpu_' . $day);
+        if ($legacy !== []) {
+            $requests += (int)($legacy['requests'] ?? 0);
+            $cpuMs    += (float)($legacy['cpu_ms'] ?? 0);
+            $wallMs   += (float)($legacy['wall_ms'] ?? 0);
+            $maxCpu    = max($maxCpu, (float)($legacy['max_cpu_ms'] ?? 0));
+        }
+
+        $raw = FileDB::get('logs/cpu_' . $day . '.jsonl');
+        if ($raw !== null) {
+            foreach (explode("\n", $raw) as $line) {
+                $line = trim($line);
+                if ($line === '') continue;
+                $row = json_decode($line, true);
+                if (!is_array($row)) continue;
+                $requests++;
+                $c = (float)($row['cpu'] ?? 0);
+                $cpuMs  += $c;
+                $wallMs += (float)($row['wal'] ?? 0);
+                $maxCpu  = max($maxCpu, $c);
+                $ch += (int)($row['ch'] ?? 0);
+                $cm += (int)($row['cm'] ?? 0);
+                $hh += (int)($row['hh'] ?? 0);
+                $hm += (int)($row['hm'] ?? 0);
+                $nm += (int)($row['nm'] ?? 0);
+            }
+        }
+
+        $minutes = $cpuMs / 60000;
+        $cacheTotal = $ch + $cm;
+        $httpTotal = $hh + $hm;
+
+        $result = [
+            'requests'           => $requests,
+            'cpu_minutes'        => $minutes,
+            'limit_minutes'      => self::DAILY_LIMIT_MINUTES,
+            'percent'            => self::DAILY_LIMIT_MINUTES > 0 ? min(100, $minutes / self::DAILY_LIMIT_MINUTES * 100) : 0.0,
+            'avg_ms'             => $requests > 0 ? $cpuMs / $requests : 0.0,
+            'max_ms'             => $maxCpu,
+            'wait_ms'            => $requests > 0 ? max(0, $wallMs - $cpuMs) / $requests : 0.0,
+            'driver'             => Cache::driver(),
+            'cache_hits'         => $ch,
+            'cache_misses'       => $cm,
+            'cache_hit_percent'  => $cacheTotal > 0 ? $ch / $cacheTotal * 100 : 0.0,
+            'http_hits'          => $hh,
+            'http_misses'        => $hm,
+            'http_hit_percent'   => $httpTotal > 0 ? $hh / $httpTotal * 100 : 0.0,
+            'not_modified'       => $nm,
+        ];
+        Cache::set($key, $result);
+        return $result;
+    }
+
+    public static function gc(bool $force = false): void
+    {
+        if (!$force && random_int(1, 200) !== 1) return;
         $dir = STORAGE_PATH . '/logs';
         if (!is_dir($dir)) return;
         $cutoff = time() - self::LOG_KEEP_DAYS * 86400;
-        foreach ([glob($dir . '/cpu_*.json') ?: [], glob($dir . '/slow_*.log') ?: []] as $files) {
+        foreach ([glob($dir . '/cpu_*.jsonl') ?: [], glob($dir . '/cpu_*.json') ?: [], glob($dir . '/slow_*.log') ?: []] as $files) {
             foreach ($files as $file) {
                 if ((int)@filemtime($file) < $cutoff) @unlink($file);
             }
@@ -85,25 +151,5 @@ final class Profiler
     {
         return ($b[$key . '.tv_sec'] - $a[$key . '.tv_sec'])
             + ($b[$key . '.tv_usec'] - $a[$key . '.tv_usec']) / 1e6;
-    }
-
-    public static function today(): array
-    {
-        $data = FileDB::jsonRead('logs/cpu_' . date('Y-m-d'));
-        $cpuMs = (float)($data['cpu_ms'] ?? 0);
-        $wallMs = (float)($data['wall_ms'] ?? 0);
-        $requests = (int)($data['requests'] ?? 0);
-        $minutes = $cpuMs / 60000;
-
-        return [
-            'requests'      => $requests,
-            'cpu_minutes'   => $minutes,
-            'limit_minutes' => self::DAILY_LIMIT_MINUTES,
-            'percent'       => self::DAILY_LIMIT_MINUTES > 0 ? min(100, $minutes / self::DAILY_LIMIT_MINUTES * 100) : 0.0,
-            'avg_ms'        => $requests > 0 ? $cpuMs / $requests : 0.0,
-            'max_ms'        => (float)($data['max_cpu_ms'] ?? 0),
-            'wait_ms'       => $requests > 0 ? max(0, $wallMs - $cpuMs) / $requests : 0.0,
-            'driver'        => Cache::driver(),
-        ];
     }
 }

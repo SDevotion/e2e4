@@ -10,29 +10,30 @@ use App\Models\Topic;
 use App\Models\User;
 
 /**
- * Первичная установка + миграции хранилища. Версия 2 — безопасная.
+ * Первичная установка + миграции.
  *
- * Отличия от старой версии:
- *  - Миграции выполняются РОВНО ОДИН раз под собственным lock-маркером (migrated.lock),
- *    а не на каждом запросе до проверки installed.lock.
- *  - Повторная миграция поверх живых данных нового формата ЗАПРЕЩЕНА: если индекс/мета
- *    уже существуют, legacy-файл просто сохраняется как *.bak и не трогает живые данные.
- *  - Резервные копии legacy-файлов именуются с timestamp и НИКОГДА не перезаписываются.
- *  - seed() идемпотентен: при потерянном installed.lock не создаёт второго админа
- *    и дубликаты категорий/разделов.
- *  - storage/.htaccess создаётся безусловно (не только в seed), с поддержкой Apache 2.2/2.4.
- *  - backfill не создаёт файлы-заглушки для отсутствующих записей пользователей.
- *  - Вызываются gcTmp() и Backup::maybeRun().
+ * v3: «тяжёлый boot» (роли, синхронизация прав, backfill, stats) выполняется
+ * только при отсутствии boot-маркера текущей версии. На обычном запросе —
+ * несколько stat-проверок, без чтения JSON-коллекций. Maintenance (gcTmp,
+ * Backup) вынесен в bin/cron.php.
  */
 final class Installer
 {
+    /** Версия схемы boot. При изменении прав/структуры — инкрементировать. */
+    private const BOOT_VERSION = 3;
+
     public static function run(): void
     {
         self::ensureStorageProtection();
-        self::ensureRoles();
-        self::syncRolePermissions();
         self::migrateStorage();
         self::installOnce();
+
+        $boot = STORAGE_PATH . '/boot_' . self::BOOT_VERSION . '.lock';
+        clearstatcache(true, $boot);
+        if (is_file($boot) && filesize($boot) > 0) return;
+
+        self::ensureRoles();
+        self::syncRolePermissions();
         self::backfillUserCounters();
         self::backfillLastPostIds();
 
@@ -40,18 +41,15 @@ final class Installer
             Stats::rebuildAll();
         }
 
-        FileDB::gcTmp();
-        Backup::maybeRun();
+        FileDB::put('boot_' . self::BOOT_VERSION . '.lock', 'boot ' . date('c'), false);
     }
 
-    /** Правила запрета отдачи каталога по HTTP (Apache 2.4 и 2.2). */
     public static function denyRules(): string
     {
         return "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n"
              . "<IfModule !mod_authz_core.c>\nOrder deny,allow\nDeny from all\n</IfModule>\n";
     }
 
-    /** storage/.htaccess должен существовать всегда, а не только после seed. */
     private static function ensureStorageProtection(): void
     {
         FileDB::ensureDir(STORAGE_PATH);
@@ -66,7 +64,7 @@ final class Installer
     {
         $marker = STORAGE_PATH . '/migrated.lock';
         clearstatcache(true, $marker);
-        if (is_file($marker) && filesize($marker) > 0) return; // быстрый путь: один stat
+        if (is_file($marker) && filesize($marker) > 0) return;
 
         FileDB::ensureDir(STORAGE_PATH);
         $fh = @fopen($marker, 'c+');
@@ -74,7 +72,7 @@ final class Installer
         if (!@flock($fh, LOCK_EX)) { fclose($fh); throw new \RuntimeException('Не захватить маркер миграций'); }
 
         try {
-            if ((string)stream_get_contents($fh) !== '') return; // уже мигрировано другим процессом
+            if ((string)stream_get_contents($fh) !== '') return;
 
             self::migrateUsers();
             self::migrateTopics();
@@ -89,7 +87,6 @@ final class Installer
         }
     }
 
-    /** Сохранить legacy-файл как *.bak с timestamp — существующие .bak не перезаписываются. */
     private static function preserveLegacy(string $file): void
     {
         $bak = $file . '.' . date('Ymd_His') . '.bak';
@@ -103,7 +100,6 @@ final class Installer
         $legacy = STORAGE_PATH . '/users.json';
         if (!is_file($legacy)) return;
 
-        // Защита: живой индекс нового формата нельзя перезаписывать legacy-данными
         $existing = FileDB::jsonRead('users/index');
         if (!empty($existing['ids'])) {
             self::preserveLegacy($legacy);
@@ -163,10 +159,9 @@ final class Installer
     private static function migratePosts(): void
     {
         foreach (glob(STORAGE_PATH . '/posts/topic_*.json') ?: [] as $file) {
-            $name = basename($file, '.json');          // topic_N
-            $id = (int)substr($name, 6);               // N
+            $name = basename($file, '.json');
+            $id = (int)substr($name, 6);
 
-            // Защита: живой журнал нового формата нельзя перезаписывать legacy-строками
             if (is_file(STORAGE_PATH . '/posts/' . $name . '.jsonl')) {
                 self::preserveLegacy($file);
                 error_log('[Installer] ' . $name . '.json найден рядом с живым журналом — миграция пропущена, файл сохранён как .bak');
@@ -185,7 +180,7 @@ final class Installer
         }
     }
 
-    // ---------- Первичная установка (под installed.lock) ----------
+    // ---------- Первичная установка ----------
 
     private static function installOnce(): void
     {
@@ -210,7 +205,7 @@ final class Installer
         }
     }
 
-    // ---------- Одноразовые пересчёты (для существующих установок) ----------
+    // ---------- Одноразовые пересчёты ----------
 
     private static function backfillUserCounters(): void
     {
@@ -232,7 +227,6 @@ final class Installer
         }
 
         foreach (array_map('intval', $index['ids'] ?? []) as $userId) {
-            // не создаём файлы-заглушки для отсутствующих записей
             if (FileDB::recordGet('users', $userId) === null) continue;
             $t = (int)($topics[$userId] ?? 0);
             $p = (int)($posts[$userId] ?? 0);
@@ -337,12 +331,10 @@ final class Installer
         }
     }
 
-    // ---------- Демо-данные (идемпотентно) ----------
+    // ---------- Демо-данные ----------
 
     private static function seed(): void
     {
-        // Защита от повторного seed при потерянном/обнулённом installed.lock:
-        // если пользователи или категории уже есть — ничего не создаём.
         $index = FileDB::jsonRead('users/index');
         if (!empty($index['ids'])) {
             error_log('[Installer] installed.lock пуст, но пользователи уже существуют — seed пропущен');

@@ -10,6 +10,9 @@ final class Gate
 
     private static ?array $definitions = null;
 
+    /** @var array<string, array>|null карта name → роль (на запрос) */
+    private static ?array $roleMap = null;
+
     /** Реестр прав из конфига */
     public static function definitions(): array
     {
@@ -17,6 +20,22 @@ final class Gate
             self::$definitions = require APP_PATH . '/config/permissions.php';
         }
         return self::$definitions;
+    }
+
+    /** Сброс кэша ролей (после создания/изменения/удаления роли). */
+    public static function flush(): void
+    {
+        self::$roleMap = null;
+    }
+
+    private static function roleMap(): array
+    {
+        if (self::$roleMap !== null) return self::$roleMap;
+        $map = [];
+        foreach (FileDB::all('roles') as $role) {
+            $map[(string)($role['name'] ?? '')] = $role;
+        }
+        return self::$roleMap = $map;
     }
 
     /** Все роли из БД, отсортированные по позиции */
@@ -31,10 +50,7 @@ final class Gate
 
     public static function findRole(string $name): ?array
     {
-        foreach (FileDB::all('roles') as $role) {
-            if (($role['name'] ?? '') === $name) return $role;
-        }
-        return null;
+        return self::roleMap()[$name] ?? null;
     }
 
     public static function roleLabel(string $name): string
@@ -70,7 +86,7 @@ final class Gate
     {
         if ($user === null || !empty($user['is_blocked'])) return null;
         $role = self::findRole((string)($user['role'] ?? ''));
-        if ($role === null) return null; // роль удалена/неизвестна — прав нет, никакой магии
+        if ($role === null) return null;
         $def = self::definitions()[$permission] ?? null;
         $value = $role['permissions'][$permission] ?? null;
         if ($def === null || $value === null) return null;

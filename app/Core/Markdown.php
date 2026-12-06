@@ -4,38 +4,38 @@ declare(strict_types=1);
 namespace App\Core;
 
 /**
- * Мини-Markdown: заголовки, списки, цитаты, код, жирный/курсив/зачёркнутый,
- * ссылки, картинки, hr. HTML экранируется ДО разбора — безопасно по построению.
+ * Мини-Markdown. HTML экранируется ДО разбора — безопасно по построению.
  * renderFile() кэширует результат в .html рядом с .md.
  *
- * Версия 2: в начало .html-кэша пишется маркер версии источника (mtime:size:inode).
- * Поскольку FileDB пишет через tmp+rename, inode меняется при каждой правке .md,
- * поэтому устаревший кэш (в т.ч. в пределах одной секунды) больше не отдаётся.
- * Кэш пишется только если источник не изменился во время рендеринга.
+ * v3: сначала проверяем .html-кэш (по stat-версии .md), и только при промахе
+ * читаем тело .md и рендерим. Тёплая страница не читает 15 тел сообщений.
+ * Запись .html — без fsync (восстановимый кэш).
  */
 final class Markdown
 {
     public static function renderFile(string $relativeMd): string
     {
-        $source = FileDB::get($relativeMd);
-        if ($source === null) return '';
-
         $relativeHtml = preg_replace('/\.md$/', '.html', $relativeMd);
         $mdFile = STORAGE_PATH . '/' . ltrim($relativeMd, '/');
 
         $version = Cache::fileVersion($mdFile);
-        $marker = '<!--src:' . $version . '-->';
+        $marker = $version !== null ? '<!--src:' . $version . '-->' : null;
 
-        $cached = FileDB::get($relativeHtml);
-        if ($cached !== null && $version !== null && str_starts_with($cached, $marker)) {
-            return substr($cached, strlen($marker));
+        // Сначала кэш: .md НЕ читаем, если .html актуален.
+        if ($marker !== null) {
+            $cached = FileDB::get($relativeHtml);
+            if ($cached !== null && str_starts_with($cached, $marker)) {
+                return substr($cached, strlen($marker));
+            }
         }
+
+        $source = FileDB::get($relativeMd);
+        if ($source === null) return '';
 
         $html = self::toHtml($source);
 
-        // кэшируем только если источник не изменился, пока мы рендерили
-        if ($version !== null && Cache::fileVersion($mdFile) === $version) {
-            FileDB::put($relativeHtml, $marker . $html);
+        if ($marker !== null && Cache::fileVersion($mdFile) === $version) {
+            FileDB::put($relativeHtml, $marker . $html, false);
         }
         return $html;
     }

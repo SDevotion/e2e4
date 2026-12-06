@@ -4,38 +4,39 @@ declare(strict_types=1);
 namespace App\Core;
 
 /**
- * Единый I/O-шлюз. Версия 2 — безопасная запись.
+ * Единый I/O-шлюз. Версия 3.6.
  *
- * Принципы:
- *  1. Атомарность: любые изменения файла — только через tmp + fsync + rename.
- *     Читатель всегда видит либо старую, либо новую полную версию, никогда — пустую/обрезанную.
- *  2. Fail-closed: битый JSON НЕ сбрасывается в []. Оригинал сохраняется на месте,
- *     копия — в *.corrupt, операция прерывается исключением. Данные не затираются.
- *  3. Все результаты fwrite/fflush/flock/rename проверяются; частичная запись (ENOSPC)
- *     приводит к исключению, а не к тихой порче файла.
- *  4. Взаимная эксклюзия — на отдельном lock-файле (<file>.lock), а не на файле данных.
- *     Блокировки реентерабельны (вложенные вызовы в одном процессе) и с таймаутом
- *     (защита от вечного ожидания/дедлока). Рассчитано на локальную ФС (flock).
- *  5. Защита от переиспользования id: recordCreate/putNew отказываются перезаписывать
- *     существующий файл.
- *  6. Пути валидируются (запрет '..' и NUL) — запись/удаление только внутри STORAGE_PATH.
+ * Принципы: атомарность tmp+rename, fail-closed, проверка I/O, реентерабельные
+ * блокировки с таймаутом, защита от переиспользования id, валидация путей.
  *
- * Порядок захвата блокировок во избежание дедлоков: topics/{id}.json → posts/… → stats.
+ * v3:   $sync (fsync только критичные данные); per-request снапшоты; rename/gcTrash.
+ * v3.2: инкрементальное чтение журналов; logSorted; компакция в воркере.
+ * v3.4: компактный JSON горячих файлов; маркер компакции с TTL.
+ * v3.6: пул блокировок для leaf-файлов тел (.md/.html) — вместо сайдкара на каждый
+ *       файл (2 inode на пост). Пул ограничен 256 файлами и никогда не GC-ится.
+ *       Leaf-блокировки всегда внутренние (захватываются под блокировкой сущности
+ *       и освобождаются до следующего захвата) → циклов ожидания не добавляет.
+ *       Инвалидация публичного кэша: ContentVersion::bump() после записи контента
+ *       (topics/, posts/*.md, stats, categories, sections, roles). Просмотры и
+ *       reads не бампают. Бамп вызывается ПОСЛЕ освобождения блокировки.
  *
- * - jsonRead/mutate   — произвольный JSON-файл (кэш + блокировка)
- * - read/transaction  — коллекции {auto_increment, items}
- * - recordGet/Put/Create — запись сущности по id, O(1)
- * - logAppend/logRead — append-only журнал, O(1) запись, атомарная компакция
- * - logSlice          — кэш нарезки страницы
+ * Порядок блокировок: topics/{id}.json → posts/… → views → reports → users → reads → stats → content_version.
  */
 final class FileDB
 {
     private const LOG_COMPACT_BYTES = 262144;
     private const LOCK_TIMEOUT_SEC = 5.0;
     private const TAIL_WINDOW = 8192;
+    private const COMPACT_MARKER_TTL = 300;
 
-    /** @var array<string, array{fh: resource, depth: int}> реентерабельные блокировки */
+    /** @var array<string, array{fh: resource, depth: int}> */
     private static array $locks = [];
+
+    /** @var array<string, array> */
+    private static array $jsonLocal = [];
+
+    /** @var array<string, array> */
+    private static array $logLocal = [];
 
     private static function path(string $relative): string
     {
@@ -48,18 +49,30 @@ final class FileDB
     public static function ensureDir(string $dir): void
     {
         if (is_dir($dir)) return;
-        // @ — гонка двух процессов: mkdir может вернуть false, потому что каталог уже создан
         if (!@mkdir($dir, 0775, true) && !is_dir($dir)) {
             throw new \RuntimeException('Не удалось создать каталог: ' . $dir);
         }
     }
 
-    // ---------- Блокировки (на отдельном lock-файле) ----------
+    // ---------- Блокировки ----------
+
+    /**
+     * Тела сообщений (.md) и их HTML-кэш (.html) — массовые leaf-файлы.
+     * Для них блокировка берётся из ограниченного пула (256), а не сайдкаром
+     * рядом с данными: иначе 2 inode на каждый пост.
+     */
+    private static function lockPathFor(string $file): string
+    {
+        if (str_ends_with($file, '.md') || str_ends_with($file, '.html')) {
+            return STORAGE_PATH . '/locks/' . substr(sha1($file), 0, 2) . '.lock';
+        }
+        return $file . '.lock';
+    }
 
     /** @return resource */
     private static function acquireLock(string $file)
     {
-        $lockFile = $file . '.lock';
+        $lockFile = self::lockPathFor($file);
         if (isset(self::$locks[$lockFile])) {
             self::$locks[$lockFile]['depth']++;
             return self::$locks[$lockFile]['fh'];
@@ -77,7 +90,7 @@ final class FileDB
                 fclose($fh);
                 throw new \RuntimeException('Таймаут ожидания блокировки: ' . $lockFile);
             }
-            usleep(10000); // 10 мс
+            usleep(10000);
         }
 
         self::$locks[$lockFile] = ['fh' => $fh, 'depth' => 1];
@@ -86,7 +99,7 @@ final class FileDB
 
     private static function releaseLock(string $file): void
     {
-        $lockFile = $file . '.lock';
+        $lockFile = self::lockPathFor($file);
         if (!isset(self::$locks[$lockFile])) return;
         if (--self::$locks[$lockFile]['depth'] > 0) return;
 
@@ -96,11 +109,6 @@ final class FileDB
         @fclose($fh);
     }
 
-    /**
-     * Выполнить произвольную многофайловую операцию под блокировкой сущности.
-     * $relative — путь К ФАЙЛУ с расширением: withLock('topics/5.json') использует
-     * ту же блокировку, что и mutate('topics/5'), поэтому вложенные вызовы реентерабельны.
-     */
     public static function withLock(string $relative, callable $fn): mixed
     {
         $file = self::path($relative);
@@ -110,6 +118,20 @@ final class FileDB
         } finally {
             self::releaseLock($file);
         }
+    }
+
+    // ---------- Инвалидация публичного кэша ----------
+
+    private static function affectsPublicJson(string $name): bool
+    {
+        if (str_starts_with($name, 'topics/') || str_starts_with($name, 'posts/')) return true;
+        return in_array($name, ['stats', 'categories', 'sections', 'roles'], true);
+    }
+
+    /** Только тела .md: .html — восстановимый кэш рендера, он версию не меняет. */
+    private static function affectsPublicRaw(string $relative): bool
+    {
+        return str_starts_with($relative, 'posts/') && str_ends_with($relative, '.md');
     }
 
     // ---------- Низкоуровневая запись ----------
@@ -127,12 +149,7 @@ final class FileDB
         }
     }
 
-    /**
-     * Атомарная запись абсолютного пути: tmp (эксклюзивное создание) → полная запись
-     * → fflush → fsync → rename. Результат каждой операции проверяется.
-     * Публичный — используется также файловым кэшем (Cache), где мьютекс не нужен.
-     */
-    public static function atomicWrite(string $file, string $contents): void
+    public static function atomicWrite(string $file, string $contents, bool $sync = true): void
     {
         if (str_contains($file, "\0") || str_contains($file, '..')) {
             throw new \InvalidArgumentException('Недопустимый путь: ' . $file);
@@ -150,7 +167,7 @@ final class FileDB
             if (!fflush($h)) {
                 throw new \RuntimeException('Не удалось сбросить буферы: ' . $file);
             }
-            if (function_exists('fsync')) @fsync($h); // durability; на некоторых ФС недоступен
+            if ($sync && function_exists('fsync')) @fsync($h);
         } catch (\Throwable $e) {
             @fclose($h);
             @unlink($tmp);
@@ -167,7 +184,6 @@ final class FileDB
         }
     }
 
-    /** Чтение с различением «файла нет» (null) и «файл не читается» (исключение). */
     private static function getRaw(string $file): ?string
     {
         clearstatcache(true, $file);
@@ -179,19 +195,17 @@ final class FileDB
         return $raw;
     }
 
-    /** Сохранить улику порчи один раз; оригинал НЕ трогаем (fail-closed). */
     private static function preserveCorrupt(string $file, string $raw): void
     {
         $copy = $file . '.corrupt';
         if (!is_file($copy)) {
-            @file_put_contents($copy, $raw); // best effort
+            @file_put_contents($copy, $raw);
         }
         error_log('[FileDB] повреждён файл, операция остановлена: ' . $file);
     }
 
     private static function decodeJson(string $raw, string $file): array
     {
-        // Пустой файл — тоже порча: легитимная запись никогда не создаёт 0 байт ([] → "[]")
         if (trim($raw) === '') {
             self::preserveCorrupt($file, $raw);
             throw new \RuntimeException('Пустой/повреждённый JSON-файл: ' . $file);
@@ -208,36 +222,73 @@ final class FileDB
     {
         $json = json_encode($data, $flags);
         if ($json === false) {
-            // например, невалидный UTF-8; файл при этом НЕ обнуляется — запись ещё не началась
             throw new \RuntimeException('Не удалось сериализовать JSON (' . json_last_error_msg() . '): ' . $file);
         }
         return $json;
     }
 
+    private static function jsonFlags(string $name): int
+    {
+        $flags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
+        if (!self::isHotJson($name)) $flags |= JSON_PRETTY_PRINT;
+        return $flags;
+    }
+
+    private static function isHotJson(string $name): bool
+    {
+        foreach (['reads/', 'views/', 'ratelimit/', 'queue/', 'logs/'] as $prefix) {
+            if (str_starts_with($name, $prefix)) return true;
+        }
+        if ($name === 'content_version') return true;
+        if (in_array($name, ['users/index', 'topics/meta', 'reports/meta', 'moderation/meta'], true)) return true;
+        return str_starts_with($name, 'posts/meta_');
+    }
+
     private static function invalidate(string $file, string $prefix, ?string $oldKey = null): void
     {
-        // гасим и старую, и новую версии ключа + per-request кэш по префиксу,
-        // чтобы коллизия mtime+size+inode не оставила устаревшие данные
         if ($oldKey !== null) Cache::forget($oldKey);
         $key = Cache::fileKey($file, $prefix);
         if ($key !== null) Cache::forget($key);
         Cache::purgeLocal($prefix);
     }
 
+    private static function forgetLocalJson(string $name): void
+    {
+        unset(self::$jsonLocal[$name]);
+    }
+
+    private static function forgetLocalLog(string $name): void
+    {
+        unset(self::$logLocal[$name]);
+    }
+
+    private static function forgetLocalByPath(string $file): void
+    {
+        $root = STORAGE_PATH . '/';
+        if (!str_starts_with($file, $root)) return;
+        $rel = substr($file, strlen($root));
+        if (str_ends_with($rel, '.json')) {
+            unset(self::$jsonLocal[substr($rel, 0, -5)]);
+        } elseif (str_ends_with($rel, '.jsonl')) {
+            unset(self::$logLocal[substr($rel, 0, -6)]);
+        }
+    }
+
     // ---------- Произвольные файлы ----------
 
-    public static function put(string $relative, string $contents): void
+    public static function put(string $relative, string $contents, bool $sync = true): void
     {
         $file = self::path($relative);
         self::acquireLock($file);
         try {
-            self::atomicWrite($file, $contents);
+            self::atomicWrite($file, $contents, $sync);
         } finally {
             self::releaseLock($file);
+            self::forgetLocalByPath($file);
+            if (self::affectsPublicRaw($relative)) ContentVersion::bump();
         }
     }
 
-    /** Запись только если файла ещё нет — защита от перезаписи при переиспользовании id. */
     public static function putNew(string $relative, string $contents): void
     {
         $file = self::path($relative);
@@ -250,6 +301,8 @@ final class FileDB
             self::atomicWrite($file, $contents);
         } finally {
             self::releaseLock($file);
+            self::forgetLocalByPath($file);
+            if (self::affectsPublicRaw($relative)) ContentVersion::bump();
         }
     }
 
@@ -258,8 +311,7 @@ final class FileDB
         return self::getRaw(self::path($relative));
     }
 
-    /** Дописывание строки в произвольный файл (логи). O_APPEND + блокировка + проверка записи. */
-    public static function append(string $relative, string $line): void
+    public static function append(string $relative, string $line, bool $sync = true): void
     {
         $file = self::path($relative);
         self::acquireLock($file);
@@ -272,13 +324,29 @@ final class FileDB
             try {
                 self::writeAll($h, $line, $file);
                 fflush($h);
-                if (function_exists('fsync')) @fsync($h);
+                if ($sync && function_exists('fsync')) @fsync($h);
             } finally {
                 fclose($h);
             }
         } finally {
             self::releaseLock($file);
+            self::forgetLocalByPath($file);
         }
+    }
+
+    public static function rename(string $fromRelative, string $toRelative): bool
+    {
+        $from = self::path($fromRelative);
+        $to = self::path($toRelative);
+        clearstatcache(true, $from);
+        if (!file_exists($from)) return false;
+        self::ensureDir(dirname($to));
+        if (!@rename($from, $to)) {
+            throw new \RuntimeException('Не удалось переместить: ' . $from . ' → ' . $to);
+        }
+        self::forgetLocalByPath($from);
+        self::forgetLocalByPath($to);
+        return true;
     }
 
     public static function deleteFile(string $relative): bool
@@ -294,6 +362,8 @@ final class FileDB
             return true;
         } finally {
             self::releaseLock($file);
+            self::forgetLocalByPath($file);
+            if (self::affectsPublicRaw($relative)) ContentVersion::bump();
         }
     }
 
@@ -315,7 +385,7 @@ final class FileDB
         foreach ($items as $item) {
             $p = $item->getPathname();
             if ($item->isLink()) {
-                @unlink($p); // симлинк не разворачиваем
+                @unlink($p);
             } elseif ($item->isDir()) {
                 if (!@rmdir($p)) throw new \RuntimeException('Не удалось удалить каталог: ' . $p);
             } else {
@@ -325,10 +395,9 @@ final class FileDB
         return @rmdir($real);
     }
 
-    /** Изредка убираем осиротевшие *.tmp (после сбоев записи). Вызывается из Installer. */
-    public static function gcTmp(): void
+    public static function gcTmp(bool $force = false): void
     {
-        if (random_int(1, 500) !== 1) return;
+        if (!$force && random_int(1, 500) !== 1) return;
         $root = realpath(STORAGE_PATH);
         if ($root === false || !is_dir($root)) return;
 
@@ -346,29 +415,50 @@ final class FileDB
         }
     }
 
+    public static function gcTrash(bool $force = false): void
+    {
+        if (!$force && random_int(1, 500) !== 1) return;
+        $dir = STORAGE_PATH . '/trash';
+        if (!is_dir($dir)) return;
+        $cutoff = time() - 7 * 86400;
+        foreach (glob($dir . '/*', GLOB_ONLYDIR) ?: [] as $sub) {
+            if ((int)@filemtime($sub) < $cutoff) {
+                $rel = substr($sub, strlen(STORAGE_PATH) + 1);
+                try {
+                    self::deleteDir($rel);
+                } catch (\Throwable $e) {
+                    error_log('[FileDB::gcTrash] ' . $e->getMessage());
+                }
+            }
+        }
+    }
+
     // ---------- Произвольный JSON ----------
 
     public static function jsonRead(string $name): array
     {
+        if (array_key_exists($name, self::$jsonLocal)) {
+            return self::$jsonLocal[$name];
+        }
+
         $file = self::path($name . '.json');
         $prefix = Cache::prefix() . ':json:' . $name;
         $key = Cache::fileKey($file, $prefix);
         if ($key !== null) {
             $cached = Cache::get($key);
-            if (is_array($cached)) return $cached;
+            if (is_array($cached)) return self::$jsonLocal[$name] = $cached;
         }
 
         $raw = self::getRaw($file);
         $data = $raw === null ? [] : self::decodeJson($raw, $file);
 
-        // кэшируем, только если файл не изменился, пока мы читали (защита от отравления кэша)
         if ($key !== null && Cache::fileKey($file, $prefix) === $key) {
             Cache::set($key, $data);
         }
-        return $data;
+        return self::$jsonLocal[$name] = $data;
     }
 
-    public static function mutate(string $name, callable $mutator): mixed
+    public static function mutate(string $name, callable $mutator, bool $sync = true): mixed
     {
         $file = self::path($name . '.json');
         $prefix = Cache::prefix() . ':json:' . $name;
@@ -381,12 +471,14 @@ final class FileDB
 
             $result = $mutator($data);
 
-            $json = self::encodeJson($data, $file, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            self::atomicWrite($file, $json); // файл данных не обнуляется ни на миг
+            $json = self::encodeJson($data, $file, self::jsonFlags($name));
+            self::atomicWrite($file, $json, $sync);
             return $result;
         } finally {
             self::releaseLock($file);
             self::invalidate($file, $prefix, $oldKey);
+            self::forgetLocalJson($name);
+            if (self::affectsPublicJson($name)) ContentVersion::bump();
         }
     }
 
@@ -397,6 +489,8 @@ final class FileDB
         $oldKey = Cache::fileKey($file, $prefix);
         $ok = self::deleteFile($name . '.json');
         self::invalidate($file, $prefix, $oldKey);
+        self::forgetLocalJson($name);
+        if ($ok && self::affectsPublicJson($name)) ContentVersion::bump();
         return $ok;
     }
 
@@ -480,7 +574,6 @@ final class FileDB
         return $data === [] ? null : $data;
     }
 
-    /** Перезапись записи (миграции/восстановление). Для создания новых — recordCreate. */
     public static function recordPut(string $dir, int $id, array $data): void
     {
         self::mutate($dir . '/' . $id, function (array &$stored) use ($data): void {
@@ -488,11 +581,11 @@ final class FileDB
         });
     }
 
-    /** Создание записи: отказ, если файл с таким id уже существует (защита от переиспользования id). */
     public static function recordCreate(string $dir, int $id, array $data): void
     {
-        $file = self::path($dir . '/' . $id . '.json');
-        $prefix = Cache::prefix() . ':json:' . $dir . '/' . $id;
+        $name = $dir . '/' . $id;
+        $file = self::path($name . '.json');
+        $prefix = Cache::prefix() . ':json:' . $name;
         $oldKey = Cache::fileKey($file, $prefix);
 
         self::acquireLock($file);
@@ -501,11 +594,13 @@ final class FileDB
             if (is_file($file)) {
                 throw new \RuntimeException('Запись уже существует — перезапись запрещена: ' . $file);
             }
-            $json = self::encodeJson($data, $file, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $json = self::encodeJson($data, $file, self::jsonFlags($name));
             self::atomicWrite($file, $json);
         } finally {
             self::releaseLock($file);
             self::invalidate($file, $prefix, $oldKey);
+            self::forgetLocalJson($name);
+            if (self::affectsPublicJson($name)) ContentVersion::bump();
         }
     }
 
@@ -516,7 +611,8 @@ final class FileDB
 
     // ---------- Append-only журналы ----------
 
-    private static function parseLog(string $raw, string $file): array
+    /** @return array<int, array> карта id => строка */
+    private static function parseLogMap(string $raw, string $file): array
     {
         $rows = [];
         foreach (explode("\n", $raw) as $line) {
@@ -524,7 +620,6 @@ final class FileDB
             if ($line === '') continue;
             $row = json_decode($line, true);
             if (!is_array($row) || !isset($row['id'])) {
-                // битые строки больше НЕ выбрасываются молча — fail-closed
                 self::preserveCorrupt($file, $raw);
                 throw new \RuntimeException('Повреждена строка журнала (данные сохранены): ' . $file);
             }
@@ -532,10 +627,14 @@ final class FileDB
             if (!empty($row['deleted'])) { unset($rows[$id]); continue; }
             $rows[$id] = $row;
         }
-        return array_values($rows);
+        return $rows;
     }
 
-    /** Целостность хвоста журнала: оборванная последняя строка (сбой прошлой записи) → исключение. */
+    private static function parseLog(string $raw, string $file): array
+    {
+        return array_values(self::parseLogMap($raw, $file));
+    }
+
     private static function tailIsIntact(string $file): bool
     {
         clearstatcache(true, $file);
@@ -552,11 +651,10 @@ final class FileDB
             fclose($h);
         }
 
-        if (str_ends_with($tail, "\n")) return true; // последняя строка завершена
+        if (str_ends_with($tail, "\n")) return true;
 
         $pos = strrpos($tail, "\n");
         if ($pos === false && $size > $chunk) {
-            // последняя строка длиннее окна чтения — редкий случай, читаем целиком
             $raw = (string)self::getRaw($file);
             $pos = strrpos($raw, "\n");
             $tail = $raw;
@@ -580,7 +678,6 @@ final class FileDB
                 throw new \RuntimeException('Оборвана последняя строка журнала (данные сохранены): ' . $file);
             }
 
-            // O(1)-дозапись; файл никогда не обнуляется
             self::ensureDir(dirname($file));
             $h = @fopen($file, 'ab');
             if ($h === false) throw new \RuntimeException('Не открыть журнал: ' . $file);
@@ -592,43 +689,123 @@ final class FileDB
                 fclose($h);
             }
 
-            // Компакция — атомарной заменой (tmp+rename), а не ftruncate на месте
             clearstatcache(true, $file);
             if ((int)@filesize($file) > self::LOG_COMPACT_BYTES) {
-                $rows = self::parseLog((string)self::getRaw($file), $file);
-                $compact = '';
-                foreach ($rows as $compactRow) {
-                    $compact .= self::encodeJson($compactRow, $file, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
-                }
-                self::atomicWrite($file, $compact);
+                self::scheduleCompact($name);
             }
         } finally {
             self::releaseLock($file);
             self::invalidate($file, $prefix, $oldKey);
+            self::forgetLocalLog($name);
+            if (self::affectsPublicJson($name)) ContentVersion::bump();
         }
+    }
+
+    private static function scheduleCompact(string $name): void
+    {
+        if ($name === 'queue') return;
+
+        $marker = 'queue/compact_' . sha1($name) . '.json';
+        $markerFile = self::path($marker);
+        clearstatcache(true, $markerFile);
+
+        if (is_file($markerFile) && (int)@filemtime($markerFile) >= time() - self::COMPACT_MARKER_TTL) {
+            return;
+        }
+        if (is_file($markerFile)) {
+            @unlink($markerFile);
+        }
+
+        try {
+            self::putNew($marker, '{"queued_at":' . time() . '}');
+        } catch (\RuntimeException $e) {
+            return;
+        }
+
+        Queue::enqueue('log.compact', ['name' => $name]);
     }
 
     public static function logRead(string $name): array
     {
+        if (array_key_exists($name, self::$logLocal)) {
+            return self::$logLocal[$name];
+        }
+
         $file = self::path($name . '.jsonl');
-        $prefix = Cache::prefix() . ':log:' . $name;
-        $key = Cache::fileKey($file, $prefix);
-        if ($key === null) return [];
+        $h = @fopen($file, 'rb');
+        if ($h === false) {
+            clearstatcache(true, $file);
+            if (!is_file($file)) return self::$logLocal[$name] = [];
+            throw new \RuntimeException('Не удалось прочитать журнал: ' . $file);
+        }
+
+        try {
+            $st = fstat($h);
+            $inode = (int)$st['ino'];
+            $size = (int)$st['size'];
+
+            $baseKey = Cache::prefix() . ':logbase:' . $name . ':' . $inode;
+            $base = Cache::get($baseKey);
+
+            $map = [];
+            $offset = 0;
+            if (is_array($base)) {
+                $bs = (int)($base['size'] ?? 0);
+                $br = $base['rows'] ?? [];
+                if ($bs > 0 && $bs <= $size && is_array($br)) {
+                    fseek($h, $bs - 1);
+                    if (fread($h, 1) === "\n") {
+                        $map = $br;
+                        $offset = $bs;
+                    }
+                }
+            }
+
+            if ($offset < $size) {
+                fseek($h, $offset);
+                $tail = (string)fread($h, $size - $offset);
+                $lastNl = strrpos($tail, "\n");
+                if ($lastNl !== false) {
+                    $complete = substr($tail, 0, $lastNl + 1);
+                    $offset += $lastNl + 1;
+                    foreach (explode("\n", $complete) as $line) {
+                        $line = trim($line);
+                        if ($line === '') continue;
+                        $row = json_decode($line, true);
+                        if (!is_array($row) || !isset($row['id'])) {
+                            self::preserveCorrupt($file, $tail);
+                            throw new \RuntimeException('Повреждена строка журнала (данные сохранены): ' . $file);
+                        }
+                        $id = (int)$row['id'];
+                        if (!empty($row['deleted'])) { unset($map[$id]); continue; }
+                        $map[$id] = $row;
+                    }
+                }
+            }
+
+            Cache::set($baseKey, ['size' => $offset, 'rows' => $map]);
+            return self::$logLocal[$name] = array_values($map);
+        } finally {
+            fclose($h);
+        }
+    }
+
+    private static function logSorted(string $name, ?callable $comparator, string $sortTag): array
+    {
+        $file = self::path($name . '.jsonl');
+        $version = Cache::fileVersion($file);
+        if ($version === null) return [];
+
+        $key = Cache::prefix() . ':logsorted:' . $name . ':' . $sortTag . ':' . $version;
         $cached = Cache::get($key);
         if (is_array($cached)) return $cached;
 
-        $rows = self::parseLog((string)self::getRaw($file), $file);
-        if (Cache::fileKey($file, $prefix) === $key) {
-            Cache::set($key, $rows);
-        }
+        $rows = self::logRead($name);
+        if ($comparator !== null) usort($rows, $comparator);
+        Cache::set($key, $rows);
         return $rows;
     }
 
-    /**
-     * Нарезка страницы журнала. Кэшируется РЕЗУЛЬТАТ страницы (15 строк).
-     * Версия ключа включает inode, который меняется при каждой атомарной перезаписи,
-     * поэтому коллизии «та же секунда + тот же размер» больше не дают устаревших данных.
-     */
     public static function logSlice(string $name, int $page, int $perPage, ?callable $comparator = null, string $sortTag = ''): array
     {
         $file = self::path($name . '.jsonl');
@@ -641,11 +818,35 @@ final class FileDB
         $cached = Cache::get($key);
         if (is_array($cached)) return $cached;
 
-        $rows = self::logRead($name); // полный разбор — только при промахе
-        if ($comparator !== null) usort($rows, $comparator);
+        $rows = self::logSorted($name, $comparator, $sortTag);
         $result = Paginator::paginate($rows, $page);
         Cache::set($key, $result);
         return $result;
+    }
+
+    public static function compactLog(string $name): void
+    {
+        if (trim($name) === '') return;
+        $file = self::path($name . '.jsonl');
+        $marker = 'queue/compact_' . sha1($name) . '.json';
+
+        self::acquireLock($file);
+        try {
+            clearstatcache(true, $file);
+            if (is_file($file)) {
+                $rows = self::parseLog((string)self::getRaw($file), $file);
+                $compact = '';
+                foreach ($rows as $row) {
+                    $compact .= self::encodeJson($row, $file, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+                }
+                self::atomicWrite($file, $compact);
+            }
+        } finally {
+            self::releaseLock($file);
+            self::invalidate($file, Cache::prefix() . ':log:' . $name, null);
+            self::forgetLocalLog($name);
+            self::deleteFile($marker);
+        }
     }
 
     public static function logDelete(string $name): bool
@@ -655,6 +856,8 @@ final class FileDB
         $oldKey = Cache::fileKey($file, $prefix);
         $ok = self::deleteFile($name . '.jsonl');
         self::invalidate($file, $prefix, $oldKey);
+        self::forgetLocalLog($name);
+        if ($ok && self::affectsPublicJson($name)) ContentVersion::bump();
         return $ok;
     }
 }
