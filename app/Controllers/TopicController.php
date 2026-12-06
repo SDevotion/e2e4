@@ -33,7 +33,7 @@ final class TopicController extends Controller
         $landing = false;
 
         // Без явного ?page показываем первое непрочитанное (или последнее) СРАЗУ,
-        // без редиректа. Адрес корректируется на клиенте (history.replaceState).
+        // без редиректа. Адрес и подсветку корректирует ui.js (data-landing).
         if (Auth::check() && !isset($_GET['page'])) {
             [$page, $anchorPost] = $this->landing((int)$id, Auth::id());
             $landing = true;
@@ -42,11 +42,18 @@ final class TopicController extends Controller
         ViewCounter::touch((int)$id);
         $result = Post::page((int)$id, $page);
 
+        // Первое сообщение темы видно на любой странице
+        $leadPost = Post::first((int)$id);
+
         if (Auth::check() && $result['items'] !== []) {
             Reads::mark(Auth::id(), (int)$id, (int)$result['items'][count($result['items']) - 1]['id']);
         }
 
         $authorIds = [(int)$topic['author_id']];
+        if ($leadPost !== null) {
+            $authorIds[] = (int)$leadPost['author_id'];
+            if (!empty($leadPost['updated_by'])) $authorIds[] = (int)$leadPost['updated_by'];
+        }
         foreach ($result['items'] as $post) {
             $authorIds[] = (int)$post['author_id'];
             if (!empty($post['updated_by'])) $authorIds[] = (int)$post['updated_by'];
@@ -56,6 +63,7 @@ final class TopicController extends Controller
             'title'          => $topic['title'],
             'topic'          => $topic,
             'section'        => $section,
+            'leadPost'       => $leadPost,
             'posts'          => $result['items'],
             'pagination'     => $result,
             'views'          => ViewCounter::get((int)$id),

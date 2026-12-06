@@ -6,11 +6,14 @@ namespace App\Controllers;
 use App\Core\Auth;
 use App\Core\Controller;
 use App\Core\Paginator;
+use App\Models\Feed;
 use App\Models\Reads;
 use App\Models\Section;
 use App\Models\Topic;
-use App\Models\User;
 
+/**
+ * Раздел: список тем теми же карточками, что и на главной (Feed + partials/feed/item).
+ */
 final class SectionController extends Controller
 {
     public function show(string $id): void
@@ -20,18 +23,11 @@ final class SectionController extends Controller
 
         $result = Topic::forSection((int)$id, Paginator::currentPage());
 
-        $authorIds = [];
-        foreach ($result['items'] as $topic) {
-            $authorIds[] = (int)$topic['author_id'];
-            $authorIds[] = (int)$topic['last_post_user_id'];
-        }
-
         $this->view('section/show', [
             'title'         => $section['title'],
             'section'       => $section,
-            'topics'        => $result['items'],
+            'items'         => Feed::forTopics($result['items']),
             'pagination'    => $result,
-            'users'         => User::mapFor($authorIds),
             'reads'         => Auth::check() ? Reads::map(Auth::id()) : [],
             'readsBaseline' => Auth::check() ? Reads::baseline(Auth::id()) : 0,
         ]);

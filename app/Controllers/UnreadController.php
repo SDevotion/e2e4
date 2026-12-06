@@ -7,10 +7,14 @@ use App\Core\Auth;
 use App\Core\Controller;
 use App\Core\Paginator;
 use App\Core\Session;
+use App\Models\Feed;
 use App\Models\Reads;
-use App\Models\Section;
-use App\Models\User;
 
+/**
+ * Непрочитанные: те же карточки, что и на главной.
+ * Ссылка ведёт без ?page/#anchor — TopicController сам посадит на первое
+ * непрочитанное сообщение (landing), поэтому обещание страницы сохраняется.
+ */
 final class UnreadController extends Controller
 {
     public function index(): void
@@ -19,27 +23,13 @@ final class UnreadController extends Controller
 
         $result = Reads::unreadPage(Auth::id(), Paginator::currentPage());
 
-        $authorIds = [];
-        $sectionIds = [];
-        foreach ($result['items'] as $topic) {
-            $authorIds[] = (int)$topic['author_id'];
-            $authorIds[] = (int)$topic['last_post_user_id'];
-            $sectionIds[] = (int)$topic['section_id'];
-        }
-
-        $sections = [];
-        foreach (array_unique($sectionIds) as $sectionId) {
-            $section = Section::find((int)$sectionId);
-            if ($section) $sections[(int)$sectionId] = $section;
-        }
-
         $this->view('unread/index', [
-            'title'      => 'Непрочитанные',
-            'topics'     => $result['items'],
-            'pagination' => $result,
-            'users'      => User::mapFor($authorIds),
-            'sections'   => $sections,
-            'total'      => $result['total'],
+            'title'         => 'Непрочитанные',
+            'items'         => Feed::forTopics($result['items'], true),
+            'pagination'    => $result,
+            'total'         => $result['total'],
+            'reads'         => Reads::map(Auth::id()),
+            'readsBaseline' => Reads::baseline(Auth::id()),
         ]);
     }
 
