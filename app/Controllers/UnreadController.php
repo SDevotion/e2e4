@@ -17,8 +17,7 @@ final class UnreadController extends Controller
     {
         $this->requireAuth();
 
-        $topics = Reads::unreadTopics(Auth::id());
-        $result = Paginator::paginate($topics, Paginator::currentPage());
+        $result = Reads::unreadPage(Auth::id(), Paginator::currentPage());
 
         $authorIds = [];
         $sectionIds = [];
@@ -40,7 +39,7 @@ final class UnreadController extends Controller
             'pagination' => $result,
             'users'      => User::mapFor($authorIds),
             'sections'   => $sections,
-            'total'      => count($topics),
+            'total'      => $result['total'],
         ]);
     }
 

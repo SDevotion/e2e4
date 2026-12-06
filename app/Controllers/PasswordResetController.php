@@ -14,6 +14,9 @@ use App\Models\PasswordReset;
 use App\Models\Settings;
 use App\Models\User;
 
+/**
+ * v3.8: письмо восстановления ставится в очередь (Mailer::queue) — SMTP вне запроса.
+ */
 final class PasswordResetController extends Controller
 {
     public function requestForm(): void
@@ -47,13 +50,13 @@ final class PasswordResetController extends Controller
             if ($limit['allowed']) {
                 $token = PasswordReset::issue((int)$user['id']);
                 $link = self::absoluteUrl('/reset-password/' . $token, $settings);
-                $result = Mailer::send(
+                $result = Mailer::queue(
                     $settings,
                     (string)$user['email'],
                     'Восстановление пароля — Форум',
                     $this->letter((string)$user['username'], $link, $settings)
                 );
-                if (!$result['ok']) error_log('[password-reset] SMTP: ' . $result['error']);
+                if (!$result['ok']) error_log('[password-reset] mail queue: ' . $result['error']);
             }
         }
 

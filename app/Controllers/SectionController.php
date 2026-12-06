@@ -27,12 +27,13 @@ final class SectionController extends Controller
         }
 
         $this->view('section/show', [
-            'title'      => $section['title'],
-            'section'    => $section,
-            'topics'     => $result['items'],
-            'pagination' => $result,
-            'users'      => User::mapFor($authorIds),
-            'reads'      => Auth::check() ? Reads::map(Auth::id()) : [],
+            'title'         => $section['title'],
+            'section'       => $section,
+            'topics'        => $result['items'],
+            'pagination'    => $result,
+            'users'         => User::mapFor($authorIds),
+            'reads'         => Auth::check() ? Reads::map(Auth::id()) : [],
+            'readsBaseline' => Auth::check() ? Reads::baseline(Auth::id()) : 0,
         ]);
     }
 }

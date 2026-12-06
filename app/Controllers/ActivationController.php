@@ -17,6 +17,8 @@ use App\Models\User;
  * Активация аккаунта по e-mail: после регистрации уходит письмо со ссылкой,
  * переход по ссылке активирует аккаунт и выполняет вход.
  * Повторная отправка письма — на /activate.
+ *
+ * v3.8: письмо ставится в очередь (Mailer::queue) — SMTP не блокирует запрос.
  */
 final class ActivationController extends Controller
 {
@@ -91,18 +93,18 @@ final class ActivationController extends Controller
         redirect('/');
     }
 
-    /** Выдача токена и отправка письма. Вызывается при регистрации и повторной отправке */
+    /** Выдача токена и постановка письма в очередь. Вызывается при регистрации и повторной отправке */
     public static function sendLetter(array $user, array $settings): array
     {
         $token = EmailVerification::issue((int)$user['id']);
         $link = self::absoluteUrl('/activate/' . $token, $settings);
-        $result = Mailer::send(
+        $result = Mailer::queue(
             $settings,
             (string)$user['email'],
             'Активация аккаунта — Форум',
             self::letter((string)$user['username'], $link, $settings)
         );
-        if (!$result['ok']) error_log('[activation] SMTP: ' . $result['error']);
+        if (!$result['ok']) error_log('[activation] mail queue: ' . $result['error']);
         return $result;
     }
 

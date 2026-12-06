@@ -28,17 +28,20 @@ final class TopicController extends Controller
         $section = Section::find((int)$topic['section_id']);
         if (!$section) $this->abort(404, 'Раздел темы не найден.');
 
-        // Без явного ?page= сажаем на первое непрочитанное сообщение,
-        // а если прочитано всё — на последнее сообщение последней страницы
+        $page = Paginator::currentPage();
+        $anchorPost = 0;
+        $landing = false;
+
+        // Без явного ?page показываем первое непрочитанное (или последнее) СРАЗУ,
+        // без редиректа. Адрес корректируется на клиенте (history.replaceState).
         if (Auth::check() && !isset($_GET['page'])) {
-            [$page, $postId] = $this->landing((int)$id, Auth::id());
-            redirect(topic_url((int)$id, $page, $postId > 0 ? 'post-' . $postId : ''));
+            [$page, $anchorPost] = $this->landing((int)$id, Auth::id());
+            $landing = true;
         }
 
         ViewCounter::touch((int)$id);
-        $result = Post::page((int)$id, Paginator::currentPage());
+        $result = Post::page((int)$id, $page);
 
-        // Прочитано всё до конца показанной страницы включительно
         if (Auth::check() && $result['items'] !== []) {
             Reads::mark(Auth::id(), (int)$id, (int)$result['items'][count($result['items']) - 1]['id']);
         }
@@ -59,6 +62,9 @@ final class TopicController extends Controller
             'users'          => User::mapFor($authorIds),
             'moveCategories' => Category::all(),
             'moveSections'   => Section::grouped(),
+            'canonical'      => '/topic/' . (int)$id . '?page=' . (int)$result['page'],
+            'landing'        => $landing,
+            'anchorPost'     => $anchorPost,
         ]);
     }
 
@@ -85,7 +91,6 @@ final class TopicController extends Controller
         $title = trim(Request::text('title'));
         $body  = rtrim(Request::text('body'));
 
-        // Кодировка проверяется до всех остальных проверок и до любой записи
         if (Request::invalidText() !== []) {
             Session::flash('error', self::ENCODING_ERROR);
             Session::flashOld(['title' => $title, 'body' => $body]);
@@ -240,7 +245,8 @@ final class TopicController extends Controller
 
     /**
      * Куда посадить пользователя: [страница, id сообщения для якоря].
-     * Первое непрочитанное; если всё прочитано — последнее сообщение.
+     * Прочитанным считается сообщение с id <= watermark ИЛИ созданное до baseline
+     * (регистрация / «отметить всё прочитанным»).
      */
     private function landing(int $topicId, int $userId): array
     {
@@ -248,10 +254,13 @@ final class TopicController extends Controller
         if ($rows === []) return [1, 0];
 
         $watermark = Reads::watermark($userId, $topicId);
+        $baseline = Reads::baseline($userId);
+
         foreach ($rows as $i => $row) {
-            if ((int)$row['id'] > $watermark) {
-                return [intdiv($i, Paginator::PER_PAGE) + 1, (int)$row['id']];
-            }
+            $id = (int)$row['id'];
+            if ($id <= $watermark) continue;
+            if ((int)$row['created_at'] <= $baseline) continue;
+            return [intdiv($i, Paginator::PER_PAGE) + 1, $id];
         }
 
         $last = $rows[count($rows) - 1];
