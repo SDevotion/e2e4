@@ -5,23 +5,26 @@ namespace App\Models;
 
 use App\Core\FileDB;
 use App\Core\Paginator;
+use App\Core\Queue;
 
 /**
  * Темы: запись на файл + append-only индекс раздела.
  *
- * Версия 2.1:
- *  - Все изменяющие операции под withLock('topics/{id}.json').
- *  - create() использует recordCreate (запрет перезаписи при переиспользовании id).
- *  - delete() удаляет контент ДО записи темы — удаление повторяемо после сбоя.
- *  - ЕДИНЫЙ порядок захвата блокировок во всём приложении (защита от дедлоков):
- *      topics/{id}.json → topics/section_*.jsonl → posts/* → views/* → reports
- *      → users/* → reads/* → stats.json
- *    В частности, счётчики пользователей ВСЕГДА обновляются ДО статистики.
+ * v3.1: delete() — O(1) в запросе: тела перемещаются в trash одним rename,
+ * запись темы и индекс скрываются сразу; тяжёлая очистка trash и жалоб —
+ * фоновая задача purgeTrash(). Счётчики/статистика обновляются синхронно.
+ * liveIndex() — агрегат живых тем для Reads/User::purge.
+ *
+ * Порядок блокировок: topics/{id}.json → topics/section_*.jsonl → posts/* →
+ * views/* → reports → users/* → reads/* → stats.json.
  */
 final class Topic
 {
     private const DIR = 'topics';
     private const META = 'topics/meta';
+
+    /** @var array<int, array>|null */
+    private static ?array $live = null;
 
     private static function indexName(int $sectionId): string
     {
@@ -37,6 +40,32 @@ final class Topic
             'posts_count'  => (int)$topic['posts_count'],
             'last_post_id' => (int)($topic['last_post_id'] ?? 0),
         ];
+    }
+
+    private static function forgetLive(): void
+    {
+        self::$live = null;
+    }
+
+    /** @return array<int, array> id => {id, section_id, last_post_id, last_post_at} */
+    public static function liveIndex(): array
+    {
+        if (self::$live !== null) return self::$live;
+
+        $rows = [];
+        foreach (Section::all() as $section) {
+            $sid = (int)$section['id'];
+            foreach (FileDB::logRead(self::indexName($sid)) as $row) {
+                $id = (int)$row['id'];
+                $rows[$id] = [
+                    'id'           => $id,
+                    'section_id'   => $sid,
+                    'last_post_id' => (int)($row['last_post_id'] ?? 0),
+                    'last_post_at' => (int)$row['last_post_at'],
+                ];
+            }
+        }
+        return self::$live = $rows;
     }
 
     public static function find(int $id): ?array
@@ -89,7 +118,7 @@ final class Topic
             ];
             FileDB::recordCreate(self::DIR, $id, $topic);
             FileDB::logAppend(self::indexName($sectionId), self::indexRow($topic));
-            // Порядок: users → stats (единый для всех операций, см. шапку класса)
+            self::forgetLive();
             User::adjustCounters($authorId, 1, 0);
             Stats::onTopicCreated($topic);
             return $topic;
@@ -110,6 +139,7 @@ final class Topic
             });
 
             FileDB::logAppend(self::indexName((int)$topic['section_id']), self::indexRow($topic));
+            self::forgetLive();
             Stats::onNewPost($topic);
         });
     }
@@ -126,6 +156,7 @@ final class Topic
                 return $data;
             });
             FileDB::logAppend(self::indexName((int)$topic['section_id']), self::indexRow($topic));
+            self::forgetLive();
             return $topic;
         });
     }
@@ -144,12 +175,12 @@ final class Topic
 
             FileDB::logAppend(self::indexName($from), ['id' => $id, 'deleted' => true]);
             FileDB::logAppend(self::indexName($sectionId), self::indexRow($topic));
+            self::forgetLive();
             Stats::onTopicMoved($topic, $from);
             return $topic;
         });
     }
 
-    /** Переименование темы (при редактировании первого сообщения) */
     public static function rename(int $id, string $title): ?array
     {
         return FileDB::withLock(self::DIR . '/' . $id . '.json', function () use ($id, $title): ?array {
@@ -183,32 +214,49 @@ final class Topic
             });
 
             FileDB::logAppend(self::indexName((int)$topic['section_id']), self::indexRow($topic));
+            self::forgetLive();
             Stats::onTopicChanged($topic);
         });
     }
 
+    /**
+     * Удаление темы: O(1) в запросе.
+     * Контент тел перемещается в trash (rename), журнал/мета/просмотры удаляются,
+     * тема скрывается из индекса и записи. Очистка trash и жалоб — фоновая задача.
+     */
     public static function delete(int $id): bool
     {
         return FileDB::withLock(self::DIR . '/' . $id . '.json', function () use ($id): bool {
             $topic = self::find($id);
             if (!$topic) return false;
 
-            // Считаем сообщения по авторам до удаления журнала — для счётчиков профиля
             $postsByAuthor = [];
             foreach (FileDB::logRead('posts/topic_' . $id) as $row) {
                 $authorId = (int)$row['author_id'];
                 $postsByAuthor[$authorId] = ($postsByAuthor[$authorId] ?? 0) + 1;
             }
 
-            // Контент удаляем ДО записи темы: при сбое посередине удаление можно повторить
+            // Скрываем из списка сразу
+            FileDB::logAppend(self::indexName((int)$topic['section_id']), ['id' => $id, 'deleted' => true]);
+            self::forgetLive();
+
+            // Журнал/мета/просмотры — O(1)
             FileDB::logDelete('posts/topic_' . $id);
             FileDB::jsonDelete('posts/meta_' . $id);
-            FileDB::deleteDir('posts/topic_' . $id);
             FileDB::jsonDelete('views/topic_' . $id);
-            Report::forgetForTopic($id);
-            FileDB::logAppend(self::indexName((int)$topic['section_id']), ['id' => $id, 'deleted' => true]);
 
-            // Порядок: users → stats
+            // Тела — в trash одним rename (рекурсивное удаление — в фоне)
+            $trashRel = 'trash/topic_' . $id . '_' . bin2hex(random_bytes(4));
+            FileDB::rename('posts/topic_' . $id, $trashRel);
+
+            // Фоновая очистка trash + жалоб (идемпотентно)
+            Queue::enqueue('topic.purge', [
+                'topic_id' => $id,
+                'trash'    => $trashRel,
+                'topic'    => $topic,
+            ]);
+
+            // Счётчики и статистика — синхронно (точность UI)
             User::adjustCounters((int)$topic['author_id'], -1, 0);
             foreach ($postsByAuthor as $authorId => $count) {
                 User::adjustCounters((int)$authorId, 0, -$count);
@@ -219,6 +267,19 @@ final class Topic
             FileDB::recordDelete(self::DIR, $id);
             return true;
         });
+    }
+
+    /** Фоновая задача: удалить trash-каталог и жалобы темы. Идемпотентно. */
+    public static function purgeTrash(array $payload): void
+    {
+        $trash = (string)($payload['trash'] ?? '');
+        $topicId = (int)($payload['topic_id'] ?? 0);
+        if ($trash !== '' && str_starts_with($trash, 'trash/')) {
+            FileDB::deleteDir($trash);
+        }
+        if ($topicId > 0) {
+            Report::forgetForTopic($topicId);
+        }
     }
 
     public static function countBySection(int $sectionId): int

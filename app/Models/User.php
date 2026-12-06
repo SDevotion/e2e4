@@ -5,15 +5,15 @@ namespace App\Models;
 
 use App\Core\FileDB;
 use App\Core\Paginator;
+use App\Core\Queue;
 use App\Core\RateLimiter;
 
 /**
- * Пользователи: запись на файл (O(1) чтение для Auth) + индекс name/email→id.
+ * Пользователи: запись на файл + индекс name/email→id.
  *
- * Версия 2:
- *  - create() проверяет уникальность имени/e-mail ВНУТРИ блокировки индекса (защита от TOCTOU)
- *    и использует recordCreate (запрет перезаписи существующей записи при переиспользовании id).
- *  - delete() сначала блокирует аккаунт, чтобы во время каскада не создавался новый контент.
+ * v3.1: delete() — O(1) в запросе: блокировка, постановка фонового каскада,
+ * очистка индекса и записи. Тяжёлый каскад по контенту выполняет purge()
+ * в bin/worker.php батчами (Post::deleteMany / Topic::delete).
  */
 final class User
 {
@@ -54,7 +54,6 @@ final class User
         $nameKey = mb_strtolower($username);
         $emailKey = mb_strtolower($email);
 
-        // Уникальность проверяется под блокировкой индекса — гонка двух регистраций исключена
         $id = FileDB::mutate(self::INDEX, function (array &$index) use ($username, $email, $nameKey, $emailKey): int {
             if (isset($index['by_name'][$nameKey]) || isset($index['by_email'][$emailKey])) {
                 throw new \RuntimeException('Имя или e-mail уже заняты');
@@ -86,10 +85,8 @@ final class User
         ];
 
         try {
-            // recordCreate отказывается перезаписывать существующий файл (защита от переиспользования id)
             FileDB::recordCreate(self::DIR, $id, $user);
         } catch (\Throwable $e) {
-            // откат индексных ссылок, чтобы не занять имя/e-mail несуществующей записью
             FileDB::mutate(self::INDEX, function (array &$index) use ($id, $nameKey, $emailKey): void {
                 $index['ids'] = array_values(array_filter(
                     array_map('intval', $index['ids'] ?? []),
@@ -98,7 +95,6 @@ final class User
                 if ((int)($index['by_name'][$nameKey] ?? 0) === $id) unset($index['by_name'][$nameKey]);
                 if ((int)($index['by_email'][$emailKey] ?? 0) === $id) unset($index['by_email'][$emailKey]);
                 $index['role_counts']['user'] = max(0, (int)($index['role_counts']['user'] ?? 0) - 1);
-                // next_id не откатываем — id не переиспользуется
             });
             throw $e;
         }
@@ -106,7 +102,6 @@ final class User
         return $user;
     }
 
-    /** Активирован ли аккаунт. Старые записи без поля is_activated считаем активированными */
     public static function isActivated(array $user): bool
     {
         return !array_key_exists('is_activated', $user) || !empty($user['is_activated']);
@@ -134,21 +129,19 @@ final class User
     public static function setBlocked(int $id, bool $blocked): ?array
     {
         if (!self::find($id)) return null;
-        return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($blocked): array {
+        return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($blocked): void {
             $data['is_blocked'] = $blocked;
         });
     }
 
-    /** Активация по e-mail (или вручную администратором) */
     public static function setActivated(int $id, bool $activated): ?array
     {
         if (!self::find($id)) return null;
-        return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($activated): array {
+        return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($activated): void {
             $data['is_activated'] = $activated;
         });
     }
 
-    /** Данные профиля: город, сайт, «о себе». Имя и e-mail неизменяемы */
     public static function updateProfile(int $id, array $fields): ?array
     {
         if (!self::find($id)) return null;
@@ -161,7 +154,6 @@ final class User
         });
     }
 
-    /** Смена пароля. Метка password_changed_at гасит все сессии со старым паролем */
     public static function setPassword(int $id, string $password): ?array
     {
         if (!self::find($id)) return null;
@@ -173,9 +165,9 @@ final class User
     }
 
     /**
-     * Полное удаление аккаунта со всем контентом.
-     * Аккаунт сначала блокируется: заблокированный пользователь не имеет прав (Gate),
-     * поэтому во время каскада не может создать контент, который остался бы осиротевшим.
+     * Удаление аккаунта: O(1) в запросе.
+     * Аккаунт блокируется и исчезает из индекса/записи сразу; каскад по контенту
+     * и личные файлы (жалобы/токены) доубираются фоновой задачей user.purge.
      */
     public static function delete(int $id): bool
     {
@@ -184,27 +176,55 @@ final class User
 
         self::setBlocked($id, true);
 
-        $nextTopicId = (int)(FileDB::jsonRead('topics/meta')['next_id'] ?? 0);
-        for ($topicId = 1; $topicId <= $nextTopicId; $topicId++) {
-            $topic = Topic::find($topicId);
+        Queue::enqueue('user.purge', [
+            'id'       => $id,
+            'username' => (string)$user['username'],
+            'email'    => (string)$user['email'],
+            'role'     => (string)($user['role'] ?? 'user'),
+        ]);
+
+        // Быстрая личная уборка (O(1))
+        Reads::forgetForUser($id);
+        foreach (['topic.create', 'post.create', 'post.edit', 'profile.update', 'profile.password', 'unread.markAll', 'mail.test'] as $action) {
+            RateLimiter::clear($action, (string)$id);
+        }
+
+        self::removeFromIndex($id, (string)$user['username'], (string)$user['email'], (string)($user['role'] ?? 'user'));
+        FileDB::recordDelete(self::DIR, $id);
+        return true;
+    }
+
+    /** Фоновый каскад (bin/worker.php). Идемпотентен. */
+    public static function purge(array $payload): void
+    {
+        $id = (int)($payload['id'] ?? 0);
+        if ($id <= 0) return;
+        $username = (string)($payload['username'] ?? '');
+        $email = (string)($payload['email'] ?? '');
+        $role = (string)($payload['role'] ?? 'user');
+
+        // Каскад по живым темам батчами
+        $live = Topic::liveIndex();
+        foreach ($live as $topicId => $row) {
+            $topic = Topic::find((int)$topicId);
             if (!$topic) continue;
 
             if ((int)$topic['author_id'] === $id) {
-                Topic::delete($topicId);
+                Topic::delete((int)$topicId); // сам поставит topic.purge
                 continue;
             }
 
-            $touched = false;
-            foreach (Post::rows($topicId) as $row) {
-                if ((int)$row['author_id'] === $id) {
-                    Post::delete($topicId, (int)$row['id']);
-                    $touched = true;
-                }
+            $victim = [];
+            foreach (Post::rows((int)$topicId) as $postRow) {
+                if ((int)$postRow['author_id'] === $id) $victim[] = (int)$postRow['id'];
             }
-            if ($touched) Topic::refreshAfterDelete($topicId);
+            if ($victim !== []) {
+                Post::deleteMany((int)$topicId, $victim, $id);
+                Topic::refreshAfterDelete((int)$topicId);
+            }
         }
 
-        // Личные файлы: метки прочитанного, токены, жалобы, счётчики лимитов
+        // Личные файлы / жалобы / токены
         Reads::forgetForUser($id);
         PasswordReset::forgetForUser($id);
         EmailVerification::forgetForUser($id);
@@ -213,24 +233,26 @@ final class User
             RateLimiter::clear($action, (string)$id);
         }
 
-        // Индексы: id не переиспользуется (next_id не трогаем)
-        FileDB::mutate(self::INDEX, function (array &$index) use ($user, $id): void {
+        // Индекс/запись — на случай сбоя между enqueue и синхронной уборкой
+        self::removeFromIndex($id, $username, $email, $role);
+        FileDB::recordDelete(self::DIR, $id);
+    }
+
+    private static function removeFromIndex(int $id, string $username, string $email, string $role): void
+    {
+        FileDB::mutate(self::INDEX, function (array &$index) use ($id, $username, $email, $role): void {
             $index['ids'] = array_values(array_filter(
                 array_map('intval', $index['ids'] ?? []),
                 fn (int $existing): bool => $existing !== $id
             ));
-            $nameKey = mb_strtolower((string)$user['username']);
-            $emailKey = mb_strtolower((string)$user['email']);
+            $nameKey = mb_strtolower($username);
+            $emailKey = mb_strtolower($email);
             if ((int)($index['by_name'][$nameKey] ?? 0) === $id) unset($index['by_name'][$nameKey]);
             if ((int)($index['by_email'][$emailKey] ?? 0) === $id) unset($index['by_email'][$emailKey]);
-            $role = (string)($user['role'] ?? 'user');
             $index['role_counts'][$role] = max(0, (int)($index['role_counts'][$role] ?? 0) - 1);
         });
-        FileDB::recordDelete(self::DIR, $id);
-        return true;
     }
 
-    /** Инкрементальные счётчики профиля (вызываются из Topic/Post) */
     public static function adjustCounters(int $id, int $topicsDelta = 0, int $postsDelta = 0): void
     {
         if ($id <= 0 || ($topicsDelta === 0 && $postsDelta === 0)) return;
@@ -279,7 +301,6 @@ final class User
         return self::findMany(array_slice(array_reverse(self::ids()), 0, $limit));
     }
 
-    /** Карта авторов только для нужных id (не читаем всех пользователей) */
     public static function mapFor(array $ids): array
     {
         $map = [];

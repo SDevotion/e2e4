@@ -9,17 +9,16 @@ use App\Core\Paginator;
 
 /**
  * Сообщения: append-only журнал метаданных + тела .md (+ кэш .html).
- *
- * Версия 2:
- *  - create(): тело пишется ПЕРЕД строкой журнала и через putNew (запрет перезаписи).
- *    Пост без тела невозможен; при переиспользовании id тело чужого поста не затирается.
- *  - updateBody()/delete() под withLock темы: конкурентные правки сериализуются,
- *    рассинхрон тела и метаданных исключён; delete() не создаёт tombstone для несуществующего поста.
- *  - Все операции проверяют существование темы под блокировкой (защита от гонки с удалением).
+ * v3: мемоизация отсортированных rows().
+ * v3.1: deleteMany() — батч-удаление сообщений одного автора в теме:
+ * один проход tombstone + один батч жалоб + один сдвиг счётчиков.
  */
 final class Post
 {
-    public const MAX_BODY = 20000; // символов
+    public const MAX_BODY = 20000;
+
+    /** @var array<int, array> отсортированные строки по topicId (на запрос) */
+    private static array $sorted = [];
 
     private static function log(int $topicId): string { return 'posts/topic_' . $topicId; }
     private static function meta(int $topicId): string { return 'posts/meta_' . $topicId; }
@@ -28,9 +27,10 @@ final class Post
 
     public static function rows(int $topicId): array
     {
+        if (isset(self::$sorted[$topicId])) return self::$sorted[$topicId];
         $rows = FileDB::logRead(self::log($topicId));
         usort($rows, fn (array $a, array $b): int => (int)$a['id'] <=> (int)$b['id']);
-        return $rows;
+        return self::$sorted[$topicId] = $rows;
     }
 
     public static function page(int $topicId, int $page): array
@@ -69,7 +69,6 @@ final class Post
     public static function create(int $topicId, int $authorId, string $body): array
     {
         return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $authorId, $body): array {
-            // Тема должна существовать под блокировкой — иначе гонка с удалением оставит сироту
             if (Topic::find($topicId) === null) {
                 throw new \RuntimeException('Тема не найдена: ' . $topicId);
             }
@@ -81,13 +80,12 @@ final class Post
 
             $post = ['id' => $id, 'topic_id' => $topicId, 'author_id' => $authorId, 'created_at' => time()];
 
-            // Тело ПЕРЕД строкой журнала: пост без тела невозможен.
-            // putNew защищает от перезаписи существующего тела при переиспользовании id.
             FileDB::putNew(self::body($topicId, $id), $body);
             FileDB::logAppend(self::log($topicId), $post);
+            unset(self::$sorted[$topicId]);
 
             User::adjustCounters($authorId, 0, 1);
-            Reads::mark($authorId, $topicId, $id); // своё сообщение всегда прочитано
+            Reads::mark($authorId, $topicId, $id);
             return $post;
         });
     }
@@ -119,11 +117,10 @@ final class Post
             $post['updated_at'] = time();
             $post['updated_by'] = $editorId;
 
-            // Тело и метаданные обновляются под одной блокировкой темы:
-            // конкурентные правки сериализуются, рассинхрон тела/строки журнала исключён
             FileDB::put(self::body($topicId, $postId), $body);
             FileDB::logAppend(self::log($topicId), $post);
             FileDB::deleteFile(self::html($topicId, $postId));
+            unset(self::$sorted[$topicId]);
             return $post;
         });
     }
@@ -140,14 +137,49 @@ final class Post
                     break;
                 }
             }
-            if (!$found) return false; // не создаём tombstone для несуществующего поста
+            if (!$found) return false;
 
             FileDB::logAppend(self::log($topicId), ['id' => $postId, 'deleted' => true]);
             FileDB::deleteFile(self::body($topicId, $postId));
             FileDB::deleteFile(self::html($topicId, $postId));
+            unset(self::$sorted[$topicId]);
             Report::forgetForPost($topicId, $postId);
             User::adjustCounters($authorId, 0, -1);
             return true;
+        });
+    }
+
+    /**
+     * Батч-удаление сообщений одного автора в теме (для фонового каскада).
+     * Идемпотентно: повторный вызов с уже удалёнными id не меняет счётчики
+     * (считаем только реально присутствующие в журнале строки).
+     * Возвращает число удалённых сообщений.
+     */
+    public static function deleteMany(int $topicId, array $postIds, int $authorId): int
+    {
+        $set = array_flip(array_map('intval', $postIds));
+        if ($set === []) return 0;
+
+        return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $set, $authorId): int {
+            $existing = [];
+            foreach (self::rows($topicId) as $row) {
+                $id = (int)$row['id'];
+                if (isset($set[$id]) && (int)$row['author_id'] === $authorId) {
+                    $existing[] = $id;
+                }
+            }
+            if ($existing === []) return 0;
+
+            foreach ($existing as $id) {
+                FileDB::logAppend(self::log($topicId), ['id' => $id, 'deleted' => true]);
+                FileDB::deleteFile(self::body($topicId, $id));
+                FileDB::deleteFile(self::html($topicId, $id));
+            }
+            unset(self::$sorted[$topicId]);
+
+            Report::forgetForPostBatch($topicId, $existing);
+            User::adjustCounters($authorId, 0, -count($existing));
+            return count($existing);
         });
     }
 

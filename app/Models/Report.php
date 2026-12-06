@@ -7,10 +7,9 @@ use App\Core\FileDB;
 use App\Core\Paginator;
 
 /**
- * Жалобы пользователей на темы, сообщения и пользователей.
- * Append-only журнал storage/reports.jsonl: статус меняется дозаписью
- * строки с тем же id. Снапшоты (название объекта, имя автора) хранятся
- * в самой жалобе, поэтому она остаётся читаемой после удаления объекта.
+ * Жалобы: append-only журнал storage/reports.jsonl.
+ * v3.1: батч-очистка forgetForPostBatch() — один проход по журналу вместо
+ * скана на каждое сообщение (каскад удаления аккаунта/темы).
  */
 final class Report
 {
@@ -47,7 +46,6 @@ final class Report
         return $report;
     }
 
-    /** Все жалобы, свежие сверху */
     public static function all(): array
     {
         $rows = FileDB::logRead(self::LOG);
@@ -63,7 +61,6 @@ final class Report
         return null;
     }
 
-    /** Страница жалоб с фильтром по статусу (all — без фильтра) */
     public static function page(int $page, string $status = 'open'): array
     {
         $rows = self::all();
@@ -73,7 +70,6 @@ final class Report
         return Paginator::paginate($rows, $page);
     }
 
-    /** Счётчики по статусам для вкладок панели */
     public static function counts(): array
     {
         $counts = ['open' => 0, 'accepted' => 0, 'rejected' => 0, 'all' => 0];
@@ -85,7 +81,6 @@ final class Report
         return $counts;
     }
 
-    /** Есть ли уже открытая жалоба этого автора на тот же объект */
     public static function hasOpen(int $authorId, string $type, int $targetId, int $topicId = 0): bool
     {
         foreach (FileDB::logRead(self::LOG) as $row) {
@@ -100,7 +95,6 @@ final class Report
         return false;
     }
 
-    /** Принять/отклонить открытую жалобу. Возвращает обновлённую запись либо null */
     public static function resolve(int $id, string $status, int $moderatorId, string $moderatorName): ?array
     {
         if (!isset(self::STATUSES[$status]) || $status === 'open') return null;
@@ -127,19 +121,27 @@ final class Report
         }
     }
 
-    /** Удаление жалоб на конкретное сообщение (при удалении сообщения) */
+    /** Удаление жалоб на конкретное сообщение */
     public static function forgetForPost(int $topicId, int $postId): void
     {
+        self::forgetForPostBatch($topicId, [$postId]);
+    }
+
+    /** Батч: удаление жалоб на набор сообщений темы — один проход по журналу */
+    public static function forgetForPostBatch(int $topicId, array $postIds): void
+    {
+        $set = array_flip(array_map('intval', $postIds));
+        if ($set === []) return;
         foreach (FileDB::logRead(self::LOG) as $row) {
             if ((string)($row['type'] ?? '') === 'post'
-                && (int)$row['target_id'] === $postId
-                && (int)($row['topic_id'] ?? 0) === $topicId) {
+                && (int)($row['topic_id'] ?? 0) === $topicId
+                && isset($set[(int)$row['target_id']])) {
                 FileDB::logAppend(self::LOG, ['id' => (int)$row['id'], 'deleted' => true]);
             }
         }
     }
 
-    /** Удаление жалоб, поданных пользователем или на его профиль (при удалении аккаунта) */
+    /** Удаление жалоб, поданных пользователем или на его профиль */
     public static function forgetForUser(int $userId): void
     {
         foreach (FileDB::logRead(self::LOG) as $row) {
