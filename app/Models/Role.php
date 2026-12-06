@@ -44,8 +44,12 @@ final class Role
         return FileDB::delete('roles', $id);
     }
 
+    /**
+     * Версия 2: читаем счётчик из индекса пользователей (role_counts),
+     * а не из несуществующей legacy-коллекции 'users' (users.json мигрирован в users/{id}.json).
+     */
     public static function countUsers(string $name): int
     {
-        return count(FileDB::where('users', fn (array $u): bool => ($u['role'] ?? 'user') === $name));
+        return (int)(User::roleCounts()[$name] ?? 0);
     }
 }

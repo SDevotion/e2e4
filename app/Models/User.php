@@ -9,6 +9,11 @@ use App\Core\RateLimiter;
 
 /**
  * Пользователи: запись на файл (O(1) чтение для Auth) + индекс name/email→id.
+ *
+ * Версия 2:
+ *  - create() проверяет уникальность имени/e-mail ВНУТРИ блокировки индекса (защита от TOCTOU)
+ *    и использует recordCreate (запрет перезаписи существующей записи при переиспользовании id).
+ *  - delete() сначала блокирует аккаунт, чтобы во время каскада не создавался новый контент.
  */
 final class User
 {
@@ -46,12 +51,19 @@ final class User
 
     public static function create(string $username, string $email, string $password, bool $isActivated = true): array
     {
-        $id = FileDB::mutate(self::INDEX, function (array &$index) use ($username, $email): int {
+        $nameKey = mb_strtolower($username);
+        $emailKey = mb_strtolower($email);
+
+        // Уникальность проверяется под блокировкой индекса — гонка двух регистраций исключена
+        $id = FileDB::mutate(self::INDEX, function (array &$index) use ($username, $email, $nameKey, $emailKey): int {
+            if (isset($index['by_name'][$nameKey]) || isset($index['by_email'][$emailKey])) {
+                throw new \RuntimeException('Имя или e-mail уже заняты');
+            }
             $id = (int)($index['next_id'] ?? 0) + 1;
             $index['next_id'] = $id;
             $index['ids'][] = $id;
-            $index['by_name'][mb_strtolower($username)] = $id;
-            $index['by_email'][mb_strtolower($email)] = $id;
+            $index['by_name'][$nameKey] = $id;
+            $index['by_email'][$emailKey] = $id;
             $index['role_counts']['user'] = (int)($index['role_counts']['user'] ?? 0) + 1;
             return $id;
         });
@@ -59,7 +71,7 @@ final class User
         $user = [
             'id'            => $id,
             'username'      => $username,
-            'email'         => mb_strtolower($email),
+            'email'         => $emailKey,
             'password_hash' => password_hash($password, PASSWORD_DEFAULT),
             'role'          => 'user',
             'is_blocked'    => false,
@@ -72,7 +84,25 @@ final class User
             'posts_count'   => 0,
             'password_changed_at' => 0,
         ];
-        FileDB::recordPut(self::DIR, $id, $user);
+
+        try {
+            // recordCreate отказывается перезаписывать существующий файл (защита от переиспользования id)
+            FileDB::recordCreate(self::DIR, $id, $user);
+        } catch (\Throwable $e) {
+            // откат индексных ссылок, чтобы не занять имя/e-mail несуществующей записью
+            FileDB::mutate(self::INDEX, function (array &$index) use ($id, $nameKey, $emailKey): void {
+                $index['ids'] = array_values(array_filter(
+                    array_map('intval', $index['ids'] ?? []),
+                    static fn (int $existing): bool => $existing !== $id
+                ));
+                if ((int)($index['by_name'][$nameKey] ?? 0) === $id) unset($index['by_name'][$nameKey]);
+                if ((int)($index['by_email'][$emailKey] ?? 0) === $id) unset($index['by_email'][$emailKey]);
+                $index['role_counts']['user'] = max(0, (int)($index['role_counts']['user'] ?? 0) - 1);
+                // next_id не откатываем — id не переиспользуется
+            });
+            throw $e;
+        }
+
         return $user;
     }
 
@@ -106,7 +136,6 @@ final class User
         if (!self::find($id)) return null;
         return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($blocked): array {
             $data['is_blocked'] = $blocked;
-            return $data;
         });
     }
 
@@ -116,7 +145,6 @@ final class User
         if (!self::find($id)) return null;
         return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($activated): array {
             $data['is_activated'] = $activated;
-            return $data;
         });
     }
 
@@ -145,21 +173,17 @@ final class User
     }
 
     /**
-     * Полное удаление аккаунта со всем контентом:
-     * - темы пользователя удаляются целиком (вместе с чужими ответами в них);
-     * - его сообщения в чужих темах удаляются поштучно, темы пересчитываются;
-     * - затем чистятся личные файлы (прочитанное, токены, лимиты, жалобы),
-     *   запись пользователя и индексы name/email/role_counts.
-     * Статистика разделов и счётчики других авторов поддерживаются
-     * инкрементально внутри Topic::delete / Post::delete.
+     * Полное удаление аккаунта со всем контентом.
+     * Аккаунт сначала блокируется: заблокированный пользователь не имеет прав (Gate),
+     * поэтому во время каскада не может создать контент, который остался бы осиротевшим.
      */
     public static function delete(int $id): bool
     {
         $user = self::find($id);
         if (!$user) return false;
 
-        // Контент удаляем до записи пользователя: при сбое посередине
-        // не останется тем/сообщений без автора
+        self::setBlocked($id, true);
+
         $nextTopicId = (int)(FileDB::jsonRead('topics/meta')['next_id'] ?? 0);
         for ($topicId = 1; $topicId <= $nextTopicId; $topicId++) {
             $topic = Topic::find($topicId);
@@ -180,8 +204,7 @@ final class User
             if ($touched) Topic::refreshAfterDelete($topicId);
         }
 
-        // Личные файлы: метки прочитанного, токены восстановления/активации,
-        // жалобы, счётчики лимитов, привязанные к id пользователя
+        // Личные файлы: метки прочитанного, токены, жалобы, счётчики лимитов
         Reads::forgetForUser($id);
         PasswordReset::forgetForUser($id);
         EmailVerification::forgetForUser($id);
@@ -207,7 +230,7 @@ final class User
         return true;
     }
 
-    /** Инкрементальные счётчики профиля (вызывается из Topic/Post) */
+    /** Инкрементальные счётчики профиля (вызываются из Topic/Post) */
     public static function adjustCounters(int $id, int $topicsDelta = 0, int $postsDelta = 0): void
     {
         if ($id <= 0 || ($topicsDelta === 0 && $postsDelta === 0)) return;
@@ -267,7 +290,7 @@ final class User
                 $map[$id] = [
                     'username'   => $user['username'],
                     'role'       => $user['role'] ?? 'user',
-                    'created_at' => (int)($user['created_at'] ?? 0),
+                    'created_at' => (int)$user['created_at'],
                 ];
             }
         }

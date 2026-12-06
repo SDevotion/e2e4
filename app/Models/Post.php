@@ -9,7 +9,13 @@ use App\Core\Paginator;
 
 /**
  * Сообщения: append-only журнал метаданных + тела .md (+ кэш .html).
- * Страница берётся из кэша нарезки — весь журнал разбирается только при промахе.
+ *
+ * Версия 2:
+ *  - create(): тело пишется ПЕРЕД строкой журнала и через putNew (запрет перезаписи).
+ *    Пост без тела невозможен; при переиспользовании id тело чужого поста не затирается.
+ *  - updateBody()/delete() под withLock темы: конкурентные правки сериализуются,
+ *    рассинхрон тела и метаданных исключён; delete() не создаёт tombstone для несуществующего поста.
+ *  - Все операции проверяют существование темы под блокировкой (защита от гонки с удалением).
  */
 final class Post
 {
@@ -62,17 +68,28 @@ final class Post
 
     public static function create(int $topicId, int $authorId, string $body): array
     {
-        $id = FileDB::mutate(self::meta($topicId), function (array &$meta): int {
-            $meta['next_id'] = (int)($meta['next_id'] ?? 0) + 1;
-            return (int)$meta['next_id'];
-        });
+        return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $authorId, $body): array {
+            // Тема должна существовать под блокировкой — иначе гонка с удалением оставит сироту
+            if (Topic::find($topicId) === null) {
+                throw new \RuntimeException('Тема не найдена: ' . $topicId);
+            }
 
-        $post = ['id' => $id, 'topic_id' => $topicId, 'author_id' => $authorId, 'created_at' => time()];
-        FileDB::logAppend(self::log($topicId), $post);
-        FileDB::put(self::body($topicId, $id), $body);
-        User::adjustCounters($authorId, 0, 1);
-        Reads::mark($authorId, $topicId, $id); // своё сообщение всегда прочитано
-        return $post;
+            $id = FileDB::mutate(self::meta($topicId), function (array &$meta): int {
+                $meta['next_id'] = (int)($meta['next_id'] ?? 0) + 1;
+                return (int)$meta['next_id'];
+            });
+
+            $post = ['id' => $id, 'topic_id' => $topicId, 'author_id' => $authorId, 'created_at' => time()];
+
+            // Тело ПЕРЕД строкой журнала: пост без тела невозможен.
+            // putNew защищает от перезаписи существующего тела при переиспользовании id.
+            FileDB::putNew(self::body($topicId, $id), $body);
+            FileDB::logAppend(self::log($topicId), $post);
+
+            User::adjustCounters($authorId, 0, 1);
+            Reads::mark($authorId, $topicId, $id); // своё сообщение всегда прочитано
+            return $post;
+        });
     }
 
     public static function find(int $topicId, int $postId): ?array
@@ -94,35 +111,44 @@ final class Post
 
     public static function updateBody(int $topicId, int $postId, int $editorId, string $body): ?array
     {
-        $post = self::find($topicId, $postId);
-        if (!$post) return null;
+        return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $postId, $editorId, $body): ?array {
+            $post = self::find($topicId, $postId);
+            if (!$post) return null;
 
-        unset($post['body']);
-        $post['updated_at'] = time();
-        $post['updated_by'] = $editorId;
+            unset($post['body']);
+            $post['updated_at'] = time();
+            $post['updated_by'] = $editorId;
 
-        FileDB::logAppend(self::log($topicId), $post);
-        FileDB::put(self::body($topicId, $postId), $body);
-        FileDB::deleteFile(self::html($topicId, $postId));
-        return $post;
+            // Тело и метаданные обновляются под одной блокировкой темы:
+            // конкурентные правки сериализуются, рассинхрон тела/строки журнала исключён
+            FileDB::put(self::body($topicId, $postId), $body);
+            FileDB::logAppend(self::log($topicId), $post);
+            FileDB::deleteFile(self::html($topicId, $postId));
+            return $post;
+        });
     }
 
     public static function delete(int $topicId, int $postId): bool
     {
-        $authorId = 0;
-        foreach (self::rows($topicId) as $row) {
-            if ((int)$row['id'] === $postId) {
-                $authorId = (int)$row['author_id'];
-                break;
+        return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $postId): bool {
+            $authorId = 0;
+            $found = false;
+            foreach (self::rows($topicId) as $row) {
+                if ((int)$row['id'] === $postId) {
+                    $authorId = (int)$row['author_id'];
+                    $found = true;
+                    break;
+                }
             }
-        }
+            if (!$found) return false; // не создаём tombstone для несуществующего поста
 
-        FileDB::logAppend(self::log($topicId), ['id' => $postId, 'deleted' => true]);
-        FileDB::deleteFile(self::body($topicId, $postId));
-        FileDB::deleteFile(self::html($topicId, $postId));
-        Report::forgetForPost($topicId, $postId);
-        User::adjustCounters($authorId, 0, -1);
-        return true;
+            FileDB::logAppend(self::log($topicId), ['id' => $postId, 'deleted' => true]);
+            FileDB::deleteFile(self::body($topicId, $postId));
+            FileDB::deleteFile(self::html($topicId, $postId));
+            Report::forgetForPost($topicId, $postId);
+            User::adjustCounters($authorId, 0, -1);
+            return true;
+        });
     }
 
     public static function count(int $topicId): int
