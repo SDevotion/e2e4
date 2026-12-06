@@ -106,6 +106,27 @@ final class Reads
         return $count;
     }
 
+    /**
+     * Количество непрочитанных тем для шапки. O(индекса), без записи и без
+     * загрузки записей тем — в отличие от unreadPage().
+     */
+    public static function countUnread(int $userId): int
+    {
+        if ($userId <= 0) return 0;
+
+        $baseline = self::baseline($userId);
+        $map = self::map($userId);
+        $count = 0;
+
+        foreach (Topic::liveIndex() as $topicId => $row) {
+            if ($row['last_post_id'] <= 0) continue;
+            if ($row['last_post_at'] <= $baseline) continue;
+            if ($row['last_post_id'] > ($map[$topicId] ?? 0)) $count++;
+        }
+
+        return $count;
+    }
+
     /** Удаление всех меток пользователя (при удалении аккаунта) */
     public static function forgetForUser(int $userId): void
     {

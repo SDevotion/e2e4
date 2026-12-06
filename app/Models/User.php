@@ -184,6 +184,8 @@ final class User
 
         self::setBlocked($id, true);
 
+        Authors::forget($id);
+
         Queue::enqueue('user.purge', [
             'id'         => $id,
             'username'   => (string)$user['username'],
@@ -280,6 +282,7 @@ final class User
 
         // Личные файлы / жалобы / токены
         Reads::forgetForUser($id);
+        Authors::forget($id);
         PasswordReset::forgetForUser($id);
         EmailVerification::forgetForUser($id);
 
@@ -339,10 +342,17 @@ final class User
         if ($id <= 0 || ($topicsDelta === 0 && $postsDelta === 0)) return;
         if (!self::find($id)) return;
 
-        FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($topicsDelta, $postsDelta): void {
+        $topics = null;
+        FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($topicsDelta, $postsDelta, &$topics): void {
             $data['topics_count'] = max(0, (int)($data['topics_count'] ?? 0) + $topicsDelta);
             $data['posts_count']  = max(0, (int)($data['posts_count'] ?? 0) + $postsDelta);
+            $topics = (int)$data['topics_count'];
         });
+
+        // Агрегат «топ авторов» ведём абсолютным значением — идемпотентно.
+        if ($topicsDelta !== 0 && $topics !== null) {
+            Authors::sync($id, $topics);
+        }
     }
 
     public static function ids(): array

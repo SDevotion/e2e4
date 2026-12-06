@@ -152,5 +152,7 @@ final class Stats
             usort($recent, fn (array $a, array $b): int => (int)$b['last_post_at'] <=> (int)$a['last_post_at']);
             $data['recent'] = array_slice($recent, 0, 10);
         });
+        
+        Authors::rebuild();
     }
 }
