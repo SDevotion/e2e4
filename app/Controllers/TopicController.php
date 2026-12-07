@@ -96,13 +96,52 @@ final class TopicController extends Controller
         $section = Section::find((int)$id);
         if (!$section) $this->abort(404, 'Раздел не найден.');
 
+        $this->publish($section, '/section/' . (int)$section['id'] . '/new-topic', []);
+    }
+
+    /**
+     * Быстрая публикация из блока «Что нового?» на главной/в разделе.
+     * Раздел приходит полем section_id (селект на главной, hidden в разделе),
+     * при ошибке возвращаем на страницу отправки (return_to) с раскрытым блоком.
+     */
+    public function storeQuick(): void
+    {
+        $this->requirePermission('post.create');
+        $this->requirePermission('topic.create');
+
+        $returnTo = self::composerReturnTo(Request::input('return_to', '/'));
+        $this->throttle('topic.create', 5, 300, $returnTo, (string)Auth::id());
+
+        $sectionId = (int)Request::input('section_id', '0');
+        $section   = Section::find($sectionId);
+
+        if (!$section) {
+            Session::flash('error', 'Выберите раздел для публикации.');
+            Session::flashOld([
+                'composer'   => '1',
+                'section_id' => (string)$sectionId,
+                'title'      => trim(Request::text('title')),
+                'body'       => rtrim(Request::text('body')),
+            ]);
+            redirect($returnTo);
+        }
+
+        $this->publish($section, $returnTo, ['composer' => '1', 'section_id' => (string)$sectionId]);
+    }
+
+    /**
+     * Общая валидация и создание темы для полной формы и быстрой публикации.
+     * При ошибке — редирект обратно, old-значения (+ $oldExtra) переживают один GET.
+     */
+    private function publish(array $section, string $errorRedirect, array $oldExtra): never
+    {
         $title = trim(Request::text('title'));
         $body  = rtrim(Request::text('body'));
 
         if (Request::invalidText() !== []) {
             Session::flash('error', self::ENCODING_ERROR);
-            Session::flashOld(['title' => $title, 'body' => $body]);
-            redirect('/section/' . $section['id'] . '/new-topic');
+            Session::flashOld($oldExtra + ['title' => $title, 'body' => $body]);
+            redirect($errorRedirect);
         }
 
         $errors = [];
@@ -112,8 +151,8 @@ final class TopicController extends Controller
 
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
-            Session::flashOld(['title' => $title, 'body' => $body]);
-            redirect('/section/' . $section['id'] . '/new-topic');
+            Session::flashOld($oldExtra + ['title' => $title, 'body' => $body]);
+            redirect($errorRedirect);
         }
 
         $topic = Topic::create((int)$section['id'], Auth::id(), $title);
@@ -122,6 +161,12 @@ final class TopicController extends Controller
 
         Session::flash('success', 'Тема создана.');
         redirect('/topic/' . $topic['id']);
+    }
+
+    /** Адрес возврата после ошибки быстрой публикации: только главная или раздел. */
+    private static function composerReturnTo(string $value): string
+    {
+        return preg_match('#^/(?:section/\d+)?$#', $value) === 1 ? $value : '/';
     }
 
     public function reply(string $id): void
