@@ -50,6 +50,9 @@ $router->get('/section/{id}',            'SectionController@show');
 $router->get('/section/{id}/new-topic',  'TopicController@create');
 $router->post('/section/{id}/new-topic', 'TopicController@store');
 
+// Быстрая публикация темы из блока «Что нового?» на главной и в разделе
+$router->post('/new-topic', 'TopicController@storeQuick');
+
 $router->get('/topic/{id}',        'TopicController@show');
 // Гостевой бикон просмотра (должен быть ПОСЛЕ /topic/{id}, но путь длиннее — не конфликтует)
 $router->get('/topic/{id}/view',   'ViewController@topic');
