@@ -1,6 +1,7 @@
 <?php
 /**
  * Карточка темы — общая для главной, раздела и непрочитанных.
+ * Текст — рендер Markdown (как в теме), превью обрезается по высоте в CSS.
  *
  * @var array  $item
  * @var array  $reads
@@ -33,7 +34,7 @@ $isUnread      = auth_check() && \App\Models\Reads::isUnread($item['topic'], $re
     </h2>
 
     <?php if ($item['excerpt'] !== ''): ?>
-        <p class="feed-item__text"><?= e($item['excerpt']) ?></p>
+        <div class="feed-item__text markdown"><?= $item['excerpt'] ?></div>
     <?php endif; ?>
 
     <footer class="feed-item__meta">
