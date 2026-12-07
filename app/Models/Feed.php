@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use App\Core\Markdown;
 use App\Core\Paginator;
 use App\Core\ViewCounter;
 
@@ -16,13 +15,12 @@ use App\Core\ViewCounter;
  * Раздел и непрочитанные отдают уже готовые записи тем — forTopics()
  * превращает их в те же карточки без повторного чтения тем.
  *
- * Стоимость: тела, авторы, разделы и счётчики просмотров читаются только
- * для текущей страницы (15 записей); индекс живёт в кэше FileDB.
+ * Стоимость: превью — готовый HTML из кэша .html (тела .md не читаются);
+ * авторы, разделы и счётчики просмотров — только для текущей страницы
+ * (15 записей); индекс живёт в кэше FileDB.
  */
 final class Feed
 {
-    public const EXCERPT = 300;
-
     /**
      * Страница ленты главной: items — карточки, остальное как у Paginator.
      * Закреплённые темы — сверху (между собой по свежести), как в разделе.
@@ -91,7 +89,13 @@ final class Feed
         if ($topicId <= 0) return null;
 
         $postId = (int)($topic['last_post_id'] ?? 0);
-        $post   = $postId > 0 ? Post::find($topicId, $postId) : null;
+        $post   = null;
+        if ($postId > 0) {
+            // Метаданные последнего сообщения без чтения тела .md (превью — из кэша .html)
+            foreach (Post::rows($topicId) as $row) {
+                if ((int)$row['id'] === $postId) { $post = $row; break; }
+            }
+        }
 
         $authorId  = $post !== null ? (int)$post['author_id'] : (int)$topic['author_id'];
         $createdAt = $post !== null ? (int)$post['created_at'] : (int)$topic['created_at'];
@@ -111,7 +115,7 @@ final class Feed
             'author_id'     => $authorId,
             'author_name'   => (string)($author['username'] ?? '—'),
             'created_at'    => $createdAt,
-            'excerpt'       => $post !== null ? self::excerpt((string)($post['body'] ?? '')) : '',
+            'excerpt'       => $post !== null ? Post::rendered($topicId, $postId) : '', // HTML-превью
             'views'         => ViewCounter::get($topicId),
             'replies'       => max(0, (int)$topic['posts_count'] - 1),
             'section_id'    => (int)$topic['section_id'],
@@ -120,15 +124,5 @@ final class Feed
             'is_pinned'     => !empty($topic['is_pinned']),
             'is_closed'     => !empty($topic['is_closed']),
         ];
-    }
-
-    /** Plain-text превью: рендерим только начало тела, снимаем теги, схлопываем пробелы. */
-    public static function excerpt(string $body, int $limit = self::EXCERPT): string
-    {
-        $html = Markdown::toHtml(mb_substr($body, 0, 1200));
-        $text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
-        $text = trim((string)preg_replace('/\s+/u', ' ', $text));
-
-        return mb_strlen($text) > $limit ? mb_substr($text, 0, $limit) . '…' : $text;
     }
 }
