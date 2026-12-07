@@ -105,37 +105,37 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
             ]) ?>
         <?php endforeach; ?>
     <?php endif; ?>
+
+    <?php if (!auth_check()): ?>
+        <div class="empty">
+            <a href="<?= url('/login') ?>">Войдите</a> или <a href="<?= url('/register') ?>">зарегистрируйтесь</a>, чтобы отвечать в темах.
+        </div>
+    <?php elseif (!can('post.create')): ?>
+        <div class="empty">Ваша роль не позволяет писать сообщения.</div>
+    <?php elseif (!empty($topic['is_closed'])): ?>
+        <div class="empty">Тема закрыта — новые ответы недоступны.</div>
+    <?php else: ?>
+        <?php $replyOpen = old('body') !== ''; ?>
+        <div class="reply-box<?= $replyOpen ? ' is-open' : '' ?>" id="reply" data-reply>
+            <form method="post" action="<?= url('/topic/' . $topic['id'] . '/reply') ?>" data-editor-form>
+                <?= csrf_field() ?>
+                <button type="button" class="reply-box__trigger" data-reply-trigger hidden>Ответ...</button>
+                <div class="reply-box__body" data-reply-body>
+                    <div class="field">
+                        <textarea id="body" name="body" data-easymde placeholder="Ваш ответ в формате Markdown…"><?= old('body') ?></textarea>
+                        <small class="muted">Максимум <?= (int)\App\Models\Post::MAX_BODY ?> символов.</small>
+                    </div>
+                    <div class="form-actions">
+                        <button type="submit" class="btn btn--primary">Отправить</button>
+                        <span class="muted">Ctrl+Enter — быстрая отправка</span>
+                    </div>
+                </div>
+            </form>
+        </div>
+    <?php endif; ?>
 </section>
 
 <?= paginate_links($pagination) ?>
-
-<?php if (!auth_check()): ?>
-    <div class="card empty">
-        <a href="<?= url('/login') ?>">Войдите</a> или <a href="<?= url('/register') ?>">зарегистрируйтесь</a>, чтобы отвечать в темах.
-    </div>
-<?php elseif (!can('post.create')): ?>
-    <div class="card empty">Ваша роль не позволяет писать сообщения.</div>
-<?php elseif (!empty($topic['is_closed'])): ?>
-    <div class="card empty">Тема закрыта — новые ответы недоступны.</div>
-<?php else: ?>
-    <?php $replyOpen = old('body') !== ''; ?>
-    <section class="card reply-box<?= $replyOpen ? ' is-open' : '' ?>" id="reply" data-reply>
-        <form method="post" action="<?= url('/topic/' . $topic['id'] . '/reply') ?>" data-editor-form>
-            <?= csrf_field() ?>
-            <button type="button" class="reply-box__trigger" data-reply-trigger hidden>Ответ...</button>
-            <div class="reply-box__body" data-reply-body>
-                <div class="field">
-                    <textarea id="body" name="body" data-easymde placeholder="Ваш ответ в формате Markdown…"><?= old('body') ?></textarea>
-                    <small class="muted">Максимум <?= (int)\App\Models\Post::MAX_BODY ?> символов.</small>
-                </div>
-                <div class="form-actions">
-                    <button type="submit" class="btn btn--primary">Отправить</button>
-                    <span class="muted">Ctrl+Enter — быстрая отправка</span>
-                </div>
-            </div>
-        </form>
-    </section>
-<?php endif; ?>
 
 <?php if (!auth_check()): ?>
 <script>
