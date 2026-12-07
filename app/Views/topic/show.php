@@ -118,17 +118,20 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
 <?php elseif (!empty($topic['is_closed'])): ?>
     <div class="card empty">Тема закрыта — новые ответы недоступны.</div>
 <?php else: ?>
-    <section class="card reply-box" id="reply">
-        <h2>Ответить</h2>
+    <?php $replyOpen = old('body') !== ''; ?>
+    <section class="card reply-box<?= $replyOpen ? ' is-open' : '' ?>" id="reply" data-reply>
         <form method="post" action="<?= url('/topic/' . $topic['id'] . '/reply') ?>" data-editor-form>
             <?= csrf_field() ?>
-            <div class="field">
-                <textarea id="body" name="body" data-easymde placeholder="Ваш ответ в формате Markdown…"><?= old('body') ?></textarea>
-                <small class="muted">Максимум <?= (int)\App\Models\Post::MAX_BODY ?> символов.</small>
-            </div>
-            <div class="form-actions">
-                <button type="submit" class="btn btn--primary">Отправить</button>
-                <span class="muted">Ctrl+Enter — быстрая отправка</span>
+            <button type="button" class="reply-box__trigger" data-reply-trigger hidden>Ответ...</button>
+            <div class="reply-box__body" data-reply-body>
+                <div class="field">
+                    <textarea id="body" name="body" data-easymde placeholder="Ваш ответ в формате Markdown…"><?= old('body') ?></textarea>
+                    <small class="muted">Максимум <?= (int)\App\Models\Post::MAX_BODY ?> символов.</small>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn btn--primary">Отправить</button>
+                    <span class="muted">Ctrl+Enter — быстрая отправка</span>
+                </div>
             </div>
         </form>
     </section>
