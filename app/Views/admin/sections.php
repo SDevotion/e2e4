@@ -1,6 +1,6 @@
 <div class="page-head">
     <h1 class="page-title">Разделы</h1>
-    <a class="btn btn--primary" href="<?= url('/admin/sections/new') ?>">＋ Добавить</a>
+    <a class="btn btn--primary" href="<?= url('/admin/sections/new') ?>"><i class="fa-solid fa-plus"></i> Добавить</a>
 </div>
 
 <div class="card">
