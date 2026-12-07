@@ -3,6 +3,7 @@
  * Первое сообщение темы — карточка ровно в том же виде, что и сообщение
  * в ленте на главной: автор (аватар + имя/дата), заголовок, текст,
  * просмотры/ответы. Действия — в dropdown справа от автора.
+ * Значки закрепления/закрытия — слева, вне белой карточки (2 колонки).
  *
  * Показывается на КАЖДОЙ странице темы. Если страница не первая,
  * помечаем карточку бейджем «начало темы», чтобы не путать с ответами.
@@ -26,8 +27,16 @@ $authorId  = $hasBody ? (int)$post['author_id'] : (int)$topic['author_id'];
 $createdAt = $hasBody ? (int)$post['created_at'] : (int)$topic['created_at'];
 $author    = $users[$authorId] ?? null;
 $replies   = max(0, (int)$topic['posts_count'] - 1);
+$hasFlags  = !empty($topic['is_pinned']) || !empty($topic['is_closed']);
 ?>
-<article class="card feed-item post-lead"<?= $hasBody ? ' id="post-' . (int)$post['id'] . '"' : '' ?>>
+<div class="feed-row<?= $hasFlags ? ' feed-row--flagged' : '' ?>">
+    <?php if ($hasFlags): ?>
+        <div class="feed-row__flags">
+            <?php if (!empty($topic['is_pinned'])): ?><span class="feed-flag" title="Закреплена">📌</span><?php endif; ?>
+            <?php if (!empty($topic['is_closed'])): ?><span class="feed-flag" title="Закрыта">🔒</span><?php endif; ?>
+        </div>
+    <?php endif; ?>
+    <article class="card feed-item post-lead"<?= $hasBody ? ' id="post-' . (int)$post['id'] . '"' : '' ?>>
     <header class="feed-item__head">
         <?= \App\Core\View::partial('partials/author', [
             'id'        => $authorId,
@@ -39,8 +48,6 @@ $replies   = max(0, (int)$topic['posts_count'] - 1);
 
         <div class="feed-item__tools">
             <?php if ($isRepeated): ?><span class="badge" title="Первое сообщение темы">начало темы</span><?php endif; ?>
-            <?php if (!empty($topic['is_pinned'])): ?><span class="badge" title="Закреплена">📌</span><?php endif; ?>
-            <?php if (!empty($topic['is_closed'])): ?><span class="badge" title="Закрыта">🔒</span><?php endif; ?>
             <?php if ($hasBody): ?>
                 <?= \App\Core\View::partial('partials/post/menu', [
                     'topicId'  => (int)$topic['id'],
@@ -74,4 +81,5 @@ $replies   = max(0, (int)$topic['posts_count'] - 1);
             <a class="feed-item__more" href="<?= e(url(topic_url((int)$topic['id'], 1))) ?>">← К первому сообщению</a>
         <?php endif; ?>
     </footer>
-</article>
+    </article>
+</div>
