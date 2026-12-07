@@ -1,6 +1,6 @@
 <div class="page-head">
     <h1 class="page-title">Роли и права</h1>
-    <a class="btn btn--primary" href="<?= url('/admin/roles/new') ?>">＋ Новая роль</a>
+    <a class="btn btn--primary" href="<?= url('/admin/roles/new') ?>"><i class="fa-solid fa-plus"></i> Новая роль</a>
 </div>
 
 <div class="card">
