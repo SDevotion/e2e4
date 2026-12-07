@@ -7,7 +7,8 @@
  *  - состояние категорий в localStorage, категория текущего раздела раскрыта;
  *  - лендинг: адрес корректируется history.replaceState, сообщение подсвечивается
  *    классом .is-target и скроллится (replaceState НЕ обновляет :target);
- *  - подсветка любого #post-N на загрузке и при hashchange.
+ *  - подсветка любого #post-N на загрузке и при hashchange;
+ *  - фейд у обрезанных по высоте превью сообщений в ленте.
  */
 (function () {
     'use strict';
@@ -102,6 +103,16 @@
                 writeState(next);
             });
         });
+
+        // Превью сообщения в ленте: фейд снизу, только если текст обрезан по высоте.
+        // Повторяем на load — картинки могут дорисоваться позже и изменить высоту.
+        function markClamped() {
+            document.querySelectorAll('.feed-item__text').forEach(function (el) {
+                el.classList.toggle('is-clamped', el.scrollHeight > el.clientHeight + 1);
+            });
+        }
+        markClamped();
+        window.addEventListener('load', markClamped);
 
         if (!applyLanding()) markTarget();
         window.addEventListener('hashchange', markTarget);
