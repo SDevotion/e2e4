@@ -154,7 +154,18 @@
 .feed-item__title { margin: 0 0 8px; font-size: 18px; line-height: 1.3; }
 .feed-item__title a { color: var(--text); }
 .feed-item__title a:hover { color: var(--primary); text-decoration: none; }
-.feed-item__text { margin: 0 0 12px; color: #475569; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.feed-item__text {
+    position: relative; max-height: 180px; overflow: hidden;
+    margin: 0 0 12px; color: #475569; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere;
+}
+.feed-item__text > :first-child { margin-top: 0; }
+.feed-item__text > :last-child { margin-bottom: 0; }
+/* Фейд снизу — только когда превью реально обрезано по высоте (класс ставит ui.js) */
+.feed-item__text.is-clamped::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 44px;
+    background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--card));
+    pointer-events: none;
+}
 .feed-item__meta {
     display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
     margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border);
