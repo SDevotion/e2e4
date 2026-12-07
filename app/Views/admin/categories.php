@@ -1,6 +1,6 @@
 <div class="page-head">
     <h1 class="page-title">Категории</h1>
-    <a class="btn btn--primary" href="<?= url('/admin/categories/new') ?>">＋ Добавить</a>
+    <a class="btn btn--primary" href="<?= url('/admin/categories/new') ?>"><i class="fa-solid fa-plus"></i> Добавить</a>
 </div>
 
 <div class="card">
