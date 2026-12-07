@@ -5,6 +5,8 @@
     </div>
 </div>
 
+<?= \App\Core\View::partial('partials/composer') ?>
+
 <?php if ($items === []): ?>
     <div class="card empty">Сообщений пока нет — создайте первую тему в разделе.</div>
 <?php else: ?>
