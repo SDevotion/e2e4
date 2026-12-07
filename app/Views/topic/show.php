@@ -37,13 +37,13 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
         <?php if (can('topic.pin')): ?>
             <form method="post" action="<?= url('/topic/' . $topic['id'] . '/pin') ?>" class="inline">
                 <?= csrf_field() ?>
-                <button class="btn btn--ghost" type="submit"><?= empty($topic['is_pinned']) ? '📌 Закрепить' : 'Открепить' ?></button>
+                <button class="btn btn--ghost" type="submit"><?= empty($topic['is_pinned']) ? '<i class="fa-solid fa-thumbtack"></i> Закрепить' : 'Открепить' ?></button>
             </form>
         <?php endif; ?>
         <?php if (can('topic.close')): ?>
             <form method="post" action="<?= url('/topic/' . $topic['id'] . '/close') ?>" class="inline">
                 <?= csrf_field() ?>
-                <button class="btn btn--ghost" type="submit"><?= empty($topic['is_closed']) ? '🔒 Закрыть' : '🔓 Открыть' ?></button>
+                <button class="btn btn--ghost" type="submit"><?= empty($topic['is_closed']) ? '<i class="fa-solid fa-lock"></i> Закрыть' : '<i class="fa-solid fa-lock-open"></i> Открыть' ?></button>
             </form>
         <?php endif; ?>
         <?php if (can('topic.move')): ?>
@@ -64,13 +64,13 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
             </form>
         <?php endif; ?>
         <?php if ($canReportTopic): ?>
-            <a class="btn btn--ghost" href="<?= url('/report/topic/' . $topic['id']) ?>">🚩 Пожаловаться</a>
+            <a class="btn btn--ghost" href="<?= url('/report/topic/' . $topic['id']) ?>"><i class="fa-solid fa-flag"></i> Пожаловаться</a>
         <?php endif; ?>
         <?php if ($canDeleteTopic): ?>
             <form method="post" action="<?= url('/topic/' . $topic['id'] . '/delete') ?>" class="inline"
                   onsubmit="return confirm('Удалить тему целиком вместе с сообщениями (<?= (int)$topic['posts_count'] ?> шт.)? Действие необратимо.')">
                 <?= csrf_field() ?>
-                <button class="btn btn--danger" type="submit">🗑 Удалить тему</button>
+                <button class="btn btn--danger" type="submit"><i class="fa-solid fa-trash"></i> Удалить тему</button>
             </form>
         <?php endif; ?>
     </div>
