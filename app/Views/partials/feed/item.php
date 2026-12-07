@@ -2,6 +2,7 @@
 /**
  * Карточка темы — общая для главной, раздела и непрочитанных.
  * Текст — рендер Markdown (как в теме), превью обрезается по высоте в CSS.
+ * Значки закрепления/закрытия — слева, вне белой карточки (2 колонки).
  *
  * @var array  $item
  * @var array  $reads
@@ -12,8 +13,16 @@ $reads         = $reads ?? [];
 $readsBaseline = (int)($readsBaseline ?? 0);
 $moreLabel     = (string)($moreLabel ?? 'Читать →');
 $isUnread      = auth_check() && \App\Models\Reads::isUnread($item['topic'], $reads, $readsBaseline);
+$hasFlags      = !empty($item['is_pinned']) || !empty($item['is_closed']);
 ?>
-<article class="card feed-item">
+<div class="feed-row<?= $hasFlags ? ' feed-row--flagged' : '' ?>">
+    <?php if ($hasFlags): ?>
+        <div class="feed-row__flags">
+            <?php if (!empty($item['is_pinned'])): ?><span class="feed-flag" title="Закреплена">📌</span><?php endif; ?>
+            <?php if (!empty($item['is_closed'])): ?><span class="feed-flag" title="Закрыта">🔒</span><?php endif; ?>
+        </div>
+    <?php endif; ?>
+    <article class="card feed-item">
     <header class="feed-item__head">
         <?= \App\Core\View::partial('partials/author', [
             'id'        => (int)$item['author_id'],
@@ -24,8 +33,6 @@ $isUnread      = auth_check() && \App\Models\Reads::isUnread($item['topic'], $re
 
         <div class="feed-item__tools">
             <?php if ($isUnread): ?><span class="badge badge--unread" title="Есть непрочитанные">новые</span><?php endif; ?>
-            <?php if ($item['is_pinned']): ?><span class="badge" title="Закреплена">📌</span><?php endif; ?>
-            <?php if ($item['is_closed']): ?><span class="badge" title="Закрыта">🔒</span><?php endif; ?>
         </div>
     </header>
 
@@ -45,4 +52,5 @@ $isUnread      = auth_check() && \App\Models\Reads::isUnread($item['topic'], $re
         <?php endif; ?>
         <a class="feed-item__more" href="<?= e(url($item['url'])) ?>"><?= e($moreLabel) ?></a>
     </footer>
-</article>
+    </article>
+</div>
