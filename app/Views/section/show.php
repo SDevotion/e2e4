@@ -7,10 +7,10 @@
     </div>
     <?php if (!auth_check()): ?>
         <a class="btn btn--ghost" href="<?= url('/login') ?>">Войдите, чтобы создать тему</a>
-    <?php elseif (can('topic.create') && can('post.create')): ?>
-        <a class="btn btn--primary" href="<?= url('/section/' . $section['id'] . '/new-topic') ?>">＋ Создать тему</a>
     <?php endif; ?>
 </div>
+
+<?= \App\Core\View::partial('partials/composer', ['section' => $section]) ?>
 
 <?php if ($items === []): ?>
     <div class="card empty">В этом разделе пока нет тем. Будьте первым!</div>
