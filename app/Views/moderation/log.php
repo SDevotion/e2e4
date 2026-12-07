@@ -2,7 +2,7 @@
 
 <div class="page-head">
     <h1 class="page-title">Лог модерации</h1>
-    <a class="btn btn--ghost" href="<?= url('/moderation') ?>">🚩 Жалобы</a>
+    <a class="btn btn--ghost" href="<?= url('/moderation') ?>"><i class="fa-solid fa-flag"></i> Жалобы</a>
 </div>
 
 <?php if ($entries === []): ?>
