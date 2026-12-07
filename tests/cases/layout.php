@@ -35,8 +35,21 @@ test('лента: последнее сообщение темы, свежие �
     assertSame((int)$p3['id'], $result['items'][0]['post_id']);
     assertSame(1, $result['items'][0]['replies']);
     assertSame(0, $result['items'][0]['views']);
-    assertSame('Ответ во второй теме', $result['items'][0]['excerpt']);
+    assertSame('<p>Ответ во второй теме</p>', $result['items'][0]['excerpt']);
     assertSame('S2', $result['items'][0]['section_title']);
+});
+
+test('лента: превью сообщения сохраняет форматирование и переносы', function () {
+    seedForum();
+    $topic = Topic::create(1, 10, 'Тема с форматированием');
+    $post = Post::create((int)$topic['id'], 10, "**Жирный** и *курсив*\nвторая строка\n\n- пункт списка");
+    Topic::onNewPost((int)$topic['id'], 10, (int)$post['id']);
+
+    $excerpt = Feed::page(1)['items'][0]['excerpt'];
+    assertTrue(str_contains($excerpt, '<strong>Жирный</strong>'), 'нет жирного');
+    assertTrue(str_contains($excerpt, '<em>курсив</em>'), 'нет курсива');
+    assertTrue(str_contains($excerpt, '<br>'), 'нет переноса строки');
+    assertTrue(str_contains($excerpt, '<li>пункт списка</li>'), 'нет списка');
 });
 
 test('лента: удалённая тема исчезает без всякой миграции', function () {
