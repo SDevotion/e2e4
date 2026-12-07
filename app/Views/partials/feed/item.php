@@ -18,8 +18,8 @@ $hasFlags      = !empty($item['is_pinned']) || !empty($item['is_closed']);
 <div class="feed-row<?= $hasFlags ? ' feed-row--flagged' : '' ?>">
     <?php if ($hasFlags): ?>
         <div class="feed-row__flags">
-            <?php if (!empty($item['is_pinned'])): ?><span class="feed-flag" title="Закреплена">📌</span><?php endif; ?>
-            <?php if (!empty($item['is_closed'])): ?><span class="feed-flag" title="Закрыта">🔒</span><?php endif; ?>
+            <?php if (!empty($item['is_pinned'])): ?><i class="fa-solid fa-thumbtack feed-flag" title="Закреплена"></i><?php endif; ?>
+            <?php if (!empty($item['is_closed'])): ?><i class="fa-solid fa-lock feed-flag" title="Закрыта"></i><?php endif; ?>
         </div>
     <?php endif; ?>
     <article class="card feed-item">
@@ -45,8 +45,8 @@ $hasFlags      = !empty($item['is_pinned']) || !empty($item['is_closed']);
     <?php endif; ?>
 
     <footer class="feed-item__meta">
-        <span class="feed-item__stat" title="Просмотров темы">👁 <b><?= (int)$item['views'] ?></b></span>
-        <span class="feed-item__stat" title="Ответов в теме">💬 <b><?= (int)$item['replies'] ?></b></span>
+        <span class="feed-item__stat" title="Просмотров темы"><i class="fa-solid fa-eye"></i> <b><?= (int)$item['views'] ?></b></span>
+        <span class="feed-item__stat" title="Ответов в теме"><i class="fa-solid fa-comment"></i> <b><?= (int)$item['replies'] ?></b></span>
         <?php if ($item['section_title'] !== ''): ?>
             <a href="<?= url('/section/' . (int)$item['section_id']) ?>"><?= e($item['section_title']) ?></a>
         <?php endif; ?>
