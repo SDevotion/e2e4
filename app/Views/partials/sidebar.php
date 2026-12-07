@@ -19,7 +19,7 @@ $currentCategory = (int)($currentCategory ?? 0);
             <?php foreach ($nav as $category): ?>
                 <details class="side-cat" data-cat="<?= (int)$category['id'] ?>" open>
                     <summary>
-                        <span class="side-cat__caret" aria-hidden="true">▶</span>
+                        <i class="fa-solid fa-caret-right side-cat__caret" aria-hidden="true"></i>
                         <span class="side-cat__title"><?= e($category['title']) ?></span>
                         <span class="side-cat__count"><?= (int)$category['topics'] ?></span>
                     </summary>
