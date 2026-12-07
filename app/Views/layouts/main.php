@@ -1,6 +1,8 @@
 <?php
 /** @var string $content */
 $needEditor = str_contains($content, 'data-easymde');
+$hasFa     = is_file(BASE_PATH . '/public/assets/vendor/fontawesome/css/all.min.css');
+$hasRoboto = is_file(BASE_PATH . '/public/assets/vendor/roboto/files/roboto-latin-wght-normal.woff2');
 ?>
 <!doctype html>
 <html lang="ru">
@@ -14,6 +16,12 @@ $needEditor = str_contains($content, 'data-easymde');
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%92%AC%3C/text%3E%3C/svg%3E">
     <?php if ($needEditor): ?>
         <link rel="stylesheet" href="<?= asset_url('/assets/vendor/easymde/easymde.min.css') ?>">
+    <?php endif; ?>
+    <?php if ($hasFa): ?>
+        <link rel="stylesheet" href="<?= asset_url('/assets/vendor/fontawesome/css/all.min.css') ?>">
+    <?php endif; ?>
+    <?php if ($hasRoboto): ?>
+        <link rel="stylesheet" href="<?= asset_url('/assets/vendor/roboto/roboto.css') ?>">
     <?php endif; ?>
     <link rel="stylesheet" href="<?= asset_url('/assets/css/style.css') ?>">
     <link rel="stylesheet" href="<?= asset_url('/assets/css/layout.css') ?>">
