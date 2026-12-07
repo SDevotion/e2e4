@@ -115,25 +115,35 @@ final class TopicController extends Controller
         $sectionId = (int)Request::input('section_id', '0');
         $section   = Section::find($sectionId);
 
+        // Закрепить/закрыть сразу может только тот, у кого есть соответствующее право
+        $flags = [
+            'is_pinned' => can('topic.pin') && Request::input('is_pinned') === '1',
+            'is_closed' => can('topic.close') && Request::input('is_closed') === '1',
+        ];
+        $oldExtra = [
+            'composer'   => '1',
+            'section_id' => (string)$sectionId,
+            'is_pinned'  => Request::input('is_pinned'),
+            'is_closed'  => Request::input('is_closed'),
+        ];
+
         if (!$section) {
             Session::flash('error', 'Выберите раздел для публикации.');
-            Session::flashOld([
-                'composer'   => '1',
-                'section_id' => (string)$sectionId,
-                'title'      => trim(Request::text('title')),
-                'body'       => rtrim(Request::text('body')),
+            Session::flashOld($oldExtra + [
+                'title' => trim(Request::text('title')),
+                'body'  => rtrim(Request::text('body')),
             ]);
             redirect($returnTo);
         }
 
-        $this->publish($section, $returnTo, ['composer' => '1', 'section_id' => (string)$sectionId]);
+        $this->publish($section, $returnTo, $oldExtra, $flags);
     }
 
     /**
      * Общая валидация и создание темы для полной формы и быстрой публикации.
      * При ошибке — редирект обратно, old-значения (+ $oldExtra) переживают один GET.
      */
-    private function publish(array $section, string $errorRedirect, array $oldExtra): never
+    private function publish(array $section, string $errorRedirect, array $oldExtra, array $flags = []): never
     {
         $title = trim(Request::text('title'));
         $body  = rtrim(Request::text('body'));
@@ -158,6 +168,10 @@ final class TopicController extends Controller
         $topic = Topic::create((int)$section['id'], Auth::id(), $title);
         $post = Post::create((int)$topic['id'], Auth::id(), $body);
         Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
+
+        // Закрепление/закрытие сразу при создании (права проверены в storeQuick)
+        if (!empty($flags['is_pinned'])) Topic::toggleFlag((int)$topic['id'], 'is_pinned');
+        if (!empty($flags['is_closed'])) Topic::toggleFlag((int)$topic['id'], 'is_closed');
 
         Session::flash('success', 'Тема создана.');
         redirect('/topic/' . $topic['id']);
