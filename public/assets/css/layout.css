@@ -196,6 +196,17 @@
    на внутренние элементы (шапка блока ответов и последний комментарий). */
 .feed-item, .comments { overflow: visible; }
 
+/* ---------- Быстрая публикация темы (главная и раздел) ----------
+   Строка «Что нового?» — поле заголовка; фокус на нём раскрывает остальные
+   поля (app.js, без JS форма показана целиком). «Опубликовать» — справа. */
+.composer { padding: 16px 20px; }
+.composer__head { display: flex; align-items: center; gap: 12px; }
+.composer__head .field { flex: 1; min-width: 0; margin-bottom: 0; }
+.composer__fields { margin-top: 14px; }
+.composer__actions { justify-content: flex-end; }
+/* hidden-атрибут должен побеждать display из .btn — иначе «Свернуть» видна всегда */
+.composer [hidden] { display: none !important; }
+
 /* ---------- Подсветка целевого сообщения ----------
    :target работает только при настоящей навигации по #anchor; после
    history.replaceState его ставит ui.js классом .is-target. */
@@ -221,6 +232,7 @@
     .menu__label { display: none; }
     .menu--user .menu__list { min-width: 210px; }
     .feed-item, .comment { padding: 14px 16px; }
+    .composer { padding: 14px 16px; }
     .comments__head { padding: 10px 16px; }
     .feed-item__more { margin-left: 0; }
     .post-lead .feed-item__title { font-size: 19px; }
