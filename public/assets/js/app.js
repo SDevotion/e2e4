@@ -37,17 +37,16 @@ document.addEventListener('DOMContentLoaded', () => {
     // Быстрая публикация: строка «Что нового?» — поле заголовка. Фокус/клик по нему
     // раскрывает остальные поля; отправка свёрнутой формы (клик по «Опубликовать»,
     // Enter, Ctrl+Enter) тоже раскрывает её и ведёт к тексту сообщения.
+    // Сворачивание — клик вне формы или Esc (как у формы ответа), текст сохраняется.
     // Без JS поля видны всегда — форма работает как обычная.
     document.querySelectorAll('[data-composer]').forEach((box) => {
         const fields = box.querySelector('[data-composer-fields]');
         const title  = box.querySelector('[data-composer-title]');
-        const close  = box.querySelector('[data-composer-close]');
         const select = box.querySelector('select[name="section_id"]');
 
         const setOpen = (open) => {
             box.classList.toggle('is-open', open);
             fields.hidden = !open;
-            close.hidden = !open;
             // Свёрнутый селект не должен блокировать валидацию невидимым required
             if (select) select.disabled = !open;
             if (open) {
@@ -63,8 +62,16 @@ document.addEventListener('DOMContentLoaded', () => {
         setOpen(box.classList.contains('is-open'));
 
         title.addEventListener('focus', () => setOpen(true));
-        // Только сворачиваем: фокус на заголовке сразу раскрыл бы форму обратно
-        close.addEventListener('click', () => setOpen(false));
+
+        // Клик вне формы — свернуть (содержимое сохраняется)
+        document.addEventListener('click', (event) => {
+            if (box.classList.contains('is-open') && !box.contains(event.target)) setOpen(false);
+        });
+
+        // Esc — тоже сворачиваем
+        box.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && box.classList.contains('is-open')) setOpen(false);
+        });
 
         // Перехватываем на фазе capture — раньше обработчиков самой формы
         box.addEventListener('submit', (event) => {
