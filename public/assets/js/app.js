@@ -78,6 +78,41 @@ document.addEventListener('DOMContentLoaded', () => {
         }, true);
     });
 
+    // Липкая форма ответа: свёрнута в строку «Ответ...», клик раскрывает редактор.
+    // Клик вне формы сворачивает её, НЕ удаляя набранный текст. Без JS форма видна целиком.
+    document.querySelectorAll('[data-reply]').forEach((box) => {
+        const trigger = box.querySelector('[data-reply-trigger]');
+        const body    = box.querySelector('[data-reply-body]');
+        const ta      = box.querySelector('textarea[data-easymde]');
+
+        const setOpen = (open) => {
+            box.classList.toggle('is-open', open);
+            body.hidden = !open;
+            trigger.hidden = open;
+            if (open) {
+                // CodeMirror не рисуется в display:none — перерисовываем при раскрытии
+                const mde = ta ? editors.get(ta) : null;
+                if (mde) { mde.codemirror.refresh(); mde.codemirror.focus(); }
+                else if (ta) ta.focus();
+            }
+        };
+
+        // Сервер оставляет форму раскрытой после ошибки валидации (is-open)
+        setOpen(box.classList.contains('is-open'));
+
+        trigger.addEventListener('click', () => setOpen(true));
+
+        // Клик вне формы — свернуть (содержимое редактора сохраняется)
+        document.addEventListener('click', (event) => {
+            if (box.classList.contains('is-open') && !box.contains(event.target)) setOpen(false);
+        });
+
+        // Esc — тоже сворачиваем
+        box.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && box.classList.contains('is-open')) setOpen(false);
+        });
+    });
+
     document.querySelectorAll('form[data-editor-form]').forEach((form) => {
         // Проверка пустого сообщения (textarea скрыта редактором — required не работает)
         form.addEventListener('submit', (event) => {
