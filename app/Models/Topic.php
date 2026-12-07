@@ -312,7 +312,7 @@ final class Topic
                     'report.purge',
                     'Снято жалоб: ' . count($reports) . ' (' . ModerationLog::idList($reports) . ') — удалена тема «' . $title . '»',
                     0,
-                    ['topic_id' => $topicId, 'reports' => $reports]
+                    ['topic_id' => $topicId, 'report_ids' => $reports]
                 );
             }
         }
