@@ -11,7 +11,7 @@ $previous = 0;
 ?>
 <nav class="pagination">
     <?php if ($current > 1): ?>
-        <a class="pagination__link" href="<?= e(\App\Core\Paginator::url($current - 1)) ?>">←</a>
+        <a class="pagination__link" href="<?= e(\App\Core\Paginator::url($current - 1)) ?>"><i class="fa-solid fa-arrow-left"></i></a>
     <?php endif; ?>
 
     <?php foreach ($numbers as $number): ?>
@@ -25,7 +25,7 @@ $previous = 0;
     <?php endforeach; ?>
 
     <?php if ($current < $last): ?>
-        <a class="pagination__link" href="<?= e(\App\Core\Paginator::url($current + 1)) ?>">→</a>
+        <a class="pagination__link" href="<?= e(\App\Core\Paginator::url($current + 1)) ?>"><i class="fa-solid fa-arrow-right"></i></a>
     <?php endif; ?>
     <span class="pagination__total muted">всего <?= (int)$pagination['total'] ?></span>
 </nav>
