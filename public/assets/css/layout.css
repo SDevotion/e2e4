@@ -148,6 +148,10 @@
 
 /* ---------- Лента и первое сообщение темы ---------- */
 .feed { display: flex; flex-direction: column; gap: 16px; }
+/* Значки закреплённой/закрытой темы — слева, ВНЕ белой карточки (2 колонки) */
+.feed-row--flagged { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: start; }
+.feed-row__flags { display: flex; flex-direction: column; gap: 8px; padding-top: 16px; }
+.feed-flag { font-size: 20px; line-height: 1; cursor: default; }
 .feed-item { margin-bottom: 0; padding: 16px 20px; }
 .feed-item__head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .feed-item__tools { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
@@ -214,6 +218,7 @@
 .composer__head { display: flex; align-items: center; gap: 12px; }
 .composer__head .field { flex: 1; min-width: 0; margin-bottom: 0; }
 .composer__fields { margin-top: 14px; }
+.composer__options { display: flex; gap: 18px; flex-wrap: wrap; }
 .composer__actions { justify-content: flex-end; }
 /* hidden-атрибут должен побеждать display из .btn — иначе «Свернуть» видна всегда */
 .composer [hidden] { display: none !important; }
@@ -244,6 +249,8 @@
     .menu--user .menu__list { min-width: 210px; }
     .feed-item, .comment { padding: 14px 16px; }
     .composer { padding: 14px 16px; }
+    .feed-row--flagged { gap: 10px; }
+    .feed-row__flags { padding-top: 14px; }
     .comments__head { padding: 10px 16px; }
     .feed-item__more { margin-left: 0; }
     .post-lead .feed-item__title { font-size: 19px; }
