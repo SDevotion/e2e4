@@ -12,7 +12,7 @@ use App\Core\ViewCounter;
  * главная, раздел, непрочитанные. Разметка одна: partials/feed/item.php.
  *
  * Главная строит список по агрегированному индексу живых тем
- * (Topic::liveIndex(), последнее сообщение темы, свежие сверху).
+ * (Topic::liveIndex(): закреплённые сверху, остальные — по последнему сообщению).
  * Раздел и непрочитанные отдают уже готовые записи тем — forTopics()
  * превращает их в те же карточки без повторного чтения тем.
  *
@@ -23,20 +23,26 @@ final class Feed
 {
     public const EXCERPT = 300;
 
-    /** Страница ленты главной: items — карточки, остальное как у Paginator. */
+    /**
+     * Страница ленты главной: items — карточки, остальное как у Paginator.
+     * Закреплённые темы — сверху (между собой по свежести), как в разделе.
+     */
     public static function page(int $page): array
     {
-        $ids   = [];
-        $times = [];
+        $ids    = [];
+        $times  = [];
+        $pinned = [];
 
         foreach (Topic::liveIndex() as $topicId => $row) {
             if ((int)$row['last_post_id'] <= 0) continue; // пустые темы в ленте не показываем
-            $ids[]   = (int)$topicId;
-            $times[] = (int)$row['last_post_at'];
+            $ids[]    = (int)$topicId;
+            $times[]  = (int)$row['last_post_at'];
+            $pinned[] = (int)!empty($row['is_pinned']);
         }
 
         if ($ids !== []) {
-            array_multisort($times, SORT_DESC, $ids, SORT_DESC);
+            // Тот же порядок, что в Topic::forSection: закрепление → свежесть → id
+            array_multisort($pinned, SORT_DESC, $times, SORT_DESC, $ids, SORT_DESC);
         }
 
         $result = Paginator::paginate($ids, $page);

@@ -13,10 +13,10 @@ use App\Core\Queue;
  * v3.1: delete() — O(1) в запросе: тела перемещаются в trash одним rename,
  * запись темы и индекс скрываются сразу; тяжёлая очистка trash и жалоб —
  * фоновая задача purgeTrash(). Счётчики/статистика обновляются синхронно.
- * liveIndex() — агрегат живых тем для Reads/User::purge.
+ * liveIndex() — агрегат живых тем для ленты главной, Reads и User::purge.
  *
  * v3.9: инициатор удаления едет в payload очереди, purgeTrash() пишет
- * в лог модерации окончательное удаление файлов и снятие жалоб.
+ * в лог модерации окончательное удаление файлов и снятые жалобы.
  *
  * Порядок блокировок: topics/{id}.json → topics/section_*.jsonl → posts/* →
  * views/* → reports → users/* → reads/* → stats.json.
@@ -50,7 +50,7 @@ final class Topic
         self::$live = null;
     }
 
-    /** @return array<int, array> id => {id, section_id, last_post_id, last_post_at} */
+    /** @return array<int, array> id => {id, section_id, last_post_id, last_post_at, is_pinned} */
     public static function liveIndex(): array
     {
         if (self::$live !== null) return self::$live;
@@ -65,6 +65,7 @@ final class Topic
                     'section_id'   => $sid,
                     'last_post_id' => (int)($row['last_post_id'] ?? 0),
                     'last_post_at' => (int)$row['last_post_at'],
+                    'is_pinned'    => !empty($row['is_pinned']),
                 ];
             }
         }
@@ -309,10 +310,9 @@ final class Topic
                 ModerationLog::recordAs(
                     $payload,
                     'report.purge',
-                    'Снято жалоб: ' . count($reports) . ' (' . ModerationLog::idList($reports)
-                        . ') — удалена тема «' . $title . '»',
+                    'Снято жалоб: ' . count($reports) . ' (' . ModerationLog::idList($reports) . ') — удалена тема «' . $title . '»',
                     0,
-                    ['report_ids' => $reports, 'topic_id' => $topicId]
+                    ['topic_id' => $topicId, 'reports' => $reports]
                 );
             }
         }
