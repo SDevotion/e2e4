@@ -68,6 +68,23 @@ if ($section === null && $grouped === []) return;
                 <label for="composer-body">Первое сообщение</label>
                 <textarea id="composer-body" name="body" data-easymde placeholder="Текст в формате Markdown…"><?= old('body') ?></textarea>
             </div>
+
+            <?php if (can('topic.pin') || can('topic.close')): ?>
+                <div class="field composer__options">
+                    <?php if (can('topic.pin')): ?>
+                        <label class="check">
+                            <input type="checkbox" name="is_pinned" value="1"<?= old('is_pinned') === '1' ? ' checked' : '' ?>>
+                            Закрепить тему
+                        </label>
+                    <?php endif; ?>
+                    <?php if (can('topic.close')): ?>
+                        <label class="check">
+                            <input type="checkbox" name="is_closed" value="1"<?= old('is_closed') === '1' ? ' checked' : '' ?>>
+                            Закрыть тему
+                        </label>
+                    <?php endif; ?>
+                </div>
+            <?php endif; ?>
         </div>
 
         <div class="form-actions composer__actions">
