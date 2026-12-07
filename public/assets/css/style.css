@@ -7,7 +7,7 @@
 * { box-sizing: border-box; }
 body {
     margin: 0; background: var(--bg); color: var(--text);
-    font: 15px/1.55 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font: 15px/1.55 "Roboto", -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
 }
 a { color: var(--primary); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -131,22 +131,10 @@ h1, h2, h3 { line-height: 1.25; }
 
 .footer { padding: 20px 0 30px; border-top: 1px solid var(--border); }
 
-/* EasyMDE: локальные иконки вместо FontAwesome */
+/* EasyMDE: тулбар с локальным FontAwesome */
 .editor-toolbar { border-color: var(--border); border-radius: 8px 8px 0 0; opacity: 1 !important; }
-.editor-toolbar button.emde { font-size: 14px; }
-.emde::before { display: inline-block; font-style: normal; font-weight: 700; }
-.emde--bold::before    { content: "B"; }
-.emde--italic::before  { content: "I"; font-style: italic; }
-.emde--strike::before  { content: "S"; text-decoration: line-through; }
-.emde--heading::before { content: "H"; }
-.emde--quote::before   { content: "❝"; }
-.emde--code::before    { content: "</>"; font-size: 10px; }
-.emde--ul::before      { content: "≡"; }
-.emde--ol::before      { content: "1."; font-size: 12px; }
-.emde--link::before    { content: "🔗"; font-size: 12px; }
-.emde--image::before   { content: "🖼"; font-size: 12px; }
-.emde--preview::before { content: "👁"; font-size: 12px; }
-.emde--side::before    { content: "◧"; }
+/* Иконки тулбара редактора — локальный FontAwesome (bin/fetch-assets.php) */
+.editor-toolbar button.fa-solid, .editor-toolbar button.fa-regular { font-size: 14px; }
 .EasyMDEContainer .CodeMirror { border-color: var(--border); border-radius: 0 0 8px 8px; }
 .editor-preview { padding: 12px 16px; background: #fff; }
 
