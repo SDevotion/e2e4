@@ -156,7 +156,7 @@ test('каркас: главная отдаёт шапку, ленту и оба
     ]);
 
     assertTrue(str_contains($html, 'class="brand"'), 'нет логотипа в шапке');
-    assertTrue(str_contains($html, 'Непрочитанные'), 'нет ссылки на непрочитанные');
+    assertTrue(str_contains($html, 'Войти'), 'нет ссылки входа для гостя');
     assertTrue(str_contains($html, 'layout__sidebar'), 'нет правой колонки');
     assertTrue(str_contains($html, 'Разделы форума'), 'нет блока категорий');
     assertTrue(str_contains($html, 'Топ авторов'), 'нет блока авторов');
