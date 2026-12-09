@@ -78,13 +78,19 @@
 
 /* ---------- Сетка тела: 2/3 + 1/3 ---------- */
 .layout {
-    display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-    gap: 24px; align-items: start; padding: 24px 16px 48px;
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+    padding: 24px 16px 48px;
 }
 .layout__content { min-width: 0; }
 .layout__sidebar {
-    position: sticky; top: 76px; min-width: 0;
-    display: flex; flex-direction: column; gap: 16px;
+    position: sticky;
+    top: 76px; min-width: 0;
+    display: flex;
+    flex-direction:column;
+    gap: 24px;
 }
 
 /* ---------- Блоки правой колонки ---------- */
@@ -93,31 +99,22 @@
     border-radius: var(--radius); overflow: hidden;
 }
 .side-block__title {
-    margin: 0; padding: 12px 16px; background: #fafbfd;
-    border-bottom: 1px solid var(--border);
-    font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+    margin: 0;
+    padding: 12px 16px;
+    font-size: 16px;
+    text-transform: uppercase;
+    color: var(--text);
+    font-weight: 500;
 }
 .side-empty { padding: 14px 16px; color: var(--muted); font-size: 13px; }
 
-.side-cat { border-bottom: 1px solid var(--border); }
-.side-cat:last-child { border-bottom: 0; }
-.side-cat > summary {
-    list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px;
-    padding: 11px 16px; font-weight: 600; font-size: 14px;
-}
 .side-cat > summary::-webkit-details-marker { display: none; }
-.side-cat > summary:hover { background: #f8fafc; }
-.side-cat__caret { color: var(--muted); font-size: 10px; transition: transform .15s; }
+.side-cat__caret { transition: transform .15s; }
 .side-cat[open] > summary .side-cat__caret { transform: rotate(90deg); }
 .side-cat__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-cat__count { font-size: 11px; font-weight: 600; color: var(--muted); }
 
-.side-sections { list-style: none; margin: 0; padding: 0 0 6px; }
-.side-sections a {
-    display: flex; align-items: center; gap: 8px;
-    padding: 7px 16px 7px 34px; color: var(--text); font-size: 14px;
-}
-.side-sections a:hover { background: #eef2ff; color: var(--primary); text-decoration: none; }
+.side-sections { list-style: none; margin: 0; }
 .side-sections a.is-active { color: var(--primary); font-weight: 700; }
 .side-sections__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-sections__count { margin-left: auto; font-size: 11px; color: var(--muted); }
@@ -140,8 +137,11 @@
 .author__meta { display: flex; flex-direction: column; min-width: 0; }
 .author__line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .author__name {
-    font-weight: 600; font-size: 14px; color: var(--text);
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 14px;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 .author__name:hover { color: var(--primary); text-decoration: none; }
 .author__date { font-size: 12px; color: var(--muted); }
@@ -151,11 +151,25 @@
 /* Значки закреплённой/закрытой темы — слева, ВНЕ белой карточки (2 колонки) */
 .feed-row--flagged { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: start; }
 .feed-row__flags { display: flex; flex-direction: column; gap: 8px; padding-top: 16px; }
-.feed-flag { font-size: 20px; line-height: 1; cursor: default; }
+.feed-flag {
+    font-size: 14px;
+    width: 36px;
+    height: 36px;
+    background-color: #ffd74d;
+    border-radius: 99px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #222;
+}
 .feed-item { margin-bottom: 0; padding: 16px 20px; }
 .feed-item__head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .feed-item__tools { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.feed-item__title { margin: 0 0 8px; font-size: 18px; line-height: 1.3; }
+.feed-item__title {
+    margin: 0 0 8px;
+    font-size: 18px;
+    font-weight: 500;
+}
 .feed-item__title a { color: var(--text); }
 .feed-item__title a:hover { color: var(--primary); text-decoration: none; }
 .feed-item__text {
