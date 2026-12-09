@@ -26,7 +26,7 @@ $draft   = $old !== [] ? \App\Models\Poll::normalize($old)['data'] : null;
     <span data-poll-label>Опрос</span>
 </button>
 
-<dialog data-poll-modal class="w-full max-w-140 rounded-xl shadow-sm bg-white m-auto backdrop:bg-black/40">
+<dialog data-poll-modal class="w-full max-w-140 rounded-xl shadow-sm bg-white m-auto backdrop:bg-black/50">
     <div class="flex items-center justify-between gap-4 p-4 border-b border-zinc-200">
         <h2 class="text-sm/5 font-medium text-black/75">Опрос</h2>
         <button type="button" class="btn btn--ghost btn--sm" data-poll-close aria-label="Закрыть">✕</button>
