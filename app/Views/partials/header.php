@@ -4,49 +4,48 @@
 $user   = $user ?? null;
 $unread = (int)($unread ?? 0);
 ?>
-<header class="topbar">
-    <div class="container topbar__inner">
+<header class="bg-white border-b border-zinc-200">
+    <div class="flex items-center justify-between gap-4 px-4 max-w-340 h-20 m-auto">
 
-        <a class="brand" href="<?= url('/') ?>">
-            <i class="fa-solid fa-comments brand__logo" aria-hidden="true"></i>
-            <span class="brand__name">Форум</span>
+        <a class="text-lg/5 font-semibold text-black/75" href="<?= url('/') ?>">
+            <span class="whitespace-nowrap">Форум</span>
         </a>
 
-        <div class="topbar__center">
-            <?php if ($user !== null): ?>
-                <a class="unread-link <?= $unread > 0 ? 'has-unread' : '' ?>" href="<?= url('/unread') ?>">
-                    <i class="fa-solid fa-inbox" aria-hidden="true"></i>
-                    <span class="unread-link__label">Непрочитанные</span>
-                    <span class="unread-link__count"><?= $unread ?></span>
-                </a>
-            <?php endif; ?>
-        </div>
-
-        <div class="topbar__right">
-            <?php if ($user === null): ?>
-                <a class="btn btn--ghost" href="<?= url('/login') ?>">Войти</a>
-                <a class="btn btn--primary" href="<?= url('/register') ?>">Регистрация</a>
-            <?php else: ?>
-                <details class="menu menu--user" data-dropdown>
-                    <summary>
-                        <span class="avatar avatar--md" style="<?= avatar_style((string)$user['username']) ?>">
-                            <?= e(mb_strtoupper(mb_substr((string)$user['username'], 0, 1))) ?>
+        <?php if ($user !== null): ?>
+            <div class="flex items-center gap-2">
+                <a class="relative flex rounded-full bg-zinc-200 px-4 py-2 gap-2 hover:bg-zinc-300 hover:no-underline" href="<?= url('/unread') ?>">
+                    <span class="text-xs/5 font-medium text-black/75">Непрочитанные</span>
+                    <?php if ($unread > 0): ?>
+                        <span class="absolute top-0 right-0 flex size-2">
+                            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75"></span>
+                            <span class="relative inline-flex size-2 rounded-full bg-red-500"></span>
                         </span>
-                        <span class="menu__label"><?= e($user['username']) ?></span>
-                        <i class="fa-solid fa-caret-down menu__caret" aria-hidden="true"></i>
+                    <?php endif; ?>
+                </a>
+            </div>
+        <?php endif; ?>
+
+        <div class="flex items-center gap-2">
+            <?php if ($user === null): ?>
+                <a class="flex rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 hover:no-underline hover:border-yellow-500" href="<?= url('/login') ?>">Войти</a>
+                <a class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 hover:bg-yellow-500 hover:no-underline" href="<?= url('/register') ?>">Регистрация</a>
+            <?php else: ?>
+                <details class="relative border border border-zinc-200 rounded-full cursor-pointer hover:border-yellow-500 open:border-yellow-500" data-dropdown>
+                    <summary class="flex items-center gap-4 px-4 py-2">
+                        <span class="text-xs/5 font-medium text-black/75"><?= e($user['username']) ?></span>
+                        <i class="fa-solid fa-caret-down text-black/75 text-xs/5" aria-hidden="true"></i>
                     </summary>
-                    <div class="menu__list">
-                        <a class="menu__item" href="<?= url('/profile') ?>"><i class="fa-solid fa-user"></i> Мой профиль</a>
+                    <div class="absolute right-0 mt-2 z-60 min-w-50 bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 overflow-hidden">
+                        <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/profile') ?>"><i class="fa-solid fa-user"></i>Мой профиль</a>
                         <?php if (can('admin.access')): ?>
-                            <a class="menu__item" href="<?= url('/admin') ?>"><i class="fa-solid fa-gear"></i> Панель администрации</a>
+                            <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/admin') ?>"><i class="fa-solid fa-gear"></i>Панель администрации</a>
                         <?php endif; ?>
                         <?php if (can('moderation.access')): ?>
-                            <a class="menu__item" href="<?= url('/moderation') ?>"><i class="fa-solid fa-shield-halved"></i> Панель модерации</a>
+                            <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/moderation') ?>"><i class="fa-solid fa-shield-halved"></i>Панель модерации</a>
                         <?php endif; ?>
-                        <div class="menu__sep"></div>
-                        <form class="menu__form" method="post" action="<?= url('/logout') ?>">
+                        <form method="post" action="<?= url('/logout') ?>">
                             <?= csrf_field() ?>
-                            <button class="menu__item menu__item--danger" type="submit"><i class="fa-solid fa-right-from-bracket"></i> Выход</button>
+                            <button class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" type="submit"><i class="fa-solid fa-right-from-bracket"></i>Выход</button>
                         </form>
                     </div>
                 </details>

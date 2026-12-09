@@ -8,32 +8,32 @@ $authors         = $authors ?? [];
 $currentSection  = (int)($currentSection ?? 0);
 $currentCategory = (int)($currentCategory ?? 0);
 ?>
-<aside class="layout__sidebar" data-current-category="<?= $currentCategory ?>">
+<aside class="flex flex-col gap-4 col-span-1" data-current-category="<?= $currentCategory ?>">
 
-    <section class="side-block">
-        <h2 class="side-block__title">Разделы форума</h2>
+    <section class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 overflow-hidden">
+        <h2 class="p-4 text-sm/5 font-medium">Разделы форума</h2>
 
         <?php if ($nav === []): ?>
             <div class="side-empty">Разделов пока нет.</div>
         <?php else: ?>
             <?php foreach ($nav as $category): ?>
-                <details class="side-cat" data-cat="<?= (int)$category['id'] ?>" open>
-                    <summary>
-                        <i class="fa-solid fa-caret-right side-cat__caret" aria-hidden="true"></i>
-                        <span class="side-cat__title"><?= e($category['title']) ?></span>
-                        <span class="side-cat__count"><?= (int)$category['topics'] ?></span>
+                <details class="not-last:border-b not-last:border-zinc-200" data-cat="<?= (int)$category['id'] ?>" open>
+                    <summary class="flex items-center gap-2 p-4 cursor-pointer hover:bg-zinc-100">
+                        <i class="fa-solid fa-caret-right text-xs/5 text-black/50" aria-hidden="true"></i>
+                        <span class="font-medium text-xs/5 text-black/75"><?= e($category['title']) ?></span>
+                        <span class="text-xs/5 text-black/50 ml-auto"><?= (int)$category['topics'] ?></span>
                     </summary>
 
                     <?php if ($category['sections'] === []): ?>
                         <div class="side-empty">В категории нет разделов.</div>
                     <?php else: ?>
-                        <ul class="side-sections">
+                        <ul>
                             <?php foreach ($category['sections'] as $section): ?>
                                 <li>
-                                    <a class="<?= $currentSection === (int)$section['id'] ? 'is-active' : '' ?>"
+                                    <a class="flex items-center gap-4 p-4 <?= $currentSection === (int)$section['id'] ? 'bg-yellow-400 font-medium text-black/75' : 'hover:bg-zinc-100' ?>"
                                        href="<?= url('/section/' . (int)$section['id']) ?>">
-                                        <span class="side-sections__title"><?= e($section['title']) ?></span>
-                                        <span class="side-sections__count"><?= (int)$section['topics'] ?></span>
+                                        <span class="text-xs/5 text-black/75"><?= e($section['title']) ?></span>
+                                        <span class="text-xs/5 text-black/50 ml-auto"><?= (int)$section['topics'] ?></span>
                                     </a>
                                 </li>
                             <?php endforeach; ?>
@@ -44,23 +44,22 @@ $currentCategory = (int)($currentCategory ?? 0);
         <?php endif; ?>
     </section>
 
-    <section class="side-block">
-        <h2 class="side-block__title">Топ авторов</h2>
+    <section class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 overflow-hidden">
+        <h2 class="p-4 text-sm/5 font-medium">Топ авторов</h2>
 
         <?php if ($authors === []): ?>
             <div class="side-empty">Тем пока никто не создавал.</div>
         <?php else: ?>
-            <ol class="side-authors">
+            <ol>
                 <?php foreach ($authors as $i => $author): ?>
-                    <li>
-                        <span class="side-authors__rank"><?= $i + 1 ?></span>
+                    <li class="flex items-center gap-2 p-4 hover:bg-zinc-100">
                         <span class="avatar avatar--sm" style="<?= avatar_style((string)$author['username']) ?>">
                             <?= e(mb_strtoupper(mb_substr((string)$author['username'], 0, 1))) ?>
                         </span>
-                        <a class="side-authors__name" href="<?= url('/user/' . (int)$author['id']) ?>">
+                        <a class="text-xs/5 text-black/75 font-medium" href="<?= url('/user/' . (int)$author['id']) ?>">
                             <?= e($author['username']) ?>
                         </a>
-                        <span class="side-authors__count"><?= (int)$author['topics_count'] ?> тем</span>
+                        <span class="text-xs/5 text-black/50 ml-auto"><?= (int)$author['topics_count'] ?> тем</span>
                     </li>
                 <?php endforeach; ?>
             </ol>

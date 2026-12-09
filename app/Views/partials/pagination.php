@@ -9,24 +9,24 @@ $numbers = array_values(array_unique($numbers));
 sort($numbers);
 $previous = 0;
 ?>
-<nav class="pagination">
+<nav class="flex items-center gap-2 px-4 pb-4">
     <?php if ($current > 1): ?>
-        <a class="pagination__link" href="<?= e(\App\Core\Paginator::url($current - 1)) ?>"><i class="fa-solid fa-arrow-left"></i></a>
+        <a class="px-4 py-2 border border-zinc-200 rounded-xl bg-white text-xs/5 text-black/75 hover:border-yellow-500" href="<?= e(\App\Core\Paginator::url($current - 1)) ?>"><i class="fa-solid fa-arrow-left"></i></a>
     <?php endif; ?>
 
     <?php foreach ($numbers as $number): ?>
         <?php if ($previous && $number - $previous > 1): ?><span class="pagination__gap">…</span><?php endif; ?>
         <?php if ($number === $current): ?>
-            <span class="pagination__link is-active"><?= $number ?></span>
+            <span class="px-4 py-2 rounded-xl bg-yellow-400 text-xs/5 text-black/75"><?= $number ?></span>
         <?php else: ?>
-            <a class="pagination__link" href="<?= e(\App\Core\Paginator::url($number)) ?>"><?= $number ?></a>
+            <a class="px-4 py-2 border border-zinc-200 rounded-xl bg-white text-xs/5 text-black/75 hover:border-yellow-500" href="<?= e(\App\Core\Paginator::url($number)) ?>"><?= $number ?></a>
         <?php endif; ?>
         <?php $previous = $number; ?>
     <?php endforeach; ?>
 
     <?php if ($current < $last): ?>
-        <a class="pagination__link" href="<?= e(\App\Core\Paginator::url($current + 1)) ?>"><i class="fa-solid fa-arrow-right"></i></a>
+        <a class="px-4 py-2 border border-zinc-200 rounded-xl bg-white text-xs/5 text-black/75 hover:border-yellow-500" href="<?= e(\App\Core\Paginator::url($current + 1)) ?>"><i class="fa-solid fa-arrow-right"></i></a>
     <?php endif; ?>
-    <span class="pagination__total muted">всего <?= (int)$pagination['total'] ?></span>
+    <span class="text-xs/5 text-black/50 ml-auto">Всего: <?= (int)$pagination['total'] ?></span>
 </nav>
 <?php endif; ?>

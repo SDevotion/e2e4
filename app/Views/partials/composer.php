@@ -26,7 +26,7 @@ $grouped    = $section === null ? \App\Models\Section::grouped() : [];
 // На главной без разделов публиковать некуда — блок не показываем.
 if ($section === null && $grouped === []) return;
 ?>
-<section class="card composer<?= $isOpen ? ' is-open' : '' ?>" data-composer>
+<section class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden mb-4<?= $isOpen ? ' is-open' : '' ?>" data-composer>
     <form method="post" action="<?= url('/new-topic') ?>" data-editor-form>
         <?= csrf_field() ?>
         <input type="hidden" name="return_to" value="<?= e($returnTo) ?>">
@@ -34,23 +34,17 @@ if ($section === null && $grouped === []) return;
             <input type="hidden" name="section_id" value="<?= (int)$section['id'] ?>">
         <?php endif; ?>
 
-        <div class="composer__head">
-            <span class="avatar avatar--lg" style="<?= avatar_style($username) ?>">
-                <?= e(mb_strtoupper(mb_substr($username, 0, 1))) ?>
-            </span>
-            <div class="field composer__title">
-                <input id="composer-title" type="text" name="title" value="<?= old('title') ?>"
+        <div class="flex items-center gap-2 p-4">
+            <input id="composer-title" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" type="text" name="title" value="<?= old('title') ?>"
                        required minlength="3" maxlength="150"
                        placeholder="Что нового, <?= e($username) ?>?"
                        aria-label="Заголовок темы" data-composer-title>
-            </div>
         </div>
 
-        <div class="composer__fields" data-composer-fields>
+        <div class="flex flex-col" data-composer-fields>
             <?php if ($section === null): ?>
-                <div class="field">
-                    <label for="composer-section">Раздел для публикации</label>
-                    <select id="composer-section" name="section_id" required>
+                <div class="p-4">
+                    <select id="composer-section" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" name="section_id" required>
                         <option value="" disabled<?= $oldSection === 0 ? ' selected' : '' ?>>Выберите раздел…</option>
                         <?php foreach ($categories as $category): ?>
                             <optgroup label="<?= e($category['title']) ?>">
@@ -65,21 +59,20 @@ if ($section === null && $grouped === []) return;
                 </div>
             <?php endif; ?>
 
-            <div class="field">
-                <label for="composer-body">Первое сообщение</label>
+            <div class="p-4">
                 <textarea id="composer-body" name="body" data-easymde placeholder="Текст в формате Markdown…"><?= old('body') ?></textarea>
             </div>
 
             <?php if (can('topic.pin') || can('topic.close')): ?>
-                <div class="field composer__options">
+                <div class="flex gap-4 px-4 pb-4">
                     <?php if (can('topic.pin')): ?>
-                        <label class="check">
+                        <label class="flex items-center gap-2 text-xs/5 text-black/75">
                             <input type="checkbox" name="is_pinned" value="1"<?= old('is_pinned') === '1' ? ' checked' : '' ?>>
                             Закрепить тему
                         </label>
                     <?php endif; ?>
                     <?php if (can('topic.close')): ?>
-                        <label class="check">
+                        <label class="flex items-center gap-2 text-xs/5 text-black/75">
                             <input type="checkbox" name="is_closed" value="1"<?= old('is_closed') === '1' ? ' checked' : '' ?>>
                             Закрыть тему
                         </label>
@@ -88,8 +81,8 @@ if ($section === null && $grouped === []) return;
             <?php endif; ?>
         </div>
 
-        <div class="form-actions composer__actions">
-            <button class="btn btn--primary" type="submit">Опубликовать</button>
+        <div class="flex items-center gap-4 justify-end px-4 pb-4">
+            <button class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 hover:no-underline" type="submit">Опубликовать</button>
         </div>
     </form>
 </section>
