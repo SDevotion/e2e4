@@ -8,6 +8,9 @@
  * раскрывает форму (app.js). Сворачивание — клик вне формы или Esc (как у формы
  * ответа), набранный текст сохраняется. Без JS форма показана целиком и работает.
  *
+ * Слева от «Опубликовать» — кнопка «Опрос» с модальным окном (partials/poll/builder):
+ * опрос уезжает на сервер вместе с темой.
+ *
  * @var array|null $section раздел страницы: тема создаётся в нём, выбор раздела скрыт;
  *                          null (главная) — показываем селект раздела.
  */
@@ -81,8 +84,9 @@ if ($section === null && $grouped === []) return;
             <?php endif; ?>
         </div>
 
-        <div class="flex items-center gap-4 justify-end px-4 pb-4">
-            <button class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 hover:no-underline" type="submit">Опубликовать</button>
+        <div class="flex items-center gap-4 px-4 pb-4">
+            <?= \App\Core\View::partial('partials/poll/builder') ?>
+            <button class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer ml-auto hover:bg-yellow-500 hover:no-underline" type="submit">Опубликовать</button>
         </div>
     </form>
 </section>
