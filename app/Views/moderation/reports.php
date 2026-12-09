@@ -2,7 +2,6 @@
 $statusBadge = ['open' => 'badge--unread', 'accepted' => 'badge--ok', 'rejected' => 'badge--role'];
 $tabs = ['open' => 'Открытые', 'accepted' => 'Принятые', 'rejected' => 'Отклонённые', 'all' => 'Все'];
 ?>
-<nav class="breadcrumbs"><a href="<?= url('/') ?>">Форум</a> <span>›</span> Модерация</nav>
 
 <div class="page-head">
     <h1 class="page-title">Жалобы</h1>

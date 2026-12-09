@@ -1,5 +1,3 @@
-<nav class="breadcrumbs"><a href="<?= url('/') ?>">Форум</a> <span>›</span> <a href="<?= url('/moderation') ?>">Модерация</a> <span>›</span> Лог</nav>
-
 <div class="page-head">
     <h1 class="page-title">Лог модерации</h1>
     <a class="btn btn--ghost" href="<?= url('/moderation') ?>"><i class="fa-solid fa-flag"></i> Жалобы</a>
