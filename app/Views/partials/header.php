@@ -1,8 +1,10 @@
 <?php
 /** @var array|null $user */
 /** @var int $unread */
+/** @var array $crumbs цепочка крошек (App\ViewModels\Breadcrumbs) */
 $user   = $user ?? null;
 $unread = (int)($unread ?? 0);
+$crumbs = $crumbs ?? [];
 ?>
 <header class="bg-white border-b border-zinc-200">
     <div class="flex items-center justify-between gap-4 px-4 max-w-340 h-20 m-auto">
@@ -53,4 +55,10 @@ $unread = (int)($unread ?? 0);
         </div>
 
     </div>
+
+    <?php if ($crumbs !== []): ?>
+        <div class="px-4 pb-3 max-w-340 m-auto">
+            <?= \App\Core\View::partial('partials/breadcrumbs', ['crumbs' => $crumbs]) ?>
+        </div>
+    <?php endif; ?>
 </header>
