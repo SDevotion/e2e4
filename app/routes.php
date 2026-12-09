@@ -69,6 +69,15 @@ $router->get('/topic/{topicId}/post/{postId}/edit',    'PostController@edit');
 $router->post('/topic/{topicId}/post/{postId}/edit',   'PostController@update');
 $router->post('/topic/{topicId}/post/{postId}/delete', 'PostController@delete');
 
+// ---- Опросы ----
+$router->get('/topic/{id}/poll/new',     'PollController@create');
+$router->post('/topic/{id}/poll/new',    'PollController@store');
+$router->post('/topic/{id}/poll/vote',   'PollController@vote');
+$router->post('/topic/{id}/poll/revoke', 'PollController@revoke');
+$router->get('/topic/{id}/poll/edit',    'PollController@edit');
+$router->post('/topic/{id}/poll/edit',   'PollController@update');
+$router->post('/topic/{id}/poll/delete', 'PollController@delete');
+
 // ---- Админка ----
 $router->get('/admin', 'Admin/DashboardController@index');
 
