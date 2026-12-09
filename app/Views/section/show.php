@@ -13,7 +13,7 @@
 <?= \App\Core\View::partial('partials/composer', ['section' => $section]) ?>
 
 <?php if ($items === []): ?>
-    <div class="card empty">В этом разделе пока нет тем. Будьте первым!</div>
+    <div class="bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden mb-4 p-4 text-xs/5 text-black/75 text-center">В этом разделе пока нет тем. Будьте первым!</div>
 <?php else: ?>
     <div class="feed">
         <?php foreach ($items as $item): ?>
