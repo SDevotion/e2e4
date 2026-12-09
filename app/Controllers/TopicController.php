@@ -11,6 +11,7 @@ use App\Core\Session;
 use App\Core\ViewCounter;
 use App\Models\Category;
 use App\Models\ModerationLog;
+use App\Models\Poll;
 use App\Models\Post;
 use App\Models\Reads;
 use App\Models\Section;
@@ -73,6 +74,7 @@ final class TopicController extends Controller
             'canonical'      => '/topic/' . (int)$id . '?page=' . (int)$result['page'],
             'landing'        => $landing,
             'anchorPost'     => $anchorPost,
+            'poll'           => Poll::panel((int)$id, $topic),
         ]);
     }
 
@@ -154,20 +156,46 @@ final class TopicController extends Controller
             redirect($errorRedirect);
         }
 
+        // Опрос приезжает вместе с темой из блока «Что нового?» (модальное окно).
+        // Без права poll.create поля игнорируем, даже если их прислали руками.
+        $pollInput = Request::postArray('poll');
+        $wantPoll  = Request::input('poll_enabled') === '1' && can('poll.create');
+        $pollData  = null;
+
         $errors = [];
         if (mb_strlen($title) < 3 || mb_strlen($title) > 150) $errors[] = 'Заголовок: от 3 до 150 символов.';
         if (mb_strlen(trim($body)) < 2)                       $errors[] = 'Напишите текст сообщения.';
         if (mb_strlen($body) > Post::MAX_BODY)                $errors[] = 'Сообщение слишком длинное: максимум ' . Post::MAX_BODY . ' символов.';
 
+        if ($wantPoll) {
+            $poll = Poll::normalize($pollInput);
+            foreach ($poll['errors'] as $error) $errors[] = $error;
+            $pollData = $poll['data'];
+        }
+
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
-            Session::flashOld($oldExtra + ['title' => $title, 'body' => $body]);
+            Session::flashOld($oldExtra + [
+                'title'        => $title,
+                'body'         => $body,
+                'poll_enabled' => $wantPoll ? '1' : '0',
+                'poll'         => $pollInput,
+            ]);
             redirect($errorRedirect);
         }
 
         $topic = Topic::create((int)$section['id'], Auth::id(), $title);
         $post = Post::create((int)$topic['id'], Auth::id(), $body);
         Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
+
+        if ($pollData !== null) {
+            $poll = Poll::create((int)$topic['id'], Auth::id(), $pollData);
+            ModerationLog::record(
+                'poll.create',
+                'Опрос «' . $poll['question'] . '» в теме «' . $title . '»: ' . Poll::describe($poll),
+                (int)$topic['id']
+            );
+        }
 
         // Закрепление/закрытие сразу при создании (права проверены в storeQuick)
         if (!empty($flags['is_pinned'])) Topic::toggleFlag((int)$topic['id'], 'is_pinned');
