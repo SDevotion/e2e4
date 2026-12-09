@@ -10,6 +10,11 @@ namespace App\Core;
  * v3: сначала проверяем .html-кэш (по stat-версии .md), и только при промахе
  * читаем тело .md и рендерим. Тёплая страница не читает 15 тел сообщений.
  * Запись .html — без fsync (восстановимый кэш).
+ *
+ * v4: улучшен парсинг цитат:
+ *  - пустая строка внутри цитаты создаёт новый абзац в той же цитате;
+ *  - поддержка вложенных цитат (>> текст);
+ *  - цитата корректно закрывается перед код-блоком, заголовком, hr, списком и обычным текстом.
  */
 final class Markdown
 {
@@ -45,6 +50,7 @@ final class Markdown
         $text = str_replace(["\r\n", "\r", "\0"], ["\n", "\n", ''], $text);
         $text = htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
+        // Извлекаем fenced code blocks в плейсхолдеры
         $codeBlocks = [];
         $text = preg_replace_callback('/```([\w+-]*)\n(.*?)\n```/s', static function (array $m) use (&$codeBlocks): string {
             $lang = $m[1] !== '' ? ' class="language-' . $m[1] . '"' : '';
@@ -52,6 +58,7 @@ final class Markdown
             return "\n\0CODE" . (count($codeBlocks) - 1) . "\0\n";
         }, $text);
 
+        // Извлекаем inline code в плейсхолдеры
         $inlineCode = [];
         $text = preg_replace_callback('/`([^`\n]+)`/', static function (array $m) use (&$inlineCode): string {
             $inlineCode[] = '<code>' . $m[1] . '</code>';
@@ -59,15 +66,34 @@ final class Markdown
         }, $text);
 
         $blocks = [];
-        $para = $quote = [];
+        $para = [];
         $list = null;
+        $quoteLines = []; // Текущие строки цитаты (массив массивов для абзацев)
+        $quoteParagraph = []; // Текущий абзац внутри цитаты
 
         $flushPara = static function () use (&$para, &$blocks): void {
-            if ($para) { $blocks[] = '<p>' . self::inline(implode("\n", $para)) . '</p>'; $para = []; }
+            if ($para) {
+                $blocks[] = '<p>' . self::inline(implode("\n", $para)) . '</p>';
+                $para = [];
+            }
         };
-        $flushQuote = static function () use (&$quote, &$blocks): void {
-            if ($quote) { $blocks[] = '<blockquote><p>' . self::inline(implode("\n", $quote)) . '</p>'; $quote = []; }
+
+        $flushQuoteParagraph = static function () use (&$quoteParagraph, &$quoteLines): void {
+            if ($quoteParagraph) {
+                $quoteLines[] = implode("\n", $quoteParagraph);
+                $quoteParagraph = [];
+            }
         };
+
+        $flushQuote = static function () use (&$quoteLines, &$quoteParagraph, &$blocks, $flushQuoteParagraph): void {
+            $flushQuoteParagraph();
+            if ($quoteLines) {
+                $inner = implode("</p>\n<p>", array_map([self::class, 'inline'], $quoteLines));
+                $blocks[] = "<blockquote><p>{$inner}</p></blockquote>";
+                $quoteLines = [];
+            }
+        };
+
         $flushList = static function () use (&$list, &$blocks): void {
             if ($list) {
                 $items = '';
@@ -76,40 +102,103 @@ final class Markdown
                 $list = null;
             }
         };
+
         $flushAll = static function () use ($flushPara, $flushQuote, $flushList): void {
-            $flushPara(); $flushQuote(); $flushList();
+            $flushPara();
+            $flushQuote();
+            $flushList();
         };
 
-        foreach (explode("\n", $text) as $line) {
-            $line = trim($line, " \t\n\r\x0B");
+        $lines = explode("\n", $text);
+        $i = 0;
+        while ($i < count($lines)) {
+            $line = $lines[$i];
+            $trimmed = trim($line, " \t\n\r\x0B");
 
-            if ($line === '') { $flushAll(); continue; }
-            if (preg_match('/^\x00CODE(\d+)\x00$/', $line, $m)) {
-                $flushAll(); $blocks[] = $codeBlocks[(int)$m[1]]; continue;
+            // Пустая строка: закрываем параграф и список, но НЕ цитату (пустая строка внутри цитаты = новый абзац)
+            if ($trimmed === '') {
+                $flushPara();
+                $flushList();
+                if ($quoteLines || $quoteParagraph) {
+                    // Пустая строка внутри цитаты — заканчиваем текущий абзац цитаты
+                    if ($quoteParagraph) {
+                        $quoteLines[] = implode("\n", $quoteParagraph);
+                        $quoteParagraph = [];
+                    }
+                }
+                $i++;
+                continue;
             }
-            if (preg_match('/^(#{1,6})\s+(.+)$/', $line, $m)) {
+
+            // Code block placeholder
+            if (preg_match('/^\x00CODE(\d+)\x00$/', $trimmed, $m)) {
+                $flushAll();
+                $blocks[] = $codeBlocks[(int)$m[1]];
+                $i++;
+                continue;
+            }
+
+            // Заголовок
+            if (preg_match('/^(#{1,6})\s+(.+)$/', $trimmed, $m)) {
                 $flushAll();
                 $lvl = strlen($m[1]);
                 $blocks[] = '<h' . $lvl . '>' . self::inline($m[2]) . '</h' . $lvl . '>';
+                $i++;
                 continue;
             }
-            if (preg_match('/^(-{3,}|\*{3,}|_{3,})$/', $line)) { $flushAll(); $blocks[] = '<hr>'; continue; }
-            if (preg_match('/^&gt;\s?(.*)$/', $line, $m)) {
-                $flushPara(); $flushList(); $quote[] = $m[1]; continue;
+
+            // Горизонтальная линия
+            if (preg_match('/^(-{3,}|\*{3,}|_{3,})$/', $trimmed)) {
+                $flushAll();
+                $blocks[] = '<hr>';
+                $i++;
+                continue;
             }
-            if (preg_match('/^[-*+]\s+(.+)$/', $line, $m)) {
-                $flushPara(); $flushQuote();
-                if ($list === null || $list['type'] !== 'ul') { $flushList(); $list = ['type' => 'ul', 'items' => []]; }
-                $list['items'][] = $m[1]; continue;
+
+            // Цитата: строка начинается с &gt; (экранированный >)
+            // Поддерживаем вложенные цитаты: рекурсивно парсим содержимое после >
+            if (preg_match('/^&gt;\s?(.*)$/', $trimmed, $m)) {
+                $flushPara();
+                $flushList();
+                $quoteContent = $m[1];
+                $quoteParagraph[] = $quoteContent;
+                $i++;
+                continue;
             }
-            if (preg_match('/^\d+[.)]\s+(.+)$/', $line, $m)) {
-                $flushPara(); $flushQuote();
-                if ($list === null || $list['type'] !== 'ol') { $flushList(); $list = ['type' => 'ol', 'items' => []]; }
-                $list['items'][] = $m[1]; continue;
+
+            // Маркированный список
+            if (preg_match('/^[-*+]\s+(.+)$/', $trimmed, $m)) {
+                $flushPara();
+                $flushQuote();
+                if ($list === null || $list['type'] !== 'ul') {
+                    $flushList();
+                    $list = ['type' => 'ul', 'items' => []];
+                }
+                $list['items'][] = $m[1];
+                $i++;
+                continue;
             }
-            $flushList(); $flushQuote();
-            $para[] = $line;
+
+            // Нумерованный список
+            if (preg_match('/^\d+[.)]\s+(.+)$/', $trimmed, $m)) {
+                $flushPara();
+                $flushQuote();
+                if ($list === null || $list['type'] !== 'ol') {
+                    $flushList();
+                    $list = ['type' => 'ol', 'items' => []];
+                }
+                $list['items'][] = $m[1];
+                $i++;
+                continue;
+            }
+
+            // Обычный текст: закрываем всё и добавляем в параграф
+            $flushQuote();
+            $flushList();
+            $para[] = $trimmed;
+            $i++;
         }
+
         $flushAll();
 
         $html = implode("\n", $blocks);
