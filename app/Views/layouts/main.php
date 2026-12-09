@@ -31,6 +31,7 @@ $hasRoboto = is_file(BASE_PATH . '/public/assets/vendor/roboto/files/roboto-lati
 <?= \App\Core\View::partial('partials/header', [
     'user'   => $layoutUser ?? null,
     'unread' => (int)($layoutUnread ?? 0),
+    'crumbs' => $breadcrumbs ?? $layoutBreadcrumbs ?? [],
 ]) ?>
 
 <div class="grid grid-cols-4 gap-4 p-4 max-w-340 m-auto">

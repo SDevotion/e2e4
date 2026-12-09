@@ -25,6 +25,13 @@
             </form>
         </nav>
     </div>
+
+    <?php $crumbs = $breadcrumbs ?? \App\ViewModels\Breadcrumbs::build(); ?>
+    <?php if ($crumbs !== []): ?>
+        <div class="container topbar__breadcrumbs">
+            <?= \App\Core\View::partial('partials/breadcrumbs', ['crumbs' => $crumbs]) ?>
+        </div>
+    <?php endif; ?>
 </header>
 
 <div class="container admin">
