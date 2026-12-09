@@ -2,7 +2,6 @@
 $isSelf = auth_check() && auth_id() === (int)$profile['id'];
 $roleName = (string)($profile['role'] ?? 'user');
 ?>
-<nav class="breadcrumbs"><a href="<?= url('/') ?>">Форум</a> <span>›</span> <?= e($profile['username']) ?></nav>
 
 <div class="page-head">
     <h1 class="page-title">Профиль пользователя</h1>

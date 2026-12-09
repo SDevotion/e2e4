@@ -1,5 +1,3 @@
-<nav class="breadcrumbs"><a href="<?= url('/') ?>">Форум</a> <span>›</span> Профиль</nav>
-
 <div class="page-head">
     <h1 class="page-title">Мой профиль</h1>
     <a class="btn btn--ghost" href="<?= url('/user/' . (int)$user['id']) ?>">Как видят другие</a>
