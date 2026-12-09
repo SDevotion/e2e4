@@ -87,14 +87,13 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
 
 <?= paginate_links($pagination) ?>
 
-<section class="card comments">
-    <header class="comments__head">
+<section class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 mb-4 w-full overflow-visible">
+    <header class="p-4 text-sm/5 font-medium border-b border-zinc-200">
         <span>Ответы</span>
-        <span class="comments__count"><?= $replies ?></span>
     </header>
 
     <?php if ($comments === []): ?>
-        <div class="empty">Ответов пока нет — будьте первым.</div>
+        <div class="p-4 text-center text-xs/5 text-black/75">Ответов пока нет — будьте первым.</div>
     <?php else: ?>
         <?php foreach ($comments as $i => $post): ?>
             <?= \App\Core\View::partial('partials/post/comment', [
@@ -107,13 +106,13 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
     <?php endif; ?>
 
     <?php if (!auth_check()): ?>
-        <div class="empty">
-            <a href="<?= url('/login') ?>">Войдите</a> или <a href="<?= url('/register') ?>">зарегистрируйтесь</a>, чтобы отвечать в темах.
+        <div class="p-4 text-center text-xs/5 text-black/75">
+            <a class="text-yellow-500 hover:underline" href="<?= url('/login') ?>">Войдите</a> или <a class="text-yellow-500 hover:underline" href="<?= url('/register') ?>">зарегистрируйтесь</a>, чтобы отвечать в темах.
         </div>
     <?php elseif (!can('post.create')): ?>
-        <div class="empty">Ваша роль не позволяет писать сообщения.</div>
+        <div class="p-4 text-center text-xs/5 text-black/75">Ваша роль не позволяет писать сообщения.</div>
     <?php elseif (!empty($topic['is_closed'])): ?>
-        <div class="empty">Тема закрыта — новые ответы недоступны.</div>
+        <div class="p-4 text-center text-xs/5 text-black/75">Тема закрыта — новые ответы недоступны.</div>
     <?php else: ?>
         <?php $replyOpen = old('body') !== ''; ?>
         <div class="reply-box<?= $replyOpen ? ' is-open' : '' ?>" id="reply" data-reply>
