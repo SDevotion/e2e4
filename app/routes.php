@@ -99,6 +99,10 @@ $router->get('/admin/sections/{id}/edit',    'Admin/SectionController@edit');
 $router->post('/admin/sections/{id}/edit',   'Admin/SectionController@update');
 $router->post('/admin/sections/{id}/delete', 'Admin/SectionController@delete');
 
+// ---- Админка: темы и сообщения (горячие темы) ----
+$router->get('/admin/content',  'Admin/ContentController@index');
+$router->post('/admin/content', 'Admin/ContentController@update');
+
 // ---- Админка: почтовый сервер ----
 $router->get('/admin/mail',       'Admin/MailController@index');
 $router->post('/admin/mail',      'Admin/MailController@update');
