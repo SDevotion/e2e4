@@ -1,8 +1,3 @@
-<nav class="breadcrumbs">
-    <a href="<?= url('/') ?>">Форум</a> <span>›</span>
-    <a href="<?= url(topic_url((int)$topic['id'], $page)) ?>"><?= e($topic['title']) ?></a> <span>›</span>
-    Редактирование сообщения
-</nav>
 <h1 class="page-title">Редактирование сообщения</h1>
 
 <section class="card form-card form-card--wide">
