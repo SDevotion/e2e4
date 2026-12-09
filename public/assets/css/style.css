@@ -25,6 +25,7 @@ h1, h2, h3 { line-height: 1.25; }
 .logo:hover { text-decoration: none; }
 .topbar__nav { display: flex; align-items: center; gap: 10px; }
 .topbar__user { font-weight: 600; }
+.topbar__breadcrumbs { padding-bottom: 10px; }
 
 /* Кнопки */
 .btn {
@@ -60,8 +61,13 @@ h1, h2, h3 { line-height: 1.25; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 20px; overflow: hidden; }
 .page-title { margin: 0 0 4px; font-size: 24px; }
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
-.breadcrumbs { font-size: 13px; color: var(--muted); margin-bottom: 14px; }
-.breadcrumbs span { margin: 0 4px; }
+/* Хлебные крошки — вторая строка шапки (partials/breadcrumbs.php) */
+.breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; font-size: 13px; color: var(--muted); }
+.breadcrumbs__item { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.breadcrumbs__current { color: var(--text); }
+.breadcrumbs__sep { opacity: .6; }
+.breadcrumbs a { color: var(--muted); text-decoration: none; }
+.breadcrumbs a:hover { color: var(--primary); text-decoration: underline; }
 .empty { padding: 28px; text-align: center; color: var(--muted); }
 
 .category__head { padding: 14px 20px; background: #eef2ff; border-bottom: 1px solid var(--border); }
@@ -158,6 +164,7 @@ h1, h2, h3 { line-height: 1.25; }
 
 /* Адаптив */
 @media (max-width: 760px) {
+    .breadcrumbs__item { max-width: 200px; }
     .section-row { grid-template-columns: 32px 1fr; }
     .section-row__stats, .section-row__last { grid-column: 2; flex-direction: row; gap: 10px; }
     .topic-row { grid-template-columns: 1fr; gap: 6px; }
