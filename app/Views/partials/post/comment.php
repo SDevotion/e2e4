@@ -13,17 +13,15 @@ $number   = (int)($number ?? 0);
 $authorId = (int)$post['author_id'];
 $author   = $users[$authorId] ?? null;
 ?>
-<article class="comment" id="post-<?= (int)$post['id'] ?>">
-    <header class="comment__head">
+<article class="not-last:border-b not-last:border-zinc-200" id="post-<?= (int)$post['id'] ?>">
+    <header class="flex items-center gap-4 p-4">
         <?= \App\Core\View::partial('partials/author', [
             'id'        => $authorId,
             'name'      => (string)($author['username'] ?? 'Неизвестный'),
             'createdAt' => (int)$post['created_at'],
-            'size'      => 'md',
+            'size'      => 'lg',
             'role'      => $author['role'] ?? null,
         ]) ?>
-
-        <span class="comment__num">#<?= $number ?></span>
 
         <?= \App\Core\View::partial('partials/post/menu', [
             'topicId'  => (int)$topic['id'],
@@ -33,12 +31,12 @@ $author   = $users[$authorId] ?? null;
         ]) ?>
     </header>
 
-    <div class="comment__body markdown"><?= $post['html'] ?></div>
+    <div class="relative px-4 mb-4 text-xs/5 text-black/75 overflow-hidden markdown"><?= $post['html'] ?></div>
 
     <?php if (!empty($post['updated_at'])): ?>
-        <p class="post-edited muted">
-            изменено <?= format_date((int)$post['updated_at']) ?>
-            · <?= e($users[(int)($post['updated_by'] ?? 0)]['username'] ?? '—') ?>
+        <p class="text-xs/5 text-black/50 px-4 pb-4">
+            Изменено <?= format_date((int)$post['updated_at']) ?>
+            (<?= e($users[(int)($post['updated_by'] ?? 0)]['username'] ?? '—') ?>)
         </p>
     <?php endif; ?>
 </article>

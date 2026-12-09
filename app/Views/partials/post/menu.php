@@ -18,23 +18,24 @@ $canEdit   = can_for('post.edit', $authorId);
 $canDelete = !$isFirst && can_for('post.delete', $authorId);
 $canReport = auth_check() && can('report.create') && auth_id() !== $authorId;
 ?>
-<details class="menu menu--actions" data-dropdown>
-    <summary title="Действия с сообщением" aria-label="Действия с сообщением"><i class="fa-solid fa-ellipsis"></i></summary>
-    <div class="menu__list">
+<details class="relative border border border-zinc-200 rounded-full cursor-pointer self-start ml-auto hover:border-yellow-500 open:border-yellow-500" data-dropdown>
+    <summary class="flex items-center gap-4 px-4 py-2" title="Действия с сообщением" aria-label="Действия с сообщением">
+        <i class="fa-solid fa-ellipsis text-black/75 text-xs/5"></i>
+    </summary>
+    <div class="absolute right-0 mt-2 z-60 min-w-50 bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 overflow-hidden">
         <?php if ($canEdit): ?>
-            <a class="menu__item" href="<?= url('/topic/' . $topicId . '/post/' . $postId . '/edit') ?>"><i class="fa-solid fa-pen"></i> Изменить</a>
+            <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/topic/' . $topicId . '/post/' . $postId . '/edit') ?>"><i class="fa-solid fa-pen"></i>Изменить</a>
         <?php endif; ?>
         <?php if ($canReport): ?>
-            <a class="menu__item" href="<?= url('/report/post/' . $topicId . '/' . $postId) ?>"><i class="fa-solid fa-flag"></i> Пожаловаться</a>
+            <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/report/post/' . $topicId . '/' . $postId) ?>"><i class="fa-solid fa-flag"></i>Пожаловаться</a>
         <?php endif; ?>
-        <a class="menu__item" href="#post-<?= $postId ?>"><i class="fa-solid fa-link"></i> Ссылка на сообщение</a>
+        <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="#post-<?= $postId ?>"><i class="fa-solid fa-link"></i>Ссылка на сообщение</a>
         <?php if ($canDelete): ?>
-            <div class="menu__sep"></div>
-            <form class="menu__form" method="post"
+            <form method="post"
                   action="<?= url('/topic/' . $topicId . '/post/' . $postId . '/delete') ?>"
                   onsubmit="return confirm('Удалить сообщение?')">
                 <?= csrf_field() ?>
-                <button class="menu__item menu__item--danger" type="submit"><i class="fa-solid fa-trash"></i> Удалить</button>
+                <button class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" type="submit"><i class="fa-solid fa-trash"></i>Удалить</button>
             </form>
         <?php endif; ?>
     </div>

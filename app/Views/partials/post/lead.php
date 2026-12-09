@@ -29,15 +29,23 @@ $author    = $users[$authorId] ?? null;
 $replies   = max(0, (int)$topic['posts_count'] - 1);
 $hasFlags  = !empty($topic['is_pinned']) || !empty($topic['is_closed']);
 ?>
-<div class="feed-row<?= $hasFlags ? ' feed-row--flagged' : '' ?>">
+<div class="flex gap-4 items-start mb-4">
     <?php if ($hasFlags): ?>
-        <div class="feed-row__flags">
-            <?php if (!empty($topic['is_pinned'])): ?><i class="fa-solid fa-thumbtack feed-flag" title="Закреплена"></i><?php endif; ?>
-            <?php if (!empty($topic['is_closed'])): ?><i class="fa-solid fa-lock feed-flag" title="Закрыта"></i><?php endif; ?>
+        <div class="flex flex-col gap-2 py-4">
+            <?php if (!empty($topic['is_pinned'])): ?>
+                <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
+                    <i class="fa-solid fa-thumbtack text-xs/5 text-black/75" title="Закреплена"></i>
+                </span>
+            <?php endif; ?>
+            <?php if (!empty($topic['is_closed'])): ?>
+                <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
+                    <i class="fa-solid fa-lock text-xs/5 text-black/75" title="Закрыта"></i>
+                </span>
+            <?php endif; ?>
         </div>
     <?php endif; ?>
-    <article class="card feed-item post-lead"<?= $hasBody ? ' id="post-' . (int)$post['id'] . '"' : '' ?>>
-    <header class="feed-item__head">
+    <article class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden"<?= $hasBody ? ' id="post-' . (int)$post['id'] . '"' : '' ?>>
+    <header class="flex items-center gap-2 p-4">
         <?= \App\Core\View::partial('partials/author', [
             'id'        => $authorId,
             'name'      => (string)($author['username'] ?? 'Неизвестный'),
@@ -46,36 +54,35 @@ $hasFlags  = !empty($topic['is_pinned']) || !empty($topic['is_closed']);
             'role'      => $author['role'] ?? null,
         ]) ?>
 
-        <div class="feed-item__tools">
-            <?php if ($isRepeated): ?><span class="badge" title="Первое сообщение темы">начало темы</span><?php endif; ?>
-            <?php if ($hasBody): ?>
+        <?php if ($hasBody): ?>
+            <div class="flex self-start ml-auto">
                 <?= \App\Core\View::partial('partials/post/menu', [
                     'topicId'  => (int)$topic['id'],
                     'postId'   => (int)$post['id'],
                     'authorId' => $authorId,
                     'isFirst'  => true,
                 ]) ?>
-            <?php endif; ?>
-        </div>
+            </div>
+        <?php endif; ?>
     </header>
 
-    <h1 class="feed-item__title"><?= e($topic['title']) ?></h1>
+    <h1 class="text-ms/5 text-black/75 font-medium px-4 pb-4"><?= e($topic['title']) ?></h1>
 
     <?php if ($hasBody): ?>
-        <div class="markdown"><?= $post['html'] ?></div>
+        <div class="relative px-4 mb-4 text-xs/5 text-black/75 overflow-hidden markdown"><?= $post['html'] ?></div>
         <?php if (!empty($post['updated_at'])): ?>
-            <p class="post-edited muted">
-                изменено <?= format_date((int)$post['updated_at']) ?>
-                · <?= e($users[(int)($post['updated_by'] ?? 0)]['username'] ?? '—') ?>
+            <p class="text-xs/5 text-black/50 px-4 pb-4">
+                Изменено <?= format_date((int)$post['updated_at']) ?>
+                (<?= e($users[(int)($post['updated_by'] ?? 0)]['username'] ?? '—') ?>)
             </p>
         <?php endif; ?>
     <?php endif; ?>
 
-    <footer class="feed-item__meta">
-        <span class="feed-item__stat" title="Просмотров темы"><i class="fa-solid fa-eye"></i> <b><?= $views ?></b></span>
-        <span class="feed-item__stat" title="Ответов в теме"><i class="fa-solid fa-comment"></i> <b><?= $replies ?></b></span>
+    <footer class="flex items-center gap-4 p-4 text-xs/5 text-black/75 border-t border-zinc-200">
+        <span class="flex items-center gap-2" title="Просмотров темы"><i class="fa-solid fa-eye text-black/50"></i> <b><?= $views ?></b></span>
+        <span class="flex items-center gap-2" title="Ответов в теме"><i class="fa-solid fa-comment text-black/50"></i> <b><?= $replies ?></b></span>
         <?php if ($section !== null): ?>
-            <a href="<?= url('/section/' . (int)$section['id']) ?>"><?= e($section['title']) ?></a>
+            <a class="hover:text-yellow-500" href="<?= url('/section/' . (int)$section['id']) ?>"><?= e($section['title']) ?></a>
         <?php endif; ?>
         <?php if (!$hasBody): ?>
             <a class="feed-item__more" href="<?= e(url(topic_url((int)$topic['id'], 1))) ?>">← К первому сообщению</a>
