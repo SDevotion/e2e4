@@ -57,7 +57,7 @@ $crumbs = $crumbs ?? [];
     </div>
 
     <?php if ($crumbs !== []): ?>
-        <div class="px-4 pb-3 max-w-340 m-auto">
+        <div class="p-4 max-w-340 m-auto">
             <?= \App\Core\View::partial('partials/breadcrumbs', ['crumbs' => $crumbs]) ?>
         </div>
     <?php endif; ?>

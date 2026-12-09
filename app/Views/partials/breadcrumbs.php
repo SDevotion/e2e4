@@ -10,15 +10,15 @@ $crumbs = $crumbs ?? [];
 if ($crumbs === []) return;
 $last = count($crumbs) - 1;
 ?>
-<nav class="breadcrumbs" aria-label="Хлебные крошки">
+<nav class="flex flex-wrap items-center gap-2 text-xs/5 text-black/50" aria-label="Хлебные крошки">
     <?php foreach ($crumbs as $i => $crumb): ?>
         <?php if ($i > 0): ?>
-            <span class="breadcrumbs__sep" aria-hidden="true">›</span>
+            <span aria-hidden="true">›</span>
         <?php endif; ?>
         <?php if ($i === $last || $crumb['url'] === null): ?>
-            <span class="breadcrumbs__item breadcrumbs__current" aria-current="page"><?= e($crumb['title']) ?></span>
+            <span class="text-black/75 font-medium overflow-hidden" aria-current="page"><?= e($crumb['title']) ?></span>
         <?php else: ?>
-            <a class="breadcrumbs__item" href="<?= e(url($crumb['url'])) ?>"><?= e($crumb['title']) ?></a>
+            <a class="overflow-hidden" href="<?= e(url($crumb['url'])) ?>"><?= e($crumb['title']) ?></a>
         <?php endif; ?>
     <?php endforeach; ?>
 </nav>
