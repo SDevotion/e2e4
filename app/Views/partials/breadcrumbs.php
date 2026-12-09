@@ -18,7 +18,7 @@ $last = count($crumbs) - 1;
         <?php if ($i === $last || $crumb['url'] === null): ?>
             <span class="text-black/75 font-medium overflow-hidden" aria-current="page"><?= e($crumb['title']) ?></span>
         <?php else: ?>
-            <a class="overflow-hidden" href="<?= e(url($crumb['url'])) ?>"><?= e($crumb['title']) ?></a>
+            <a class="overflow-hidden hover:text-yellow-500" href="<?= e(url($crumb['url'])) ?>"><?= e($crumb['title']) ?></a>
         <?php endif; ?>
     <?php endforeach; ?>
 </nav>
