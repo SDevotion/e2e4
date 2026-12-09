@@ -55,6 +55,7 @@ final class ModerationLog
         'section.update'  => 'Изменение раздела',
         'section.delete'  => 'Удаление раздела',
         // Настройки и обслуживание
+        'content.settings' => 'Настройки тем и сообщений',
         'mail.settings'   => 'Настройки почты',
         'mail.test'       => 'Тестовое письмо',
         'storage.gc'      => 'Уборка хранилища',

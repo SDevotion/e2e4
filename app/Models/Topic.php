@@ -18,6 +18,10 @@ use App\Core\Queue;
  * v3.9: инициатор удаления едет в payload очереди, purgeTrash() пишет
  * в лог модерации окончательное удаление файлов и снятые жалобы.
  *
+ * v4: горячие темы (HotTopics). В записи темы живут recent_posts (кольцо
+ * меток времени окна подсчёта) и hot_until; hot_until дублируется в строке
+ * индекса, чтобы списки сортировали без чтения сообщений.
+ *
  * Порядок блокировок: topics/{id}.json → topics/section_*.jsonl → posts/* →
  * views/* → reports → users/* → reads/* → stats.json.
  */
@@ -25,6 +29,14 @@ final class Topic
 {
     private const DIR = 'topics';
     private const META = 'topics/meta';
+
+    /**
+     * «Горячесть» зависит от времени, а кэш logSlice версионируется файлом
+     * индекса. Добавляем в ключ сортировки минутный бакет: угасание темы
+     * без новых записей подхватывается максимум за минуту. Включение
+     * «горячести» мгновенно — новое сообщение меняет версию индекса.
+     */
+    private const HOT_SORT_BUCKET = 60;
 
     /** @var array<int, array>|null */
     private static ?array $live = null;
@@ -42,6 +54,7 @@ final class Topic
             'is_pinned'    => !empty($topic['is_pinned']),
             'posts_count'  => (int)$topic['posts_count'],
             'last_post_id' => (int)($topic['last_post_id'] ?? 0),
+            'hot_until'    => (int)($topic['hot_until'] ?? 0),
         ];
     }
 
@@ -50,7 +63,7 @@ final class Topic
         self::$live = null;
     }
 
-    /** @return array<int, array> id => {id, section_id, last_post_id, last_post_at, is_pinned} */
+    /** @return array<int, array> id => {id, section_id, last_post_id, last_post_at, is_pinned, hot_until} */
     public static function liveIndex(): array
     {
         if (self::$live !== null) return self::$live;
@@ -66,6 +79,7 @@ final class Topic
                     'last_post_id' => (int)($row['last_post_id'] ?? 0),
                     'last_post_at' => (int)$row['last_post_at'],
                     'is_pinned'    => !empty($row['is_pinned']),
+                    'hot_until'    => (int)($row['hot_until'] ?? 0),
                 ];
             }
         }
@@ -79,15 +93,23 @@ final class Topic
 
     public static function forSection(int $sectionId, int $page): array
     {
+        $now   = time();
+        $rules = HotTopics::rules();
+        // Окно подсчёта в ключе сортировки: смена настройки в админке
+        // пересортировывает раздел сразу, не дожидаясь смены версии индекса.
+        $sortTag = $rules['enabled']
+            ? 'topic:hot' . $rules['window'] . ':' . intdiv($now, self::HOT_SORT_BUCKET)
+            : 'topic';
+
         $result = FileDB::logSlice(
             self::indexName($sectionId),
             $page,
             Paginator::PER_PAGE,
             fn (array $a, array $b): int =>
-                ((int)!empty($b['is_pinned']) <=> (int)!empty($a['is_pinned']))
+                (HotTopics::rank($b, $now, $rules) <=> HotTopics::rank($a, $now, $rules))
                 ?: ((int)$b['last_post_at'] <=> (int)$a['last_post_at'])
                 ?: ((int)$b['id'] <=> (int)$a['id']),
-            'topic'
+            $sortTag
         );
 
         $items = [];
@@ -119,6 +141,8 @@ final class Topic
                 'last_post_id'      => 0,
                 'is_pinned'         => false,
                 'is_closed'         => false,
+                'recent_posts'      => [],
+                'hot_until'         => 0,
             ];
             FileDB::recordCreate(self::DIR, $id, $topic);
             FileDB::logAppend(self::indexName($sectionId), self::indexRow($topic));
@@ -135,10 +159,12 @@ final class Topic
             if (!self::find($topicId)) return;
 
             $topic = FileDB::mutate(self::DIR . '/' . $topicId, function (array &$data) use ($userId, $postId): array {
+                $now = time();
                 $data['posts_count'] = (int)$data['posts_count'] + 1;
-                $data['last_post_at'] = time();
+                $data['last_post_at'] = $now;
                 $data['last_post_user_id'] = $userId;
                 $data['last_post_id'] = max((int)($data['last_post_id'] ?? 0), $postId);
+                HotTopics::track($data, $now);
                 return $data;
             });
 
@@ -214,6 +240,7 @@ final class Topic
                 $data['last_post_at'] = $last ? (int)$last['created_at'] : (int)$data['created_at'];
                 $data['last_post_user_id'] = $last ? (int)$last['author_id'] : (int)$data['author_id'];
                 $data['last_post_id'] = $last ? (int)$last['id'] : 0;
+                HotTopics::rebuild($data, $rows, time());
                 return $data;
             });
 

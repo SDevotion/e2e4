@@ -11,7 +11,7 @@ use App\Core\ViewCounter;
  * главная, раздел, непрочитанные. Разметка одна: partials/feed/item.php.
  *
  * Главная строит список по агрегированному индексу живых тем
- * (Topic::liveIndex(): закреплённые сверху, остальные — по последнему сообщению).
+ * (Topic::liveIndex(): закреплённые → горячие → остальные по последнему сообщению).
  * Раздел и непрочитанные отдают уже готовые записи тем — forTopics()
  * превращает их в те же карточки без повторного чтения тем.
  *
@@ -23,24 +23,27 @@ final class Feed
 {
     /**
      * Страница ленты главной: items — карточки, остальное как у Paginator.
-     * Закреплённые темы — сверху (между собой по свежести), как в разделе.
+     * Закреплённые темы — сверху, за ними горячие (между собой по свежести),
+     * затем обычные — тот же порядок, что в разделе.
      */
     public static function page(int $page): array
     {
-        $ids    = [];
-        $times  = [];
-        $pinned = [];
+        $now   = time();
+        $rules = HotTopics::rules();
+        $ids   = [];
+        $times = [];
+        $ranks = [];
 
         foreach (Topic::liveIndex() as $topicId => $row) {
             if ((int)$row['last_post_id'] <= 0) continue; // пустые темы в ленте не показываем
-            $ids[]    = (int)$topicId;
-            $times[]  = (int)$row['last_post_at'];
-            $pinned[] = (int)!empty($row['is_pinned']);
+            $ids[]   = (int)$topicId;
+            $times[] = (int)$row['last_post_at'];
+            $ranks[] = HotTopics::rank($row, $now, $rules);
         }
 
         if ($ids !== []) {
-            // Тот же порядок, что в Topic::forSection: закрепление → свежесть → id
-            array_multisort($pinned, SORT_DESC, $times, SORT_DESC, $ids, SORT_DESC);
+            // Тот же порядок, что в Topic::forSection: закрепление/горячесть → свежесть → id
+            array_multisort($ranks, SORT_DESC, $times, SORT_DESC, $ids, SORT_DESC);
         }
 
         $result = Paginator::paginate($ids, $page);
@@ -122,6 +125,7 @@ final class Feed
             'section_title' => (string)($section['title'] ?? ''),
             'url'           => $url,
             'is_pinned'     => !empty($topic['is_pinned']),
+            'is_hot'        => HotTopics::isHot($topic),
             'is_closed'     => !empty($topic['is_closed']),
         ];
     }
