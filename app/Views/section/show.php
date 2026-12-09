@@ -1,5 +1,3 @@
-<nav class="breadcrumbs"><a href="<?= url('/') ?>">Форум</a> <span>›</span> <?= e($section['title']) ?></nav>
-
 <div class="page-head">
     <div>
         <h1 class="page-title"><?= e($section['title']) ?></h1>
