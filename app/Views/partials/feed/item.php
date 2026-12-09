@@ -2,7 +2,7 @@
 /**
  * Карточка темы — общая для главной, раздела и непрочитанных.
  * Текст — рендер Markdown (как в теме), превью обрезается по высоте в CSS.
- * Значки закрепления/горячести/закрытия — слева, вне белой карточки (2 колонки).
+ * Значки закрепления/горячести/опроса/закрытия — слева, вне белой карточки (2 колонки).
  *
  * @var array  $item
  * @var array  $reads
@@ -13,7 +13,7 @@ $reads         = $reads ?? [];
 $readsBaseline = (int)($readsBaseline ?? 0);
 $moreLabel     = (string)($moreLabel ?? 'Читать →');
 $isUnread      = auth_check() && \App\Models\Reads::isUnread($item['topic'], $reads, $readsBaseline);
-$hasFlags      = !empty($item['is_pinned']) || !empty($item['is_hot']) || !empty($item['is_closed']);
+$hasFlags      = !empty($item['is_pinned']) || !empty($item['is_hot']) || !empty($item['is_poll']) || !empty($item['is_closed']);
 ?>
 <div class="flex gap-4 items-start">
     <?php if ($hasFlags): ?>
@@ -26,6 +26,11 @@ $hasFlags      = !empty($item['is_pinned']) || !empty($item['is_hot']) || !empty
             <?php if (!empty($item['is_pinned'])): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
                     <i class="fa-solid fa-thumbtack text-xs/5 text-black/75" title="Закреплена"></i>
+                </span>
+            <?php endif; ?>
+            <?php if (!empty($item['is_poll'])): ?>
+                <span class="flex items-center justify-center w-8 h-8 bg-violet-300 rounded-full">
+                    <i class="fa-solid fa-square-poll-vertical text-xs/5 text-black/75" title="Есть опрос"></i>
                 </span>
             <?php endif; ?>
             <?php if (!empty($item['is_closed'])): ?>
