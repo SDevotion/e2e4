@@ -1,9 +1,3 @@
-<nav class="breadcrumbs">
-    <a href="<?= url('/') ?>">Форум</a> <span>›</span>
-    <a href="<?= url('/section/' . $section['id']) ?>"><?= e($section['title']) ?></a> <span>›</span>
-    Новая тема
-</nav>
-
 <h1 class="page-title">Новая тема в разделе «<?= e($section['title']) ?>»</h1>
 
 <section class="card form-card form-card--wide">

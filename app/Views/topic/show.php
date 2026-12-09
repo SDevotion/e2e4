@@ -20,12 +20,6 @@ $canReportTopic = auth_check() && can('report.create') && auth_id() !== (int)$to
 $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') || $canDeleteTopic || $canReportTopic;
 ?>
 
-<nav class="breadcrumbs">
-    <a href="<?= url('/') ?>">Форум</a> <span>›</span>
-    <a href="<?= url('/section/' . $section['id']) ?>"><?= e($section['title']) ?></a> <span>›</span>
-    <?= e($topic['title']) ?>
-</nav>
-
 <?php if (!empty($landing)): ?>
     <div hidden data-landing
          data-landing-url="<?= e(url(topic_url((int)$topic['id'], $page, !empty($anchorPost) ? 'post-' . (int)$anchorPost : ''))) ?>"
