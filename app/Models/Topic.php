@@ -282,6 +282,7 @@ final class Topic
             FileDB::logDelete('posts/topic_' . $id);
             FileDB::jsonDelete('posts/meta_' . $id);
             FileDB::jsonDelete('views/topic_' . $id);
+            Poll::forget($id); // опрос темы и его голоса
 
             // Тела — в trash одним rename (рекурсивное удаление — в фоне)
             $trashRel = 'trash/topic_' . $id . '_' . bin2hex(random_bytes(4));

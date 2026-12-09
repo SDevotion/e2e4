@@ -126,6 +126,7 @@ final class Feed
             'url'           => $url,
             'is_pinned'     => !empty($topic['is_pinned']),
             'is_hot'        => HotTopics::isHot($topic),
+            'is_poll'       => Poll::exists($topicId),
             'is_closed'     => !empty($topic['is_closed']),
         ];
     }
