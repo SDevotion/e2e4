@@ -48,6 +48,9 @@
             <a class="admin__link <?= str_starts_with($current, '/admin/categories') ? 'is-active' : '' ?>" href="<?= url('/admin/categories') ?>"><i class="fa-solid fa-folder-tree"></i> Категории</a>
             <a class="admin__link <?= str_starts_with($current, '/admin/sections') ? 'is-active' : '' ?>" href="<?= url('/admin/sections') ?>"><i class="fa-solid fa-folder"></i> Разделы</a>
         <?php endif; ?>
+        <?php if (can('admin.content')): ?>
+            <a class="admin__link <?= str_starts_with($current, '/admin/content') ? 'is-active' : '' ?>" href="<?= url('/admin/content') ?>"><i class="fa-solid fa-comments"></i> Темы и сообщения</a>
+        <?php endif; ?>
         <?php if (can('admin.mail')): ?>
             <a class="admin__link <?= str_starts_with($current, '/admin/mail') ? 'is-active' : '' ?>" href="<?= url('/admin/mail') ?>"><i class="fa-solid fa-envelope"></i> Почта</a>
         <?php endif; ?>
