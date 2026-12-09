@@ -33,6 +33,7 @@ final class Breadcrumbs
         '/moderation'           => [['Модерация', null]],
         '/moderation/log'       => [['Модерация', '/moderation'], ['Лог', null]],
         '/admin/users'          => [['Пользователи', null]],
+        '/admin/content'        => [['Темы и сообщения', null]],
         '/admin/mail'           => [['Почтовый сервер', null]],
         '/admin/roles'          => [['Роли и права', null]],
         '/admin/roles/new'      => [['Роли и права', '/admin/roles'], ['Новая роль', null]],
