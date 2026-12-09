@@ -3,7 +3,7 @@
  * Первое сообщение темы — карточка ровно в том же виде, что и сообщение
  * в ленте на главной: автор (аватар + имя/дата), заголовок, текст,
  * просмотры/ответы. Действия — в dropdown справа от автора.
- * Значки закрепления/закрытия — слева, вне белой карточки (2 колонки).
+ * Значки закрепления/горячести/закрытия — слева, вне белой карточки (2 колонки).
  *
  * Показывается на КАЖДОЙ странице темы. Если страница не первая,
  * помечаем карточку бейджем «начало темы», чтобы не путать с ответами.
@@ -27,11 +27,17 @@ $authorId  = $hasBody ? (int)$post['author_id'] : (int)$topic['author_id'];
 $createdAt = $hasBody ? (int)$post['created_at'] : (int)$topic['created_at'];
 $author    = $users[$authorId] ?? null;
 $replies   = max(0, (int)$topic['posts_count'] - 1);
-$hasFlags  = !empty($topic['is_pinned']) || !empty($topic['is_closed']);
+$isHot     = \App\Models\HotTopics::isHot($topic);
+$hasFlags  = !empty($topic['is_pinned']) || $isHot || !empty($topic['is_closed']);
 ?>
 <div class="flex gap-4 items-start mb-4">
     <?php if ($hasFlags): ?>
         <div class="flex flex-col gap-2 py-4">
+            <?php if ($isHot): ?>
+                <span class="flex items-center justify-center w-8 h-8 bg-orange-400 rounded-full">
+                    <i class="fa-solid fa-fire text-xs/5 text-black/75" title="Горячая тема"></i>
+                </span>
+            <?php endif; ?>
             <?php if (!empty($topic['is_pinned'])): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
                     <i class="fa-solid fa-thumbtack text-xs/5 text-black/75" title="Закреплена"></i>
