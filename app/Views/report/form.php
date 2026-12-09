@@ -1,5 +1,3 @@
-<nav class="breadcrumbs"><a href="<?= url('/') ?>">Форум</a> <span>›</span> Жалоба</nav>
-
 <div class="auth-wrap">
     <section class="card form-card">
         <h1>Жалоба</h1>
