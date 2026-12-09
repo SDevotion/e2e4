@@ -13,8 +13,8 @@ use App\Models\Stats;
 use App\Models\Topic;
 
 /**
- * Данные каркаса публичных страниц: шапка (пользователь, непрочитанные)
- * и правая колонка (категории с разделами, топ авторов).
+ * Данные каркаса публичных страниц: шапка (пользователь, непрочитанные,
+ * хлебные крошки) и правая колонка (категории с разделами, топ авторов).
  *
  * Подмешивается в layout через View::render — контроллеры об этом не знают.
  * Каркас не имеет права ронять страницу: при любом сбое хранилища отдаём
@@ -29,22 +29,24 @@ final class Layout
             [$sectionId, $categoryId] = self::place();
 
             return [
-                'layoutUser'     => $user,
-                'layoutUnread'   => $user !== null ? Reads::countUnread((int)$user['id']) : 0,
-                'layoutNav'      => self::nav(),
-                'layoutAuthors'  => Authors::top(5),
-                'layoutSection'  => $sectionId,
-                'layoutCategory' => $categoryId,
+                'layoutUser'        => $user,
+                'layoutUnread'      => $user !== null ? Reads::countUnread((int)$user['id']) : 0,
+                'layoutNav'         => self::nav(),
+                'layoutAuthors'     => Authors::top(5),
+                'layoutSection'     => $sectionId,
+                'layoutCategory'    => $categoryId,
+                'layoutBreadcrumbs' => Breadcrumbs::build(),
             ];
         } catch (\Throwable $e) {
             error_log('[Layout] каркас не собран: ' . $e->getMessage());
             return [
-                'layoutUser'     => null,
-                'layoutUnread'   => 0,
-                'layoutNav'      => [],
-                'layoutAuthors'  => [],
-                'layoutSection'  => 0,
-                'layoutCategory' => 0,
+                'layoutUser'        => null,
+                'layoutUnread'      => 0,
+                'layoutNav'         => [],
+                'layoutAuthors'     => [],
+                'layoutSection'     => 0,
+                'layoutCategory'    => 0,
+                'layoutBreadcrumbs' => [],
             ];
         }
     }
