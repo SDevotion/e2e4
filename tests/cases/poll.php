@@ -383,7 +383,7 @@ test('опрос: модалка центрируется и поля не от�
 
     $html = View::partial('partials/poll/builder');
     assertTrue(str_contains($html, 'data-poll-modal'));
-    assertTrue(str_contains($html, 'style="margin: auto"'), 'окно должно открываться по центру');
+    assertTrue(str_contains($html, 'm-auto'), 'окно должно открываться по центру');
     assertTrue(str_contains($html, 'data-poll-fields disabled'), 'до «Готово» поля выключены');
     assertTrue(str_contains($html, 'name="poll_enabled" value="0"'));
 });
