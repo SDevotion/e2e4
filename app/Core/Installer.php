@@ -23,8 +23,10 @@ final class Installer
      * Версия схемы boot. При изменении прав/структуры — инкрементировать.
      * 4: право admin.content («Темы и сообщения») — syncRolePermissions()
      * дописывает его существующим ролям (admin — включено, остальным — нет).
+     * 5: права опросов (poll.create / poll.edit / poll.delete).
+     * 6: право poll.vote («Участие в голосованиях»).
      */
-    private const BOOT_VERSION = 4;
+    private const BOOT_VERSION = 6;
 
     public static function run(): void
     {
