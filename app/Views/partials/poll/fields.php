@@ -1,0 +1,87 @@
+<?php
+/**
+ * Поля опроса — общие для модального окна (composer), страницы нового опроса
+ * и страницы правки. Имена полей одинаковые, сервер разбирает их одним
+ * Poll::normalize().
+ *
+ * Варианты: в DOM всегда 10 строк, лишние скрыты; кнопка «Добавить вариант»
+ * показывает следующую, крестик — убирает строку и сдвигает значения вверх.
+ * Пустые варианты сервер отбрасывает.
+ *
+ * Список «сколько вариантов можно выбрать» ограничен числом добавленных
+ * вариантов: на сервере здесь только исходный список, дальше его перестраивает
+ * app.js при каждом изменении вариантов.
+ *
+ * @var array|null $poll     определение опроса (question/options/multiple/max_choices/allow_revoke/duration)
+ * @var bool       $required ставить ли required: на страницах формы — да,
+ *                           в модалке — нет (валидирует app.js, иначе закрытая
+ *                           модалка блокировала бы отправку темы)
+ */
+$poll     = $poll ?? null;
+$required = (bool)($required ?? false);
+$req      = $required ? ' required' : '';
+
+$options = [];
+foreach ((array)($poll['options'] ?? []) as $option) $options[] = (string)($option['text'] ?? '');
+$shown = max(\App\Models\Poll::MIN_OPTIONS, min(\App\Models\Poll::MAX_OPTIONS, count($options)));
+
+$multiple    = !empty($poll['multiple']);
+$maxChoices  = (int)($poll['max_choices'] ?? 2);
+$allowRevoke = $poll === null ? true : !empty($poll['allow_revoke']);
+$duration    = (int)($poll['duration'] ?? 0);
+?>
+<div class="flex items-center gap-2 p-4 border-b border-zinc-200">
+    <input id="poll-question" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" type="text" name="poll[question]" maxlength="<?= (int)\App\Models\Poll::MAX_QUESTION ?>"
+           value="<?= e((string)($poll['question'] ?? '')) ?>" placeholder="О чём спрашиваем?"<?= $req ?> data-poll-question>
+</div>
+
+<div class="flex flex-col items-start border-b border-zinc-200">
+    <div class="flex flex-col w-full gap-2" data-poll-options>
+        <?php for ($i = 0; $i < \App\Models\Poll::MAX_OPTIONS; $i++): ?>
+            <div class="flex items-center gap-4 px-4 first:pt-4 last:pb-4" data-poll-option<?= $i >= $shown ? ' hidden' : '' ?>>
+                <input class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" type="text" name="poll[options][]" maxlength="<?= (int)\App\Models\Poll::MAX_OPTION ?>"
+                       value="<?= e($options[$i] ?? '') ?>" placeholder="Вариант <?= $i + 1 ?>"<?= $i < 2 ? $req : '' ?>>
+                <?php if ($i >= 2): ?>
+                    <button type="button" class="btn btn--ghost btn--sm" data-poll-option-remove title="Убрать вариант" aria-label="Убрать вариант">✕</button>
+                <?php endif; ?>
+            </div>
+        <?php endfor; ?>
+    </div>
+    <button type="button" class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer m-4 hover:border-yellow-500" data-poll-option-add><i class="fa-solid fa-plus"></i>Добавить вариант</button>
+</div>
+
+<div class="flex flex-col items-start gap-2 p-4">
+    <label class="flex items-center gap-2 text-xs/5 text-black/75">
+        <input type="radio" name="poll[type]" value="single"<?= $multiple ? '' : ' checked' ?> data-poll-type>
+        Один вариант
+    </label>
+    <label class="flex items-center gap-2 text-xs/5 text-black/75">
+        <input type="radio" name="poll[type]" value="multiple"<?= $multiple ? ' checked' : '' ?> data-poll-type>
+        Несколько вариантов
+    </label>
+</div>
+
+<div class="flex flex-col items-start gap-2 px-4 pb-4" data-poll-max<?= $multiple ? '' : ' hidden' ?>>
+    <select class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" id="poll-max" name="poll[max_choices]" data-poll-max-select>
+        <?php for ($n = 1; $n <= $shown; $n++): ?>
+            <option value="<?= $n ?>"<?= $n === $maxChoices ? ' selected' : '' ?>><?= $n ?></option>
+        <?php endfor; ?>
+    </select>
+</div>
+
+<div class="flex flex-col items-start border-t border-b border-zinc-200 p-4 gap-2">
+    <label class="flex items-center gap-2 text-xs/5 text-black/75">
+        <input type="checkbox" name="poll[allow_revoke]" value="1"<?= $allowRevoke ? ' checked' : '' ?>>
+        Можно снять свой голос
+    </label>
+    <small class="text-xs/5 text-black/50">Участник сможет удалить свой голос и проголосовать заново. Если выключить — голос окончательный.</small>
+</div>
+
+<div class="flex flex-col items-start p-4 gap-2">
+    <select class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" id="poll-duration" name="poll[duration]">
+        <?php foreach (\App\Models\Poll::DURATIONS as $minutes => $label): ?>
+            <option value="<?= (int)$minutes ?>"<?= (int)$minutes === $duration ? ' selected' : '' ?>><?= e($label) ?></option>
+        <?php endforeach; ?>
+    </select>
+    <small class="text-xs/5 text-black/50">Когда срок выйдет, голосование закроется, а результаты останутся.</small>
+</div>
