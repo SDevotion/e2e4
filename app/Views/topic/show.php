@@ -77,6 +77,7 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
     'views'      => (int)$views,
     'section'    => $section,
     'isRepeated' => !$isFirstPage,
+    'poll'       => $poll ?? null,
 ]) ?>
 
 <?= paginate_links($pagination) ?>

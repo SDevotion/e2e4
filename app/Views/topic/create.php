@@ -13,6 +13,7 @@
             <textarea id="body" name="body" data-easymde placeholder="Текст в формате Markdown…"><?= old('body') ?></textarea>
         </div>
         <div class="form-actions">
+            <?= \App\Core\View::partial('partials/poll/builder') ?>
             <button class="btn btn--primary" type="submit">Создать тему</button>
             <a class="btn btn--ghost" href="<?= url('/section/' . $section['id']) ?>">Отмена</a>
         </div>
