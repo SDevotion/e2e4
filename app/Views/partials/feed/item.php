@@ -15,15 +15,23 @@ $moreLabel     = (string)($moreLabel ?? 'Читать →');
 $isUnread      = auth_check() && \App\Models\Reads::isUnread($item['topic'], $reads, $readsBaseline);
 $hasFlags      = !empty($item['is_pinned']) || !empty($item['is_closed']);
 ?>
-<div class="feed-row<?= $hasFlags ? ' feed-row--flagged' : '' ?>">
+<div class="flex gap-4 items-start">
     <?php if ($hasFlags): ?>
-        <div class="feed-row__flags">
-            <?php if (!empty($item['is_pinned'])): ?><i class="fa-solid fa-thumbtack feed-flag" title="Закреплена"></i><?php endif; ?>
-            <?php if (!empty($item['is_closed'])): ?><i class="fa-solid fa-lock feed-flag" title="Закрыта"></i><?php endif; ?>
+        <div class="flex flex-col gap-2 py-4">
+            <?php if (!empty($item['is_pinned'])): ?>
+                <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
+                    <i class="fa-solid fa-thumbtack text-xs/5 text-black/75" title="Закреплена"></i>
+                </span>
+            <?php endif; ?>
+            <?php if (!empty($item['is_closed'])): ?>
+                <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
+                    <i class="fa-solid fa-lock text-xs/5 text-black/75" title="Закрыта"></i>
+                </span>
+            <?php endif; ?>
         </div>
     <?php endif; ?>
-    <article class="card feed-item">
-    <header class="feed-item__head">
+    <article class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden">
+    <header class="flex items-center gap-2 p-4">
         <?= \App\Core\View::partial('partials/author', [
             'id'        => (int)$item['author_id'],
             'name'      => (string)$item['author_name'],
@@ -31,26 +39,28 @@ $hasFlags      = !empty($item['is_pinned']) || !empty($item['is_closed']);
             'size'      => 'lg',
         ]) ?>
 
-        <div class="feed-item__tools">
-            <?php if ($isUnread): ?><span class="badge badge--unread" title="Есть непрочитанные">новые</span><?php endif; ?>
-        </div>
+        <?php if ($isUnread): ?>
+            <div class="flex self-start ml-auto">
+                <span class="bg-violet-200 text-xs/5 uppercase text-black/75 font-medium rounded-sm px-2" title="Есть непрочитанные">Новое</span>
+            </div>
+        <?php endif; ?>
     </header>
 
-    <h2 class="feed-item__title">
-        <a href="<?= e(url($item['url'])) ?>"><?= e($item['title']) ?></a>
+    <h2 class="text-ms/5 text-black/75 font-medium px-4 pb-4">
+        <a class="hover:text-yellow-500" href="<?= e(url($item['url'])) ?>"><?= e($item['title']) ?></a>
     </h2>
 
     <?php if ($item['excerpt'] !== ''): ?>
-        <div class="feed-item__text markdown"><?= $item['excerpt'] ?></div>
+        <div class="relative max-h-50 px-4 mb-4 text-xs/5 text-black/75 overflow-hidden markdown"><?= $item['excerpt'] ?></div>
     <?php endif; ?>
 
-    <footer class="feed-item__meta">
-        <span class="feed-item__stat" title="Просмотров темы"><i class="fa-solid fa-eye"></i> <b><?= (int)$item['views'] ?></b></span>
-        <span class="feed-item__stat" title="Ответов в теме"><i class="fa-solid fa-comment"></i> <b><?= (int)$item['replies'] ?></b></span>
+    <footer class="flex items-center gap-4 p-4 text-xs/5 text-black/75 border-t border-zinc-200">
+        <span class="flex items-center gap-2" title="Просмотров темы"><i class="fa-solid fa-eye text-black/50"></i> <b><?= (int)$item['views'] ?></b></span>
+        <span class="flex items-center gap-2" title="Ответов в теме"><i class="fa-solid fa-comment text-black/50"></i> <b><?= (int)$item['replies'] ?></b></span>
         <?php if ($item['section_title'] !== ''): ?>
-            <a href="<?= url('/section/' . (int)$item['section_id']) ?>"><?= e($item['section_title']) ?></a>
+            <a class="hover:text-yellow-500" href="<?= url('/section/' . (int)$item['section_id']) ?>"><?= e($item['section_title']) ?></a>
         <?php endif; ?>
-        <a class="feed-item__more" href="<?= e(url($item['url'])) ?>"><?= e($moreLabel) ?></a>
+        <a class="text-xs/5 text-black/75 ml-auto hover:text-yellow-500" href="<?= e(url($item['url'])) ?>"><?= e($moreLabel) ?></a>
     </footer>
     </article>
 </div>
