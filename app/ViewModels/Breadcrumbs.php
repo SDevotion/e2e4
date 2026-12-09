@@ -78,7 +78,7 @@ final class Breadcrumbs
         return self::current(self::dynamic($path, $root));
     }
 
-    /** Адреса с id: раздел, тема, сообщение, профиль, жалоба, формы админки. */
+    /** Адреса с id: раздел, тема, сообщение, опрос, профиль, жалоба, формы админки. */
     private static function dynamic(string $path, array $root): array
     {
         // /section/{id} и /section/{id}/new-topic
@@ -96,6 +96,10 @@ final class Breadcrumbs
         // Правка сообщения и жалобы: продолжают цепочку темы
         if (preg_match('#^/topic/(\d+)/post/\d+/edit$#', $path, $m) === 1) {
             return self::append(self::topic((int)$m[1]), 'Редактирование сообщения');
+        }
+        // Опрос темы: добавление и правка продолжают цепочку темы
+        if (preg_match('#^/topic/(\d+)/poll/(new|edit)$#', $path, $m) === 1) {
+            return self::append(self::topic((int)$m[1]), $m[2] === 'new' ? 'Новый опрос' : 'Редактирование опроса');
         }
         if (preg_match('#^/report/topic/(\d+)$#', $path, $m) === 1) {
             return self::append(self::topic((int)$m[1]), 'Жалоба');
