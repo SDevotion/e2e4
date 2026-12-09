@@ -19,8 +19,12 @@ use App\Models\User;
  */
 final class Installer
 {
-    /** Версия схемы boot. При изменении прав/структуры — инкрементировать. */
-    private const BOOT_VERSION = 3;
+    /**
+     * Версия схемы boot. При изменении прав/структуры — инкрементировать.
+     * 4: право admin.content («Темы и сообщения») — syncRolePermissions()
+     * дописывает его существующим ролям (admin — включено, остальным — нет).
+     */
+    private const BOOT_VERSION = 4;
 
     public static function run(): void
     {
@@ -190,7 +194,7 @@ final class Installer
 
         FileDB::ensureDir(STORAGE_PATH);
         $fh = @fopen($lock, 'c+');
-        if ($fh === false) throw new \RuntimeException('Не удалось открыть файл блокировки: ' . $lock);
+        if ($fh === false) throw new \RuntimeException('Не открыть файл блокировки: ' . $lock);
         if (!@flock($fh, LOCK_EX)) { fclose($fh); throw new \RuntimeException('Не захватить installed.lock'); }
 
         try {
