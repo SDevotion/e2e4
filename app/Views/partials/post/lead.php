@@ -3,7 +3,7 @@
  * Первое сообщение темы — карточка ровно в том же виде, что и сообщение
  * в ленте на главной: автор (аватар + имя/дата), заголовок, текст,
  * просмотры/ответы. Действия — в dropdown справа от автора.
- * Значки закрепления/горячести/закрытия — слева, вне белой карточки (2 колонки).
+ * Значки закрепления/горячести/опроса/закрытия — слева, вне белой карточки (2 колонки).
  *
  * Показывается на КАЖДОЙ странице темы. Если страница не первая,
  * помечаем карточку бейджем «начало темы», чтобы не путать с ответами.
@@ -15,12 +15,14 @@
  * @var int        $views
  * @var array|null $section
  * @var bool       $isRepeated
+ * @var array|null $poll   данные опроса (Poll::panel), null — опроса нет
  */
 $post       = $post ?? null;
 $users      = $users ?? [];
 $views      = (int)($views ?? 0);
 $section    = $section ?? null;
 $isRepeated = (bool)($isRepeated ?? false);
+$poll       = $poll ?? null;
 
 $hasBody   = $post !== null;
 $authorId  = $hasBody ? (int)$post['author_id'] : (int)$topic['author_id'];
@@ -28,7 +30,7 @@ $createdAt = $hasBody ? (int)$post['created_at'] : (int)$topic['created_at'];
 $author    = $users[$authorId] ?? null;
 $replies   = max(0, (int)$topic['posts_count'] - 1);
 $isHot     = \App\Models\HotTopics::isHot($topic);
-$hasFlags  = !empty($topic['is_pinned']) || $isHot || !empty($topic['is_closed']);
+$hasFlags  = !empty($topic['is_pinned']) || $isHot || $poll !== null || !empty($topic['is_closed']);
 ?>
 <div class="flex gap-4 items-start mb-4">
     <?php if ($hasFlags): ?>
@@ -41,6 +43,11 @@ $hasFlags  = !empty($topic['is_pinned']) || $isHot || !empty($topic['is_closed']
             <?php if (!empty($topic['is_pinned'])): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
                     <i class="fa-solid fa-thumbtack text-xs/5 text-black/75" title="Закреплена"></i>
+                </span>
+            <?php endif; ?>
+            <?php if ($poll !== null): ?>
+                <span class="flex items-center justify-center w-8 h-8 bg-violet-300 rounded-full">
+                    <i class="fa-solid fa-square-poll-vertical text-xs/5 text-black/75" title="Есть опрос"></i>
                 </span>
             <?php endif; ?>
             <?php if (!empty($topic['is_closed'])): ?>
@@ -82,6 +89,10 @@ $hasFlags  = !empty($topic['is_pinned']) || $isHot || !empty($topic['is_closed']
                 (<?= e($users[(int)($post['updated_by'] ?? 0)]['username'] ?? '—') ?>)
             </p>
         <?php endif; ?>
+    <?php endif; ?>
+
+    <?php if ($poll !== null): ?>
+        <?= \App\Core\View::partial('partials/poll/panel', ['panel' => $poll, 'topicId' => (int)$topic['id']]) ?>
     <?php endif; ?>
 
     <footer class="flex items-center gap-4 p-4 text-xs/5 text-black/75 border-t border-zinc-200">

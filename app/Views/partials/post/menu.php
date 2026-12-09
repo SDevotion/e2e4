@@ -17,6 +17,12 @@ $isFirst  = (bool)($isFirst ?? false);
 $canEdit   = can_for('post.edit', $authorId);
 $canDelete = !$isFirst && can_for('post.delete', $authorId);
 $canReport = auth_check() && can('report.create') && auth_id() !== $authorId;
+
+// Опрос добавляется в тему из меню её первого сообщения — если опроса ещё нет
+$topic     = $isFirst ? \App\Models\Topic::find($topicId) : null;
+$canAttach = $topic !== null
+    && !\App\Models\Poll::exists($topicId)
+    && \App\Models\Poll::canAttach($topic);
 ?>
 <details class="relative border border border-zinc-200 rounded-full cursor-pointer self-start ml-auto hover:border-yellow-500 open:border-yellow-500" data-dropdown>
     <summary class="flex items-center gap-4 px-4 py-2" title="Действия с сообщением" aria-label="Действия с сообщением">
@@ -25,6 +31,9 @@ $canReport = auth_check() && can('report.create') && auth_id() !== $authorId;
     <div class="absolute right-0 mt-2 z-60 min-w-50 bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 overflow-hidden">
         <?php if ($canEdit): ?>
             <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/topic/' . $topicId . '/post/' . $postId . '/edit') ?>"><i class="fa-solid fa-pen"></i>Изменить</a>
+        <?php endif; ?>
+        <?php if ($canAttach): ?>
+            <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/topic/' . $topicId . '/poll/new') ?>"><i class="fa-solid fa-square-poll-vertical"></i>Добавить опрос</a>
         <?php endif; ?>
         <?php if ($canReport): ?>
             <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/report/post/' . $topicId . '/' . $postId) ?>"><i class="fa-solid fa-flag"></i>Пожаловаться</a>
