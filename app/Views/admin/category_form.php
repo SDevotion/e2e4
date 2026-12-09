@@ -1,5 +1,4 @@
 <?php $isEdit = $category !== null; ?>
-<nav class="breadcrumbs"><a href="<?= url('/admin/categories') ?>">Категории</a> <span>›</span> <?= $isEdit ? 'Редактирование' : 'Новая категория' ?></nav>
 <h1 class="page-title"><?= $isEdit ? 'Редактировать категорию' : 'Новая категория' ?></h1>
 
 <section class="card form-card form-card--wide">

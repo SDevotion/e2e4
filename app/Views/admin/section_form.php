@@ -1,5 +1,4 @@
 <?php $isEdit = $section !== null; ?>
-<nav class="breadcrumbs"><a href="<?= url('/admin/sections') ?>">Разделы</a> <span>›</span> <?= $isEdit ? 'Редактирование' : 'Новый раздел' ?></nav>
 <h1 class="page-title"><?= $isEdit ? 'Редактировать раздел' : 'Новый раздел' ?></h1>
 
 <section class="card form-card form-card--wide">

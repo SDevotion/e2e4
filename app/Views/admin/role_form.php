@@ -5,7 +5,6 @@ $oldPerms = old_array('perm');
 $hasOld = $oldPerms !== [];
 $defs = \App\Core\Gate::definitions();
 ?>
-<nav class="breadcrumbs"><a href="<?= url('/admin/roles') ?>">Роли и права</a> <span>›</span> <?= $isEdit ? 'Редактирование' : 'Новая роль' ?></nav>
 <h1 class="page-title"><?= $isEdit ? 'Редактировать роль' : 'Новая роль' ?></h1>
 
 <section class="card form-card form-card--wide">
