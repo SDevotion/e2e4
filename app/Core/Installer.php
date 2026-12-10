@@ -26,8 +26,9 @@ final class Installer
      * 5: права опросов (poll.create / poll.edit / poll.delete).
      * 6: право poll.vote («Участие в голосованиях»).
      * 7: права отложенных публикаций (scheduled.create / scheduled.edit / scheduled.delete).
+     * 8: право scheduled.publish («Досрочная публикация») отделено от scheduled.edit.
      */
-    private const BOOT_VERSION = 7;
+    private const BOOT_VERSION = 8;
 
     public static function run(): void
     {
