@@ -18,7 +18,7 @@ $hasFlags      = $isUnread || !empty($item['is_pinned']) || !empty($item['is_hot
 ?>
 <div class="flex gap-4 items-start">
     <?php if ($hasFlags): ?>
-        <div class="flex flex-col gap-2 py-4">
+        <div class="flex flex-col gap-2 py-4 -ml-12">
             <?php if ($isUnread): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-slate-400 rounded-full">
                     <i class="fa-solid fa-message text-xs/5 text-white" title="Есть непрочитанные"></i>
