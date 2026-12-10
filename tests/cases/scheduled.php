@@ -1,0 +1,322 @@
+<?php
+declare(strict_types=1);
+
+use App\Core\FileDB;
+use App\Core\Gate;
+use App\Core\Queue;
+use App\Models\Poll;
+use App\Models\Post;
+use App\Models\ScheduledTopic;
+use App\Models\Topic;
+use App\Models\User;
+
+/** Черновик отложенной публикации (по умолчанию — выход через час). */
+function schedDraft(int $sectionId = 1, int $authorId = 10, ?int $publishAt = null, array $extra = []): array
+{
+    return ScheduledTopic::create(array_merge([
+        'section_id'  => $sectionId,
+        'author_id'   => $authorId,
+        'author_name' => 'author',
+        'title'       => 'Отложенная тема',
+        'body'        => 'Текст темы',
+        'poll'        => null,
+        'is_pinned'   => false,
+        'is_closed'   => false,
+        'publish_at'  => $publishAt ?? time() + 3600,
+    ], $extra));
+}
+
+/** Прогон очереди как в bin/worker.php (задачи удаления). */
+function schedDrainQueue(): void
+{
+    for ($batch = 0; $batch < 10; $batch++) {
+        $tasks = Queue::pending(50);
+        if ($tasks === []) return;
+        foreach ($tasks as $task) {
+            $payload = is_array($task['payload'] ?? null) ? $task['payload'] : [];
+            switch ((string)$task['type']) {
+                case 'user.purge':  User::purge($payload); break;
+                case 'topic.purge': Topic::purgeTrash($payload); break;
+            }
+            Queue::complete((int)$task['id']);
+        }
+        resetLocalSnapshots();
+    }
+}
+
+function schedRow(string $action): ?array
+{
+    foreach (FileDB::logRead('moderation') as $row) {
+        if ((string)$row['action'] === $action) return $row;
+    }
+    return null;
+}
+
+test('отложенные: create сохраняет черновик pending и строку индекса', function () {
+    seedForum();
+    $item = schedDraft();
+
+    assertSame('pending', $item['status']);
+    assertSame(0, (int)$item['topic_id']);
+    $found = ScheduledTopic::find((int)$item['id']);
+    assertSame('Отложенная тема', $found['title']);
+    assertSame('Текст темы', $found['body']);
+    assertSame(1, count(FileDB::logRead('scheduled/index')));
+    assertSame([], ScheduledTopic::due(), 'срок ещё не настал');
+});
+
+test('отложенные: parseTime строго валидирует, timeError ограничивает горизонт', function () {
+    $ts = ScheduledTopic::parseTime(date('Y-m-d\TH:i', time() + 3600));
+    assertTrue($ts !== null);
+    assertSame(date('Y-m-d\TH:i', $ts), ScheduledTopic::inputTime($ts));
+    assertTrue(ScheduledTopic::parseTime(date('Y-m-d\TH:i:s', time() + 3600)) !== null, 'формат с секундами');
+
+    assertSame(null, ScheduledTopic::parseTime(''));
+    assertSame(null, ScheduledTopic::parseTime('завтра в 10'));
+    assertSame(null, ScheduledTopic::parseTime('2026-02-30T10:00'), 'несуществующая дата');
+    assertSame(null, ScheduledTopic::parseTime('2026-13-01T10:00'), 'несуществующий месяц');
+
+    assertSame(null, ScheduledTopic::timeError(time() + 3600));
+    assertTrue(ScheduledTopic::timeError(null) !== null);
+    assertTrue(ScheduledTopic::timeError(time()) !== null, 'прошлое запрещено');
+    assertTrue(ScheduledTopic::timeError(time() + 2 * ScheduledTopic::MAX_HORIZON) !== null, 'дальше года нельзя');
+});
+
+test('отложенные: publishDue выпускает тему с опросом и флагами, лог — Система', function () {
+    seedForum();
+    $user = User::create('author', 'a@example.com', 'secret123');
+    $poll = Poll::normalize(['question' => 'Как дела?', 'options' => ['Хорошо', 'Плохо'], 'type' => 'single'])['data'];
+    $item = schedDraft(1, (int)$user['id'], time() - 5, [
+        'poll' => $poll, 'is_pinned' => true, 'is_closed' => true,
+    ]);
+
+    $done = ScheduledTopic::publishDue();
+    assertSame(1, $done['published']);
+    assertSame(0, $done['failed']);
+
+    $fresh = ScheduledTopic::find((int)$item['id']);
+    assertSame('published', $fresh['status']);
+    $topic = Topic::find((int)$fresh['topic_id']);
+    assertTrue($topic !== null);
+    assertSame('Отложенная тема', $topic['title']);
+    assertTrue(!empty($topic['is_pinned']));
+    assertTrue(!empty($topic['is_closed']));
+    assertSame(1, (int)$topic['posts_count']);
+    assertSame('Текст темы', Post::first((int)$topic['id'])['body']);
+    assertTrue(Poll::find((int)$topic['id']) !== null, 'опрос должен опубликоваться вместе с темой');
+
+    $row = schedRow('scheduled.publish');
+    assertTrue($row !== null);
+    assertSame(0, $row['actor_id']);
+    assertSame('Система', $row['actor_name']);
+    assertSame((int)$topic['id'], (int)$row['topic_id']);
+    assertTrue(schedRow('poll.create') !== null, 'создание опроса при публикации логируется');
+});
+
+test('отложенные: публикация идемпотентна, replace опубликованной запрещён', function () {
+    seedForum();
+    $user = User::create('author', 'a@example.com', 'secret123');
+    $item = schedDraft(1, (int)$user['id'], time() - 5);
+
+    $one = ScheduledTopic::publishOne((int)$item['id']);
+    assertTrue($one['ok']);
+    $two = ScheduledTopic::publishOne((int)$item['id']);
+    assertFalse($two['ok'], 'повторная публикация не должна создавать дубль');
+    assertSame(1, Topic::countBySection(1));
+    assertSame(0, ScheduledTopic::publishDue()['published']);
+
+    $replaced = ScheduledTopic::replace((int)$item['id'], [
+        'section_id' => 1, 'title' => 'Другой', 'body' => 'текст',
+        'poll' => null, 'is_pinned' => false, 'is_closed' => false, 'publish_at' => time() + 3600,
+    ]);
+    assertSame(null, $replaced, 'опубликованную запись редактировать нельзя');
+});
+
+test('отложенные: досрочная публикация force пишет актора', function () {
+    seedForum();
+    $user = User::create('author', 'a@example.com', 'secret123');
+    $item = schedDraft(1, (int)$user['id']); // выход через час
+
+    $early = ScheduledTopic::publishOne((int)$item['id']);
+    assertFalse($early['ok'], 'без force срок не настал — публикации быть не должно');
+    assertSame('pending', ScheduledTopic::find((int)$item['id'])['status']);
+
+    $forced = ScheduledTopic::publishOne((int)$item['id'], true, 99, 'moderator');
+    assertTrue($forced['ok']);
+    $row = schedRow('scheduled.publish');
+    assertSame(99, $row['actor_id']);
+    assertSame('moderator', $row['actor_name']);
+    assertTrue(str_contains($row['details'], 'досрочно'));
+});
+
+test('отложенные: удалённый раздел → failed и лог отмены', function () {
+    seedForum();
+    $user = User::create('author', 'a@example.com', 'secret123');
+    $item = schedDraft(999, (int)$user['id'], time() - 5); // раздела не существует
+
+    $done = ScheduledTopic::publishDue();
+    assertSame(0, $done['published']);
+    assertSame(1, $done['failed']);
+    $fresh = ScheduledTopic::find((int)$item['id']);
+    assertSame('failed', $fresh['status']);
+    assertSame('раздел удалён', $fresh['error']);
+    assertTrue(schedRow('scheduled.fail') !== null);
+    assertSame(0, Topic::countBySection(1), 'тема не должна создаваться');
+});
+
+test('отложенные: удалённый автор → failed', function () {
+    seedForum();
+    $item = schedDraft(1, 777, time() - 5); // автора не существует
+
+    $done = ScheduledTopic::publishDue();
+    assertSame(1, $done['failed']);
+    assertSame('автор удалён', ScheduledTopic::find((int)$item['id'])['error']);
+    assertSame(0, Topic::countBySection(1));
+});
+
+test('отложенные: заблокированный автор → failed', function () {
+    seedForum();
+    $user = User::create('author', 'a@example.com', 'secret123');
+    User::setBlocked((int)$user['id'], true);
+    $item = schedDraft(1, (int)$user['id'], time() - 5);
+
+    $done = ScheduledTopic::publishDue();
+    assertSame(1, $done['failed']);
+    assertSame('автор заблокирован', ScheduledTopic::find((int)$item['id'])['error']);
+    assertSame(0, Topic::countBySection(1));
+});
+
+test('отложенные: replace меняет поля, delete убирает запись и индекс', function () {
+    seedForum();
+    $item = schedDraft();
+
+    $updated = ScheduledTopic::replace((int)$item['id'], [
+        'section_id' => 2, 'title' => 'Новый заголовок', 'body' => 'Новый текст',
+        'poll' => null, 'is_pinned' => true, 'is_closed' => false, 'publish_at' => time() + 7200,
+    ]);
+    assertSame($item['id'], $updated['id']);
+    assertSame('Новый заголовок', $updated['title']);
+    assertSame(2, (int)$updated['section_id']);
+    assertTrue(!empty($updated['is_pinned']));
+    assertSame('pending', $updated['status']);
+
+    $deleted = ScheduledTopic::delete((int)$item['id']);
+    assertTrue($deleted !== null);
+    assertSame(null, ScheduledTopic::find((int)$item['id']));
+    assertSame([], FileDB::logRead('scheduled/index'));
+    assertSame(null, ScheduledTopic::delete((int)$item['id']), 'повторное удаление идемпотентно');
+});
+
+test('отложенные: page фильтрует по автору и произвольным фильтром', function () {
+    seedForum();
+    schedDraft(1, 10);
+    schedDraft(1, 20);
+    schedDraft(2, 10);
+
+    $mine = ScheduledTopic::page(1, 10);
+    assertSame(2, $mine['total']);
+    foreach ($mine['items'] as $item) assertSame(10, (int)$item['author_id']);
+
+    assertSame(3, ScheduledTopic::page(1)['total']);
+
+    $filtered = ScheduledTopic::page(1, null, static fn (array $row): bool => (int)$row['author_id'] === 20);
+    assertSame(1, $filtered['total']);
+    assertSame(20, (int)$filtered['items'][0]['author_id']);
+});
+
+test('отложенные: countPendingBySection считает только ожидающие', function () {
+    seedForum();
+    $user = User::create('author', 'a@example.com', 'secret123');
+    schedDraft(1, (int)$user['id']);
+    schedDraft(2, (int)$user['id']);
+    schedDraft(1, (int)$user['id'], time() - 5);
+    ScheduledTopic::publishDue(); // третья запись станет published
+
+    assertSame(1, ScheduledTopic::countPendingBySection(1));
+    assertSame(1, ScheduledTopic::countPendingBySection(2));
+    assertSame(0, ScheduledTopic::countPendingBySection(999));
+});
+
+test('отложенные: tick публикует созревшее и уважает TTL-маркер', function () {
+    seedForum();
+    $user = User::create('author', 'a@example.com', 'secret123');
+    $first = schedDraft(1, (int)$user['id'], time() - 5);
+
+    ScheduledTopic::tick();
+    assertSame('published', ScheduledTopic::find((int)$first['id'])['status']);
+
+    // create() сбрасывает маркер (forgetTick), но свежий маркер tick пропускает
+    $second = schedDraft(1, (int)$user['id'], time() - 5);
+    touch(STORAGE_PATH . '/scheduled/tick.lock'); // имитируем свежий маркер
+    ScheduledTopic::tick();
+    assertSame('pending', ScheduledTopic::find((int)$second['id'])['status'], 'свежий маркер — проход пропускается');
+
+    touch(STORAGE_PATH . '/scheduled/tick.lock', time() - 60); // маркер протух
+    ScheduledTopic::tick();
+    assertSame('published', ScheduledTopic::find((int)$second['id'])['status']);
+});
+
+test('отложенные: каскад удаления аккаунта убирает записи и пишет лог', function () {
+    seedForum();
+    $victim  = User::create('victim', 'v@example.com', 'secret123');
+    $other   = User::create('other', 'o@example.com', 'secret123');
+
+    $draft   = schedDraft(1, (int)$victim['id']);
+    $ready   = schedDraft(1, (int)$victim['id'], time() - 5, ['title' => 'Уже вышла']);
+    $foreign = schedDraft(1, (int)$other['id']);
+    ScheduledTopic::publishDue();
+    $topicId = (int)ScheduledTopic::find((int)$ready['id'])['topic_id'];
+
+    User::delete((int)$victim['id'], 99, 'admin');
+    schedDrainQueue();
+
+    assertSame(null, ScheduledTopic::find((int)$draft['id']), 'черновик автора удалён каскадом');
+    assertSame(null, ScheduledTopic::find((int)$ready['id']), 'история автора удалена каскадом');
+    assertTrue(ScheduledTopic::find((int)$foreign['id']) !== null, 'чужая запись должна остаться');
+    assertSame(null, Topic::find($topicId), 'опубликованная тема автора удаляется каскадом тем');
+
+    $row = schedRow('scheduled.delete');
+    assertTrue($row !== null, 'удаление отложенной публикации каскадом не залогировано');
+    assertSame(99, $row['actor_id']);
+    assertSame('admin', $row['actor_name']);
+    assertSame((int)$victim['id'], $row['context']['user_id']);
+    assertSame('user.purge', $row['context']['cascade']);
+
+    $summary = schedRow('user.purge');
+    assertTrue($summary !== null);
+    assertSame(2, $summary['context']['scheduled']);
+});
+
+test('отложенные: права scheduled.* в реестре и уровни own/all', function () {
+    $defs = Gate::definitions();
+    assertTrue(isset($defs['scheduled.create'], $defs['scheduled.edit'], $defs['scheduled.delete']));
+    assertSame('bool', $defs['scheduled.create']['type']);
+    assertSame('level', $defs['scheduled.edit']['type']);
+    assertSame('level', $defs['scheduled.delete']['type']);
+
+    FileDB::insert('roles', [
+        'name' => 'planner', 'label' => 'Планировщик', 'position' => 1,
+        'permissions' => array_merge(Gate::emptyPermissions(), [
+            'scheduled.create' => true, 'scheduled.edit' => 'own', 'scheduled.delete' => 'own',
+        ]),
+    ]);
+    Gate::flush();
+
+    $user = ['id' => 10, 'role' => 'planner', 'is_blocked' => false];
+    assertTrue(Gate::allows($user, 'scheduled.create'));
+    assertTrue(Gate::allows($user, 'scheduled.edit'), 'уровень own — право есть');
+    assertTrue(Gate::allowsFor($user, 'scheduled.edit', 10));
+    assertFalse(Gate::allowsFor($user, 'scheduled.edit', 20), 'own не даёт чужие записи');
+    assertFalse(Gate::allowsFor($user, 'scheduled.delete', 20));
+
+    FileDB::insert('roles', [
+        'name' => 'boss', 'label' => 'Босс', 'position' => 2,
+        'permissions' => array_merge(Gate::emptyPermissions(), ['scheduled.edit' => 'all', 'scheduled.delete' => 'all']),
+    ]);
+    Gate::flush();
+
+    $boss = ['id' => 1, 'role' => 'boss', 'is_blocked' => false];
+    assertTrue(Gate::allowsFor($boss, 'scheduled.edit', 20));
+    assertTrue(Gate::allowsFor($boss, 'scheduled.delete', 20));
+    assertFalse(Gate::allows($boss, 'scheduled.create'), 'создание выдано не было');
+});
