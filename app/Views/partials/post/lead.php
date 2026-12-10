@@ -46,7 +46,7 @@ $hasFlags  = !empty($topic['is_pinned']) || $isHot || $poll !== null || !empty($
                 </span>
             <?php endif; ?>
             <?php if ($poll !== null): ?>
-                <span class="flex items-center justify-center w-8 h-8 bg-violet-300 rounded-full">
+                <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
                     <i class="fa-solid fa-square-poll-vertical text-xs/5 text-black/75" title="Есть опрос"></i>
                 </span>
             <?php endif; ?>
