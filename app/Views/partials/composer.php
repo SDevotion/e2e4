@@ -11,6 +11,9 @@
  * Слева от «Опубликовать» — кнопка «Опрос» с модальным окном (partials/poll/builder):
  * опрос уезжает на сервер вместе с темой.
  *
+ * Рядом — кнопка «Отложенная публикация» (partials/schedule/picker): выбранное
+ * время уезжает вместе с темой, тему выпускает планировщик в назначенный срок.
+ *
  * @var array|null $section раздел страницы: тема создаётся в нём, выбор раздела скрыт;
  *                          null (главная) — показываем селект раздела.
  */
@@ -84,8 +87,9 @@ if ($section === null && $grouped === []) return;
             <?php endif; ?>
         </div>
 
-        <div class="flex items-center gap-4 px-4 pb-4">
+        <div class="flex flex-wrap items-center gap-2 px-4 pb-4">
             <?= \App\Core\View::partial('partials/poll/builder') ?>
+            <?= \App\Core\View::partial('partials/schedule/picker') ?>
             <button class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer ml-auto hover:bg-yellow-500 hover:no-underline" type="submit">Опубликовать</button>
         </div>
     </form>
