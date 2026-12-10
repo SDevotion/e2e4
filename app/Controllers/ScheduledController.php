@@ -1,0 +1,250 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Controllers;
+
+use App\Core\Auth;
+use App\Core\Controller;
+use App\Core\Paginator;
+use App\Core\Request;
+use App\Core\Session;
+use App\Models\Category;
+use App\Models\ModerationLog;
+use App\Models\Poll;
+use App\Models\Post;
+use App\Models\ScheduledTopic;
+use App\Models\Section;
+
+/**
+ * Отложенные публикации: личный список (/scheduled), правка, удаление
+ * и досрочная публикация. Права: scheduled.create — создание (в форме темы),
+ * scheduled.edit / scheduled.delete — уровни «свои/все» (can_for по автору).
+ * Все действия пишутся в лог модерации.
+ */
+final class ScheduledController extends Controller
+{
+    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
+
+    public function index(): void
+    {
+        $this->requireAuth();
+        if (!can('scheduled.create')
+            && !can_for('scheduled.edit', Auth::id())
+            && !can_for('scheduled.delete', Auth::id())) {
+            $this->abort(403, 'Недостаточно прав для работы с отложенными публикациями.');
+        }
+
+        $result = ScheduledTopic::page(Paginator::currentPage(), Auth::id());
+
+        $this->view('scheduled/index', [
+            'title'      => 'Отложенные публикации',
+            'items'      => $result['items'],
+            'pagination' => $result,
+        ]);
+    }
+
+    public function edit(string $id): void
+    {
+        $item = ScheduledTopic::find((int)$id);
+        if (!$item) $this->abort(404, 'Отложенная публикация не найдена.');
+        $this->requirePermissionFor('scheduled.edit', (int)$item['author_id']);
+
+        if (($item['status'] ?? '') !== 'pending') {
+            Session::flash('error', 'Эту публикацию уже нельзя редактировать.');
+            redirect($this->returnTo());
+        }
+
+        $this->view('scheduled/form', [
+            'title'      => 'Отложенная публикация — редактирование',
+            'item'       => $item,
+            'categories' => Category::all(),
+            'grouped'    => Section::grouped(),
+            'returnTo'   => $this->returnTo(),
+        ]);
+    }
+
+    public function update(string $id): void
+    {
+        $item = ScheduledTopic::find((int)$id);
+        if (!$item) $this->abort(404, 'Отложенная публикация не найдена.');
+        $this->requirePermissionFor('scheduled.edit', (int)$item['author_id']);
+
+        $back = '/scheduled/' . (int)$id . '/edit';
+        $this->throttle('scheduled.update', 10, 300, $back, (string)Auth::id());
+
+        if (($item['status'] ?? '') !== 'pending') {
+            Session::flash('error', 'Эту публикацию уже нельзя редактировать.');
+            redirect($this->returnTo());
+        }
+
+        $title     = trim(Request::text('title'));
+        $body      = rtrim(Request::text('body'));
+        $sectionId = (int)Request::input('section_id', '0');
+        $section   = Section::find($sectionId);
+
+        $scheduleInput = Request::input('publish_at');
+        $publishAt     = ScheduledTopic::parseTime($scheduleInput);
+
+        // Опрос меняет только тот, у кого есть poll.create; без права
+        // сохраняем прежний опрос, даже если поля прислали руками.
+        $pollInput  = Request::postArray('poll');
+        $wantPoll   = Request::input('poll_enabled') === '1';
+        $pollData   = $item['poll'] ?? null;
+        $pollErrors = [];
+        if (can('poll.create')) {
+            $pollData = null;
+            if ($wantPoll) {
+                $poll       = Poll::normalize($pollInput);
+                $pollErrors = $poll['errors'];
+                $pollData   = $poll['data'];
+            }
+        }
+
+        $errors = [];
+        if (Request::invalidText() !== [])                     $errors[] = self::ENCODING_ERROR;
+        if ($section === null)                                 $errors[] = 'Выберите раздел для публикации.';
+        if (mb_strlen($title) < 3 || mb_strlen($title) > 150)  $errors[] = 'Заголовок: от 3 до 150 символов.';
+        if (mb_strlen(trim($body)) < 2)                        $errors[] = 'Напишите текст сообщения.';
+        if (mb_strlen($body) > Post::MAX_BODY)                 $errors[] = 'Сообщение слишком длинное: максимум ' . Post::MAX_BODY . ' символов.';
+        $timeError = ScheduledTopic::timeError($publishAt);
+        if ($timeError !== null)                               $errors[] = $timeError;
+        foreach ($pollErrors as $error)                        $errors[] = $error;
+
+        if ($errors) {
+            foreach ($errors as $error) Session::flash('error', $error);
+            Session::flashOld([
+                'title'        => $title,
+                'body'         => $body,
+                'section_id'   => (string)$sectionId,
+                'publish_at'   => $scheduleInput,
+                'poll_enabled' => $wantPoll ? '1' : '0',
+                'poll'         => $pollInput,
+                'is_pinned'    => Request::input('is_pinned'),
+                'is_closed'    => Request::input('is_closed'),
+            ]);
+            redirect($back);
+        }
+
+        // Флаги меняет только тот, у кого есть соответствующее право;
+        // иначе сохраняем прежние значения.
+        $updated = ScheduledTopic::replace((int)$id, [
+            'section_id' => $sectionId,
+            'title'      => $title,
+            'body'       => $body,
+            'poll'       => $pollData,
+            'is_pinned'  => can('topic.pin') ? Request::input('is_pinned') === '1' : !empty($item['is_pinned']),
+            'is_closed'  => can('topic.close') ? Request::input('is_closed') === '1' : !empty($item['is_closed']),
+            'publish_at' => (int)$publishAt,
+        ]);
+        if ($updated === null) {
+            Session::flash('error', 'Публикация уже обработана — изменения не сохранены.');
+            redirect($this->returnTo());
+        }
+
+        $fromSection = Section::find((int)$item['section_id']);
+        $changes = ModerationLog::diff(
+            [
+                'title'      => (string)$item['title'],
+                'section'    => (string)($fromSection['title'] ?? '?'),
+                'publish_at' => format_date((int)$item['publish_at']),
+                'body'       => (string)$item['body'],
+                'is_pinned'  => !empty($item['is_pinned']),
+                'is_closed'  => !empty($item['is_closed']),
+                'poll'       => is_array($item['poll'] ?? null) ? Poll::describe($item['poll']) : '',
+            ],
+            [
+                'title'      => (string)$updated['title'],
+                'section'    => (string)$section['title'],
+                'publish_at' => format_date((int)$updated['publish_at']),
+                'body'       => (string)$updated['body'],
+                'is_pinned'  => !empty($updated['is_pinned']),
+                'is_closed'  => !empty($updated['is_closed']),
+                'poll'       => is_array($updated['poll'] ?? null) ? Poll::describe($updated['poll']) : '',
+            ],
+            [
+                'title'      => 'заголовок',
+                'section'    => 'раздел',
+                'publish_at' => 'время публикации',
+                'body'       => 'текст',
+                'is_pinned'  => 'закреплена',
+                'is_closed'  => 'закрыта',
+                'poll'       => 'опрос',
+            ],
+            ['body'] // текст в лог не пишем — только факт изменения
+        );
+
+        $actor = Auth::user();
+        ModerationLog::add(
+            'scheduled.update',
+            (int)$actor['id'],
+            (string)$actor['username'],
+            'Отложенная публикация #' . (int)$id . ' «' . $updated['title'] . '» (автор ' . $item['author_name'] . '): '
+                . ($changes === [] ? 'сохранена без изменений' : implode('; ', $changes)),
+            0,
+            [
+                'scheduled_id' => (int)$id,
+                'before' => ['publish_at' => (int)$item['publish_at'], 'section_id' => (int)$item['section_id']],
+                'after'  => ['publish_at' => (int)$updated['publish_at'], 'section_id' => $sectionId],
+            ]
+        );
+
+        Session::flash('success', 'Отложенная публикация обновлена.');
+        redirect($this->returnTo());
+    }
+
+    public function delete(string $id): void
+    {
+        $item = ScheduledTopic::find((int)$id);
+        if (!$item) $this->abort(404, 'Отложенная публикация не найдена.');
+        $this->requirePermissionFor('scheduled.delete', (int)$item['author_id']);
+
+        $deleted = ScheduledTopic::delete((int)$id);
+        if ($deleted === null) {
+            Session::flash('error', 'Публикация уже удалена.');
+            redirect($this->returnTo());
+        }
+
+        $actor = Auth::user();
+        ModerationLog::add(
+            'scheduled.delete',
+            (int)$actor['id'],
+            (string)$actor['username'],
+            'Отложенная публикация #' . (int)$id . ' «' . $deleted['title'] . '» (автор ' . $deleted['author_name']
+                . ', статус: ' . ScheduledTopic::statusLabel((string)$deleted['status'])
+                . ', планировалась на ' . format_date((int)$deleted['publish_at']) . ') удалена',
+            0,
+            ['scheduled_id' => (int)$id, 'status' => (string)$deleted['status']]
+        );
+
+        Session::flash('success', 'Отложенная публикация удалена.');
+        redirect($this->returnTo());
+    }
+
+    /** «Опубликовать сейчас» — досрочный выпуск темы (право scheduled.edit). */
+    public function publishNow(string $id): void
+    {
+        $item = ScheduledTopic::find((int)$id);
+        if (!$item) $this->abort(404, 'Отложенная публикация не найдена.');
+        $this->requirePermissionFor('scheduled.edit', (int)$item['author_id']);
+
+        $this->throttle('scheduled.publish', 5, 300, $this->returnTo(), (string)Auth::id());
+
+        $actor  = Auth::user();
+        $result = ScheduledTopic::publishOne((int)$id, true, (int)$actor['id'], (string)$actor['username']);
+
+        if (!empty($result['ok'])) {
+            Session::flash('success', 'Тема опубликована досрочно.');
+            redirect('/topic/' . (int)$result['topic_id']);
+        }
+
+        Session::flash('error', (string)($result['error'] ?? 'Не удалось опубликовать тему.'));
+        redirect($this->returnTo());
+    }
+
+    /** Куда вернуть после действия: личный список или панель модерации. */
+    private function returnTo(): string
+    {
+        $value = Request::input('return_to', '/scheduled');
+        return preg_match('#^/(?:scheduled|moderation/scheduled)$#', $value) === 1 ? $value : '/scheduled';
+    }
+}

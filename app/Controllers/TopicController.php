@@ -14,6 +14,7 @@ use App\Models\ModerationLog;
 use App\Models\Poll;
 use App\Models\Post;
 use App\Models\Reads;
+use App\Models\ScheduledTopic;
 use App\Models\Section;
 use App\Models\Topic;
 use App\Models\User;
@@ -144,6 +145,8 @@ final class TopicController extends Controller
     /**
      * Общая валидация и создание темы для полной формы и быстрой публикации.
      * При ошибке — редирект обратно, old-значения (+ $oldExtra) переживают один GET.
+     * Если включена отложенная публикация — вместо темы сохраняется черновик
+     * с временем выхода (ScheduledTopic), тему выпустит планировщик.
      */
     private function publish(array $section, string $errorRedirect, array $oldExtra, array $flags = []): never
     {
@@ -162,6 +165,13 @@ final class TopicController extends Controller
         $wantPoll  = Request::input('poll_enabled') === '1' && can('poll.create');
         $pollData  = null;
 
+        // Отложенная публикация приезжает из модалки планировщика
+        // (partials/schedule/picker). Без права scheduled.create поля
+        // игнорируем, даже если их прислали руками.
+        $scheduleInput = Request::input('publish_at');
+        $wantSchedule  = Request::input('schedule_enabled') === '1' && can('scheduled.create');
+        $publishAt     = null;
+
         $errors = [];
         if (mb_strlen($title) < 3 || mb_strlen($title) > 150) $errors[] = 'Заголовок: от 3 до 150 символов.';
         if (mb_strlen(trim($body)) < 2)                       $errors[] = 'Напишите текст сообщения.';
@@ -173,15 +183,51 @@ final class TopicController extends Controller
             $pollData = $poll['data'];
         }
 
+        if ($wantSchedule) {
+            $publishAt = ScheduledTopic::parseTime($scheduleInput);
+            $timeError = ScheduledTopic::timeError($publishAt);
+            if ($timeError !== null) $errors[] = $timeError;
+        }
+
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
             Session::flashOld($oldExtra + [
-                'title'        => $title,
-                'body'         => $body,
-                'poll_enabled' => $wantPoll ? '1' : '0',
-                'poll'         => $pollInput,
+                'title'            => $title,
+                'body'             => $body,
+                'poll_enabled'     => $wantPoll ? '1' : '0',
+                'poll'             => $pollInput,
+                'schedule_enabled' => $wantSchedule ? '1' : '0',
+                'publish_at'       => $scheduleInput,
             ]);
             redirect($errorRedirect);
+        }
+
+        // Отложенная публикация: тема сейчас не создаётся — сохраняем черновик,
+        // планировщик (bin/worker.php + tick) выпустит его в назначенный срок.
+        if ($wantSchedule) {
+            $user = Auth::user();
+            $item = ScheduledTopic::create([
+                'section_id'  => (int)$section['id'],
+                'author_id'   => Auth::id(),
+                'author_name' => (string)$user['username'],
+                'title'       => $title,
+                'body'        => $body,
+                'poll'        => $pollData,
+                'is_pinned'   => !empty($flags['is_pinned']),
+                'is_closed'   => !empty($flags['is_closed']),
+                'publish_at'  => (int)$publishAt,
+            ]);
+
+            ModerationLog::record(
+                'scheduled.create',
+                'Тема «' . $title . '» запланирована на ' . format_date((int)$publishAt)
+                    . ' (раздел «' . $section['title'] . '»)',
+                0,
+                ['scheduled_id' => (int)$item['id'], 'section_id' => (int)$section['id'], 'publish_at' => (int)$publishAt]
+            );
+
+            Session::flash('success', 'Публикация запланирована: ' . format_date((int)$publishAt) . '.');
+            redirect('/scheduled');
         }
 
         $topic = Topic::create((int)$section['id'], Auth::id(), $title);

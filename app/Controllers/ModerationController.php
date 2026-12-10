@@ -11,12 +11,14 @@ use App\Core\Session;
 use App\Models\ModerationLog;
 use App\Models\Post;
 use App\Models\Report;
+use App\Models\ScheduledTopic;
 use App\Models\Topic;
 use App\Models\User;
 
 /**
- * Панель модерации: список жалоб и лог модерационных действий.
- * Доступ по праву moderation.access; решение по жалобам — moderation.reports.
+ * Панель модерации: список жалоб, лог модерационных действий и отложенные
+ * публикации. Доступ по праву moderation.access; решение по жалобам —
+ * moderation.reports; отложенные публикации — scheduled.edit / scheduled.delete.
  */
 final class ModerationController extends Controller
 {
@@ -51,6 +53,34 @@ final class ModerationController extends Controller
         $this->view('moderation/log', [
             'title'      => 'Модерация — лог',
             'entries'    => $result['items'],
+            'pagination' => $result,
+        ]);
+    }
+
+    /**
+     * Отложенные публикации всех пользователей. Доступ: панель модерации
+     * + право редактирования/удаления отложенных публикаций. Видны только
+     * записи, которыми зритель может управлять: уровень «все» — все,
+     * уровень «свои» — только свои (чужие черновики не раскрываем).
+     */
+    public function scheduled(): void
+    {
+        $this->requirePermission('moderation.access');
+        if (!can('scheduled.edit') && !can('scheduled.delete')) {
+            $this->abort(403, 'Недостаточно прав для просмотра отложенных публикаций.');
+        }
+
+        $result = ScheduledTopic::page(
+            Paginator::currentPage(),
+            null,
+            static fn (array $row): bool =>
+                can_for('scheduled.edit', (int)$row['author_id'])
+                || can_for('scheduled.delete', (int)$row['author_id'])
+        );
+
+        $this->view('moderation/scheduled', [
+            'title'      => 'Модерация — отложенные публикации',
+            'items'      => $result['items'],
             'pagination' => $result,
         ]);
     }
