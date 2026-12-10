@@ -18,7 +18,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     { name: 'strikethrough', action: EasyMDE.toggleStrikethrough,   className: 'fa-solid fa-strikethrough', title: 'Зачёркнутый' },
                     '|',
                     { name: 'heading',       action: EasyMDE.toggleHeadingSmaller,  className: 'fa-solid fa-heading',       title: 'Заголовок' },
-                    { name: 'quote',         action: EasyMDE.toggleBlockquote,      className: 'fa-solid fa-quote-left',    title: 'Цитата' },
+                    { name: 'quote',        action: EasyMDE.toggleBlockquote,       className: 'fa-solid fa-quote-left',    title: 'Цитата' },
                     { name: 'code',          action: EasyMDE.toggleCodeBlock,       className: 'fa-solid fa-code',          title: 'Блок кода' },
                     '|',
                     { name: 'ul',            action: EasyMDE.toggleUnorderedList,    className: 'fa-solid fa-list-ul',       title: 'Список' },
@@ -133,7 +133,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
 
-        // Ctrl+Enter — отправка (не из открытого модального окна опроса)
+        // Ctrl+Enter — отправка (не из открытого модального окна опроса/планировщика)
         form.addEventListener('keydown', (event) => {
             if (form.querySelector('dialog[open]')) return;
             if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
@@ -298,5 +298,108 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         setEnabled(enabled.value === '1');
+    });
+
+    // ---- Отложенная публикация ----
+    // Модальное окно выбора даты/времени внутри формы создания темы.
+    // <dialog> — потомок формы: publish_at уезжает на сервер вместе с темой;
+    // прикрепляет расписание «Готово» (скрытый schedule_enabled +
+    // <fieldset disabled> до этого момента).
+    // Время — в часовом поясе форума: min задаёт сервер (data-min-base),
+    // здесь он сдвигается на время, прошедшее с загрузки страницы.
+    // Строки datetime-local сравниваются лексикографически, поэтому
+    // часовой пояс браузера на проверку не влияет.
+    document.querySelectorAll('[data-schedule-modal]').forEach((modal) => {
+        const form    = modal.closest('form');
+        const open    = form ? form.querySelector('[data-schedule-open]') : null;
+        const fields  = modal.querySelector('[data-schedule-fields]');
+        const enabled = form ? form.querySelector('[data-schedule-enabled]') : null;
+        const label   = form ? form.querySelector('[data-schedule-label]') : null;
+        const input   = modal.querySelector('[data-schedule-input]');
+        const error   = modal.querySelector('[data-schedule-error]');
+        const save    = modal.querySelector('[data-schedule-save]');
+        const remove  = modal.querySelector('[data-schedule-remove]');
+        if (!open || !fields || !enabled || !input || !save) return;
+
+        open.hidden = false; // без JS кнопки нет: расписание не создать, тема публикуется как обычно
+        const loadedAt = Date.now();
+        const minBase  = modal.getAttribute('data-min-base') || '';
+        let saved = false;
+
+        const pad = (n) => String(n).padStart(2, '0');
+        const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        const fmtRu = (value) => {
+            const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value || '');
+            return m ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]}` : (value || '');
+        };
+        const refreshMin = () => {
+            const base = new Date(minBase);
+            if (!minBase || isNaN(base.getTime())) return;
+            // «сейчас + минута» на момент открытия, а не на момент загрузки
+            input.min = fmt(new Date(base.getTime() + (Date.now() - loadedAt)));
+        };
+
+        const setEnabled = (on) => {
+            enabled.value = on ? '1' : '0';
+            fields.disabled = !on;
+            if (label) label.textContent = on ? 'Публикация: ' + fmtRu(input.value) : 'Отложенная публикация';
+        };
+
+        open.addEventListener('click', () => {
+            refreshMin();
+            fields.disabled = false;
+            if (error) error.hidden = true;
+            saved = false;
+            modal.showModal();
+            input.focus();
+        });
+
+        save.addEventListener('click', () => {
+            const value = input.value;
+            let message = '';
+            if (!value) message = 'Выберите дату и время публикации.';
+            else if (value < input.min) message = 'Время публикации должно быть в будущем — минимум через минуту.';
+            else if (input.max && value > input.max) message = 'Планировать публикацию можно не дальше чем на год вперёд.';
+            if (message) {
+                if (error) { error.textContent = message; error.hidden = false; }
+                return;
+            }
+            saved = true;
+            setEnabled(true);
+            modal.close();
+        });
+
+        modal.querySelectorAll('[data-schedule-close]').forEach((button) => {
+            button.addEventListener('click', () => modal.close());
+        });
+
+        if (remove) {
+            remove.addEventListener('click', () => {
+                setEnabled(false);
+                modal.close();
+            });
+        }
+
+        // Клик по затемнённому фону закрывает окно
+        modal.addEventListener('click', (event) => { if (event.target === modal) modal.close(); });
+
+        // Закрытие без «Готово» (Отмена, Esc, фон) — расписание не прикрепляем,
+        // выбранное время остаётся в поле до следующего открытия.
+        modal.addEventListener('close', () => {
+            if (!saved) setEnabled(false);
+            saved = false;
+        });
+
+        setEnabled(enabled.value === '1');
+    });
+
+    // Чекбокс, включающий набор полей (опрос на странице правки отложенной
+    // публикации): выключенный fieldset не отправляется на сервер.
+    document.querySelectorAll('[data-toggle-fields]').forEach((checkbox) => {
+        const target = document.getElementById(checkbox.getAttribute('data-toggle-fields'));
+        if (!target) return;
+        const sync = () => { target.disabled = !checkbox.checked; };
+        checkbox.addEventListener('change', sync);
+        sync();
     });
 });
