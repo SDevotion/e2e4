@@ -37,7 +37,7 @@
                     <td class="p-4 text-left text-black/75">
                         <?= e($item['title']) ?>
                         <?php if (!empty($item['poll'])): ?>
-                            <li class="list-inside list-disc">Опрос</li>
+                            <li class="list-inside list-disc text-black/50">Опрос</li>
                         <?php endif; ?>
                     </td>
                     <td class="p-4 text-left text-black/75">
