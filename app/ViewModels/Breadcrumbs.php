@@ -30,8 +30,10 @@ final class Breadcrumbs
         '/activate'             => [['Активация аккаунта', null]],
         '/profile'              => [['Профиль', null]],
         '/unread'               => [['Непрочитанные', null]],
+        '/scheduled'            => [['Отложенные публикации', null]],
         '/moderation'           => [['Модерация', null]],
         '/moderation/log'       => [['Модерация', '/moderation'], ['Лог', null]],
+        '/moderation/scheduled' => [['Модерация', '/moderation'], ['Отложенные публикации', null]],
         '/admin/users'          => [['Пользователи', null]],
         '/admin/content'        => [['Темы и сообщения', null]],
         '/admin/mail'           => [['Почтовый сервер', null]],
@@ -106,6 +108,11 @@ final class Breadcrumbs
         }
         if (preg_match('#^/report/post/(\d+)/\d+$#', $path, $m) === 1) {
             return self::append(self::topic((int)$m[1]), 'Жалоба');
+        }
+
+        // /scheduled/{id}/edit — правка отложенной публикации продолжает цепочку списка
+        if (preg_match('#^/scheduled/\d+/edit$#', $path) === 1) {
+            return [$root, self::crumb('Отложенные публикации', '/scheduled'), self::crumb('Редактирование', null)];
         }
 
         // /user/{id} и /report/user/{id}
