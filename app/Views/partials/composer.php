@@ -40,7 +40,7 @@ if ($section === null && $grouped === []) return;
             <input type="hidden" name="section_id" value="<?= (int)$section['id'] ?>">
         <?php endif; ?>
 
-        <div class="flex items-center gap-2 p-4">
+        <div class="flex items-center gap-2 p-4 border-b border-zinc-200">
             <input id="composer-title" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" type="text" name="title" value="<?= old('title') ?>"
                        required minlength="3" maxlength="150"
                        placeholder="Что нового, <?= e($username) ?>?"
@@ -49,7 +49,7 @@ if ($section === null && $grouped === []) return;
 
         <div class="flex flex-col" data-composer-fields>
             <?php if ($section === null): ?>
-                <div class="p-4">
+                <div class="p-4 border-b border-zinc-200">
                     <select id="composer-section" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" name="section_id" required>
                         <option value="" disabled<?= $oldSection === 0 ? ' selected' : '' ?>>Выберите раздел…</option>
                         <?php foreach ($categories as $category): ?>
@@ -65,12 +65,12 @@ if ($section === null && $grouped === []) return;
                 </div>
             <?php endif; ?>
 
-            <div class="p-4">
+            <div class="p-4 border-b border-zinc-200">
                 <textarea id="composer-body" name="body" data-easymde placeholder="Текст в формате Markdown…"><?= old('body') ?></textarea>
             </div>
 
             <?php if (can('topic.pin') || can('topic.close')): ?>
-                <div class="flex gap-4 px-4 pb-4">
+                <div class="flex gap-4 p-4 border-b border-zinc-200">
                     <?php if (can('topic.pin')): ?>
                         <label class="flex items-center gap-2 text-xs/5 text-black/75">
                             <input type="checkbox" name="is_pinned" value="1"<?= old('is_pinned') === '1' ? ' checked' : '' ?>>
@@ -87,7 +87,7 @@ if ($section === null && $grouped === []) return;
             <?php endif; ?>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2 px-4 pb-4">
+        <div class="flex flex-wrap items-center gap-2 p-4">
             <?= \App\Core\View::partial('partials/poll/builder') ?>
             <?= \App\Core\View::partial('partials/schedule/picker') ?>
             <button class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer ml-auto hover:bg-yellow-500 hover:no-underline" type="submit">Опубликовать</button>
