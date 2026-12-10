@@ -7,6 +7,9 @@ declare(strict_types=1);
  * Конкурентные запуски исключаются flock-ом.
  * Обработчики идемпотентны; при сбое задача повторяется до Queue::MAX_ATTEMPTS.
  *
+ * Перед очередью воркер публикует отложенные темы, чьё время наступило
+ * (ScheduledTopic::publishDue) — точность расписания при cron раз в минуту.
+ *
  * Типы задач: user.purge, topic.purge, log.compact, mail.send.
  * v3.7: mail.send резолвит SMTP-настройки из settings (в очереди секретов нет).
  */
@@ -28,8 +31,8 @@ mb_internal_encoding('UTF-8');
 require APP_PATH . '/helpers.php';
 
 spl_autoload_register(static function (string $class): void {
-    if (str_starts_with($class, 'App\\')) {
-        $file = APP_PATH . '/' . str_replace('\\', '/', substr($class, 4)) . '.php';
+    if (str_starts_with($class, 'App')) {
+        $file = APP_PATH . '/' . str_replace('', '/', substr($class, 4)) . '.php';
         if (is_file($file)) require $file;
     }
 });
@@ -37,6 +40,7 @@ spl_autoload_register(static function (string $class): void {
 use App\Core\FileDB;
 use App\Core\Mailer;
 use App\Core\Queue;
+use App\Models\ScheduledTopic;
 use App\Models\Topic;
 use App\Models\User;
 
@@ -58,6 +62,17 @@ $processed = 0;
 $failed = 0;
 
 try {
+    // Отложенные публикации: выпускаем всё, чьё время наступило.
+    // Сбой планировщика не должен останавливать обработку очереди.
+    try {
+        $scheduled = ScheduledTopic::publishDue(100);
+        if ($scheduled['published'] > 0 || $scheduled['failed'] > 0) {
+            echo 'worker: scheduled published=' . $scheduled['published'] . ' failed=' . $scheduled['failed'] . "\n";
+        }
+    } catch (\Throwable $e) {
+        error_log('[worker] scheduled: ' . $e->getMessage());
+    }
+
     $maxBatches = 50;
     for ($batch = 0; $batch < $maxBatches; $batch++) {
         $tasks = Queue::pending(20);
