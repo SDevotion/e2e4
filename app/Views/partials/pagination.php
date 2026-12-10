@@ -9,7 +9,7 @@ $numbers = array_values(array_unique($numbers));
 sort($numbers);
 $previous = 0;
 ?>
-<nav class="flex items-center gap-2 px-4 pb-4">
+<nav class="flex items-center gap-2 px-4 p-4 not-last:pt-0 last:pb-0">
     <?php if ($current > 1): ?>
         <a class="px-4 py-2 border border-zinc-200 rounded-xl bg-white text-xs/5 text-black/75 hover:border-yellow-500" href="<?= e(\App\Core\Paginator::url($current - 1)) ?>"><i class="fa-solid fa-arrow-left"></i></a>
     <?php endif; ?>
