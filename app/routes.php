@@ -124,3 +124,6 @@ $router->post('/admin/content', 'Admin/ContentController@update');
 $router->get('/admin/mail',       'Admin/MailController@index');
 $router->post('/admin/mail',      'Admin/MailController@update');
 $router->post('/admin/mail/test', 'Admin/MailController@test');
+
+// ---- Админка: псевдо-cron (ручной запуск групп с дашборда) ----
+$router->post('/admin/cron/{job}/run', 'Admin/CronController@run');
