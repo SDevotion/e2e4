@@ -1,11 +1,13 @@
 <?php
 /**
  * Кнопка «Опрос» и модальное окно с полями опроса.
- * Вставляется ВНУТРЬ формы создания темы: <dialog> остаётся её потомком,
- * поэтому поля опроса уходят на сервер вместе с темой — без скрытых копий.
+ * Вставляется ВНУТРЬ формы создания темы (composer, полная форма) и формы
+ * правки отложенной публикации: <dialog> остаётся потомком формы, поэтому
+ * поля опроса уходят на сервер вместе с темой — без скрытых копий.
  *
  * Кнопка скрыта без JS (как «Ответ...» в форме ответа): без скрипта опрос
- * не создать, но тема публикуется как обычно.
+ * не создать, но тема публикуется как обычно. На странице правки без JS
+ * прежний опрос уезжает с формой как есть (fieldset не отключён).
  *
  * Прикреплённость опроса задаёт скрытый poll_enabled; сами поля лежат
  * в <fieldset disabled>, пока опрос не собран кнопкой «Готово» — так они
@@ -13,12 +15,17 @@
  *
  * margin: auto задан инлайном: preflight Tailwind обнуляет margin у всех
  * элементов, из-за чего <dialog> открывается в левом верхнем углу.
+ *
+ * @var array|null $poll        исходный опрос записи (правка отложенной публикации);
+ *                              null — черновик с нуля (composer)
+ * @var bool       $pollEnabled прикреплён ли опрос изначально (там же);
+ *                              old-значения после ошибки валидации приоритетнее
  */
 if (!can('poll.create')) return;
 
 $old     = old_array('poll');
-$enabled = old('poll_enabled') === '1';
-$draft   = $old !== [] ? \App\Models\Poll::normalize($old)['data'] : null;
+$enabled = old('poll_enabled', !empty($pollEnabled) ? '1' : '0') === '1';
+$draft   = $old !== [] ? \App\Models\Poll::normalize($old)['data'] : ($poll ?? null);
 ?>
 <button type="button" hidden data-poll-open
         class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500">
