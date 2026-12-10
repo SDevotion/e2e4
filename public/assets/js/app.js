@@ -19,7 +19,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     '|',
                     { name: 'heading',       action: EasyMDE.toggleHeadingSmaller,  className: 'fa-solid fa-heading',       title: 'Заголовок' },
                     { name: 'quote',        action: EasyMDE.toggleBlockquote,       className: 'fa-solid fa-quote-left',    title: 'Цитата' },
-                    { name: 'code',          action: EasyMDE.toggleCodeBlock,       className: 'fa-solid fa-code',          title: 'Блок кода' },
+                    { name: 'code',         action: EasyMDE.toggleCodeBlock,        className: 'fa-solid fa-code',          title: 'Блок кода' },
                     '|',
                     { name: 'ul',            action: EasyMDE.toggleUnorderedList,    className: 'fa-solid fa-list-ul',       title: 'Список' },
                     { name: 'ol',            action: EasyMDE.toggleOrderedList,      className: 'fa-solid fa-list-ol',       title: 'Нумерованный список' },
@@ -301,7 +301,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // ---- Отложенная публикация ----
-    // Модальное окно выбора даты/времени внутри формы создания темы.
+    // Модальное окно выбора даты/времени внутри формы создания темы и формы
+    // правки отложенной публикации (data-schedule-required: время обязательно,
+    // расписание нельзя снять, «Отмена» возвращает прежнее время).
     // <dialog> — потомок формы: publish_at уезжает на сервер вместе с темой;
     // прикрепляет расписание «Готово» (скрытый schedule_enabled +
     // <fieldset disabled> до этого момента).
@@ -324,7 +326,10 @@ document.addEventListener('DOMContentLoaded', () => {
         open.hidden = false; // без JS кнопки нет: расписание не создать, тема публикуется как обычно
         const loadedAt = Date.now();
         const minBase  = modal.getAttribute('data-min-base') || '';
+        const maxBase  = modal.getAttribute('data-max-base') || '';
+        const required = modal.hasAttribute('data-schedule-required'); // правка: время обязательно
         let saved = false;
+        let confirmed = input.value; // последнее подтверждённое время (режим правки)
 
         const pad = (n) => String(n).padStart(2, '0');
         const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -340,6 +345,7 @@ document.addEventListener('DOMContentLoaded', () => {
         };
 
         const setEnabled = (on) => {
+            on = on || required; // правка отложенной публикации: расписание снято быть не может
             enabled.value = on ? '1' : '0';
             fields.disabled = !on;
             if (label) label.textContent = on ? 'Публикация: ' + fmtRu(input.value) : 'Отложенная публикация';
@@ -347,6 +353,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         open.addEventListener('click', () => {
             refreshMin();
+            if (maxBase) input.max = maxBase;
             fields.disabled = false;
             if (error) error.hidden = true;
             saved = false;
@@ -365,6 +372,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             saved = true;
+            confirmed = input.value;
             setEnabled(true);
             modal.close();
         });
@@ -385,21 +393,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Закрытие без «Готово» (Отмена, Esc, фон) — расписание не прикрепляем,
         // выбранное время остаётся в поле до следующего открытия.
+        // В режиме правки расписание остаётся прикреплённым, а поле
+        // возвращается к последнему подтверждённому времени.
         modal.addEventListener('close', () => {
-            if (!saved) setEnabled(false);
+            if (!saved) {
+                if (required) input.value = confirmed;
+                setEnabled(false);
+            }
+            if (required) {
+                // Границы живут только в открытой модалке: закрытое поле
+                // с просроченным временем не должно молча блокировать отправку
+                // формы нативной проверкой min/max — время проверит сервер.
+                input.removeAttribute('min');
+                input.removeAttribute('max');
+            }
             saved = false;
         });
 
         setEnabled(enabled.value === '1');
-    });
-
-    // Чекбокс, включающий набор полей (опрос на странице правки отложенной
-    // публикации): выключенный fieldset не отправляется на сервер.
-    document.querySelectorAll('[data-toggle-fields]').forEach((checkbox) => {
-        const target = document.getElementById(checkbox.getAttribute('data-toggle-fields'));
-        if (!target) return;
-        const sync = () => { target.disabled = !checkbox.checked; };
-        checkbox.addEventListener('change', sync);
-        sync();
     });
 });
