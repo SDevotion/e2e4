@@ -24,7 +24,10 @@ $crumbs = $crumbs ?? [];
                         </span>
                     <?php endif; ?>
                 </a>
-                <?php if (can('scheduled.create') || can_for('scheduled.edit', (int)$user['id']) || can_for('scheduled.delete', (int)$user['id'])): ?>
+                <?php if (can('scheduled.create')
+                    || can_for('scheduled.edit', (int)$user['id'])
+                    || can_for('scheduled.publish', (int)$user['id'])
+                    || can_for('scheduled.delete', (int)$user['id'])): ?>
                     <a class="flex rounded-full bg-zinc-200 px-4 py-2 gap-2 hover:bg-zinc-300 hover:no-underline" href="<?= url('/scheduled') ?>">
                         <span class="text-xs/5 font-medium text-black/75">Отложенные</span>
                     </a>
