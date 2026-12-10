@@ -8,6 +8,7 @@ use App\Core\Request;
 use App\Core\Session;
 use App\Models\Category;
 use App\Models\ModerationLog;
+use App\Models\ScheduledTopic;
 use App\Models\Section;
 use App\Models\Stats;
 use App\Models\Topic;
@@ -131,6 +132,15 @@ final class SectionController extends BaseController
 
         if (Topic::countBySection((int)$id) > 0) {
             Session::flash('error', 'В разделе есть темы — удаление запрещено (перенос тем будет позже).');
+            redirect('/admin/sections');
+        }
+
+        // Ожидающие отложенные публикации тоже держат раздел: иначе черновик
+        // в назначенный срок был бы отменён с причиной «раздел удалён».
+        $pending = ScheduledTopic::countPendingBySection((int)$id);
+        if ($pending > 0) {
+            Session::flash('error', 'В разделе есть отложенные публикации (' . $pending
+                . ') — сначала удалите их или перенесите в другой раздел (панель модерации → Отложенные публикации).');
             redirect('/admin/sections');
         }
 
