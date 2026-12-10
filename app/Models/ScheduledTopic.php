@@ -17,6 +17,8 @@ use App\Core\Paginator;
  *
  * Статусы: pending (ждёт срока), published (опубликована, есть topic_id),
  * failed (публикация отменена: удалён раздел/автор, блокировка, внутренняя ошибка).
+ * Списки (/scheduled и панель модерации) показывают только pending;
+ * опубликованные/отменённые записи остаются в хранилище и логе модерации.
  * Удаление записи — физическое (tombstone в индексе), касается только черновика.
  *
  * Публикацию в срок выполняют:
@@ -28,8 +30,8 @@ use App\Core\Paginator;
  * поэтому параллельные планировщики не создают дублей.
  *
  * Проверки прав живут в контроллерах (scheduled.create / scheduled.edit /
- * scheduled.delete); модель при публикации проверяет только живучесть
- * раздела и автора (не удалён, не заблокирован).
+ * scheduled.publish / scheduled.delete); модель при публикации проверяет
+ * только живучесть раздела и автора (не удалён, не заблокирован).
  *
  * Каскад удаления аккаунта: forgetForUser() убирает записи автора (черновики
  * и историю) — вызывается из User::purge ДО каскада по темам, чтобы созревший
@@ -173,13 +175,17 @@ final class ScheduledTopic
     /**
      * Страница списка: сначала ожидающие (ближайшие сверху), затем история.
      * $authorId — только записи автора; $filter — доп. фильтр по строке индекса
-     * (например, «могу управлять» для панели модерации).
+     * (например, «могу управлять» для панели модерации); $status — только
+     * записи в этом статусе ('' — все; списки UI передают 'pending').
      */
-    public static function page(int $page, ?int $authorId = null, ?callable $filter = null): array
+    public static function page(int $page, ?int $authorId = null, ?callable $filter = null, string $status = ''): array
     {
         $rows = FileDB::logRead(self::INDEX);
         if ($authorId !== null) {
             $rows = array_values(array_filter($rows, static fn (array $r): bool => (int)$r['author_id'] === $authorId));
+        }
+        if ($status !== '') {
+            $rows = array_values(array_filter($rows, static fn (array $r): bool => ($r['status'] ?? '') === $status));
         }
         if ($filter !== null) {
             $rows = array_values(array_filter($rows, $filter));
@@ -396,15 +402,18 @@ final class ScheduledTopic
         return null;
     }
 
-    /** Доступные текущему пользователю действия над записью (для шаблонов). */
+    /**
+     * Доступные текущему пользователю действия над записью (для шаблонов).
+     * Досрочная публикация — отдельное право scheduled.publish, не зависит
+     * от права редактирования.
+     */
     public static function actions(array $item): array
     {
         $ownerId = (int)($item['author_id'] ?? 0);
         $pending = ($item['status'] ?? '') === 'pending';
-        $edit    = $pending && can_for('scheduled.edit', $ownerId);
         return [
-            'edit'    => $edit,
-            'publish' => $edit,
+            'edit'    => $pending && can_for('scheduled.edit', $ownerId),
+            'publish' => $pending && can_for('scheduled.publish', $ownerId),
             'delete'  => can_for('scheduled.delete', $ownerId),
         ];
     }
