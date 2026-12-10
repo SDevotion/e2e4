@@ -100,7 +100,7 @@
         <?php else: ?>
             <p class="muted">Очередь пуста.</p>
         <?php endif; ?>
-        <p class="muted">Воркер: <code>php bin/worker.php</code> каждую минуту; maintenance: <code>php bin/cron.php</code> каждые 15 минут.</p>
+        <p class="muted">Задачи выполняет псевдо-cron на веб-запросах (блок ниже). Настоящий cron при желании: <code>php bin/worker.php</code> каждую минуту, <code>php bin/cron.php</code> каждые 15 минут — замки исключают двойную работу.</p>
     </section>
 
     <section class="card admin-block">
@@ -119,6 +119,60 @@
         <?php endif; ?>
     </section>
 </div>
+
+<section class="card admin-block">
+    <h2>Псевдо-cron</h2>
+    <p class="muted">
+        Фоновые задачи выполняются автоматически на веб-запросах — настройка cron на хостинге не нужна.
+        Режим: <strong><?= $cronDeferred ? 'после отдачи ответа (fastcgi_finish_request)' : 'внутри запроса, ограниченными батчами' ?></strong>.
+        Ручной запуск фиксируется в логе модерации.
+    </p>
+    <table class="admin-table">
+        <tr>
+            <th>группа</th><th>интервал</th><th>последний проход</th><th>следующий не раньше</th>
+            <th>проходов</th><th>выполнено</th><th>ошибок</th><th>длительность</th><th></th>
+        </tr>
+        <?php foreach ($cron as $job): ?>
+            <?php
+            $interval = (int)$job['interval'];
+            $intervalLabel = $interval >= 60 ? intdiv($interval, 60) . ' мин' : $interval . ' сек';
+            $errors = (int)$job['failed'] + (int)$job['scheduled_failed'];
+            ?>
+            <tr>
+                <td>
+                    <?= e($job['label']) ?>
+                    <?php if ($job['busy']): ?><span class="badge badge--unread">выполняется</span><?php endif; ?>
+                    <?php if ($job['last_error'] !== ''): ?>
+                        <div class="muted">ошибка: <?= e($job['last_error']) ?></div>
+                    <?php endif; ?>
+                </td>
+                <td class="muted"><?= e($intervalLabel) ?></td>
+                <td class="muted"><?= $job['last_run'] > 0 ? format_date((int)$job['last_run']) : 'ещё не было' ?></td>
+                <td class="muted"><?= $job['next_due'] > 0 ? format_date((int)$job['next_due']) : '—' ?></td>
+                <td><?= (int)$job['runs'] ?></td>
+                <td>
+                    <?php if ($job['key'] === 'queue'): ?>
+                        задач: <?= (int)$job['processed'] ?> · тем: <?= (int)$job['published'] ?>
+                    <?php else: ?>
+                        каталогов убрано: <?= (int)$job['purged'] ?>
+                    <?php endif; ?>
+                </td>
+                <td<?= $errors > 0 ? ' class="is-danger"' : '' ?>><?= $errors ?></td>
+                <td class="muted"><?= (int)$job['last_duration_ms'] ?> мс</td>
+                <td>
+                    <form method="post" action="<?= url('/admin/cron/' . e($job['key']) . '/run') ?>" class="inline-form">
+                        <?= csrf_field() ?>
+                        <button class="btn btn--sm btn--ghost" type="submit"<?= $job['busy'] ? ' disabled' : '' ?>>Запустить сейчас</button>
+                    </form>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+    </table>
+    <p class="muted">
+        Резервная копия хранилища: <?= $backupLast > 0 ? format_date((int)$backupLast) : 'ещё не создавалась' ?>
+        (ежедневно при проходе обслуживания, хранится 7 копий в <code>backups/</code>).
+    </p>
+</section>
 
 <section class="card admin-block">
     <h2>Последние темы</h2>
