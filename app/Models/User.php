@@ -17,6 +17,10 @@ use App\Core\RateLimiter;
  *
  * v3.9: инициатор едет в payload очереди; purge() пишет в лог модерации
  * каждую удалённую тему, пачку сообщений, снятые жалобы и итог каскада.
+ *
+ * Каскад также убирает отложенные публикации автора (ScheduledTopic::
+ * forgetForUser) — ДО каскада по темам, чтобы созревший черновик не
+ * опубликовался посреди уборки; каждая запись логируется как scheduled.delete.
  */
 final class User
 {
@@ -160,6 +164,7 @@ final class User
     public static function setPassword(int $id, string $password): ?array
     {
         if (!self::find($id)) return null;
+
         return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($password): array {
             $data['password_hash'] = password_hash($password, PASSWORD_DEFAULT);
             $data['password_changed_at'] = time();
@@ -221,6 +226,24 @@ final class User
         $topicsDeleted  = 0;
         $postsDeleted   = 0;
         $reportsRemoved = [];
+
+        // Отложенные публикации автора убираем ДО каскада по темам:
+        // созревший черновик не должен опубликоваться посреди уборки.
+        // Опубликованные записи — история; их темы уберёт каскад ниже.
+        $scheduledDeleted = 0;
+        foreach (ScheduledTopic::forgetForUser($id) as $item) {
+            $scheduledDeleted++;
+            ModerationLog::recordAs(
+                $payload,
+                'scheduled.delete',
+                'Отложенная публикация #' . (int)$item['id'] . ' «' . $item['title'] . '» (статус: '
+                    . ScheduledTopic::statusLabel((string)$item['status'])
+                    . ', планировалась на ' . format_date((int)$item['publish_at'])
+                    . ') — каскад удаления аккаунта ' . $username,
+                0,
+                ['scheduled_id' => (int)$item['id'], 'user_id' => $id, 'cascade' => 'user.purge']
+            );
+        }
 
         // Каскад по живым темам батчами
         $live = Topic::liveIndex();
@@ -311,13 +334,15 @@ final class User
             $payload,
             'user.purge',
             'Каскад удаления аккаунта ' . $username . ' завершён: тем — ' . $topicsDeleted
-                . ', сообщений — ' . $postsDeleted . ', жалоб снято — ' . count($reportsRemoved),
+                . ', сообщений — ' . $postsDeleted . ', жалоб снято — ' . count($reportsRemoved)
+                . ', отложенных публикаций — ' . $scheduledDeleted,
             0,
             [
-                'user_id' => $id,
-                'topics'  => $topicsDeleted,
-                'posts'   => $postsDeleted,
-                'reports' => count($reportsRemoved),
+                'user_id'   => $id,
+                'topics'    => $topicsDeleted,
+                'posts'     => $postsDeleted,
+                'reports'   => count($reportsRemoved),
+                'scheduled' => $scheduledDeleted,
             ]
         );
     }
