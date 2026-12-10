@@ -1,24 +1,27 @@
 <?php
 /**
- * Правка отложенной публикации: заголовок, раздел, текст, опрос, флаги
- * и время выхода. Имена полей те же, что при создании темы, — сервер
- * валидирует их одним набором правил (ScheduledController@update).
+ * Правка отложенной публикации: на странице — заголовок, раздел и текст;
+ * опрос и время выхода — кнопками с модальными окнами, как в composer
+ * (partials/poll/builder и partials/schedule/picker). Имена полей те же,
+ * что при создании темы, — сервер валидирует их одним набором правил
+ * (ScheduledController@update).
  *
- * Опрос включается чекбоксом poll_enabled (fieldset отключён, пока опрос
- * не нужен, — его поля не отправляются); переключение делает app.js
- * (data-toggle-fields), без JS снимается только сервером по poll_enabled.
+ * Планировщик здесь в режиме required: время у записи обязательное, кнопка
+ * доступна и без scheduled.create (хватает scheduled.edit), расписание
+ * нельзя убрать, «Отмена» в модалке возвращает прежнее время. Без JS время
+ * не изменить, но оно уезжает с формой как есть.
+ *
+ * Опрос ведёт себя как в composer: «Готово» прикрепляет (poll_enabled=1),
+ * «Убрать опрос» и закрытие без «Готово» снимают (poll_enabled=0), черновик
+ * остаётся в полях до следующего открытия. Без права poll.create блок скрыт,
+ * сервер сохраняет прежний опрос; без JS прежний опрос уезжает с формой.
  *
  * @var array  $item       запись ScheduledTopic
  * @var array  $categories категории для селекта раздела
  * @var array  $grouped    разделы по категориям
  * @var string $returnTo   куда вернуть после сохранения/отмены
  */
-$oldSection  = (int)old('section_id', (string)$item['section_id']);
-$pollEnabled = old('poll_enabled', !empty($item['poll']) ? '1' : '0') === '1';
-$pollDraft   = old_array('poll');
-$poll        = $pollDraft !== [] ? \App\Models\Poll::normalize($pollDraft)['data'] : ($item['poll'] ?? null);
-$min         = \App\Models\ScheduledTopic::inputTime(time() + \App\Models\ScheduledTopic::MIN_LEAD);
-$max         = \App\Models\ScheduledTopic::inputTime(time() + \App\Models\ScheduledTopic::MAX_HORIZON);
+$oldSection = (int)old('section_id', (string)$item['section_id']);
 ?>
 <h1 class="page-title">Отложенная публикация #<?= (int)$item['id'] ?></h1>
 
@@ -51,17 +54,6 @@ $max         = \App\Models\ScheduledTopic::inputTime(time() + \App\Models\Schedu
             <textarea id="scheduled-body" name="body" data-easymde placeholder="Текст в формате Markdown…"><?= old('body', (string)$item['body']) ?></textarea>
         </div>
 
-        <div class="field">
-            <label for="scheduled-publish-at">Дата и время публикации</label>
-            <input id="scheduled-publish-at" type="datetime-local" name="publish_at"
-                   value="<?= old('publish_at', \App\Models\ScheduledTopic::inputTime((int)$item['publish_at'])) ?>"
-                   min="<?= e($min) ?>" max="<?= e($max) ?>" required>
-            <small class="muted">
-                Часовой пояс форума: <?= e(date_default_timezone_get()) ?>. Сейчас на форуме <?= e(date('d.m.Y H:i')) ?>.
-                Время должно быть в будущем — минимум через минуту.
-            </small>
-        </div>
-
         <?php if (can('topic.pin') || can('topic.close')): ?>
             <div class="field">
                 <?php if (can('topic.pin')): ?>
@@ -79,20 +71,15 @@ $max         = \App\Models\ScheduledTopic::inputTime(time() + \App\Models\Schedu
             </div>
         <?php endif; ?>
 
-        <?php if (can('poll.create')): ?>
-            <div class="field">
-                <label class="flex items-center gap-2 text-xs/5 text-black/75">
-                    <input type="checkbox" name="poll_enabled" value="1" data-toggle-fields="scheduled-poll-fields"<?= $pollEnabled ? ' checked' : '' ?>>
-                    Опрос в теме
-                </label>
-                <fieldset id="scheduled-poll-fields" class="border border-zinc-200 rounded-xl overflow-hidden mt-2"<?= $pollEnabled ? '' : ' disabled' ?>>
-                    <?= \App\Core\View::partial('partials/poll/fields', ['poll' => $poll, 'required' => false]) ?>
-                </fieldset>
-                <small class="muted">Опрос публикуется вместе с темой. Без права «Создание опросов» блок скрыт, опрос сохраняется как есть.</small>
-            </div>
-        <?php endif; ?>
-
         <div class="form-actions">
+            <?= \App\Core\View::partial('partials/poll/builder', [
+                'poll'        => $item['poll'] ?? null,
+                'pollEnabled' => !empty($item['poll']),
+            ]) ?>
+            <?= \App\Core\View::partial('partials/schedule/picker', [
+                'required'  => true,
+                'publishAt' => (int)$item['publish_at'],
+            ]) ?>
             <button class="btn btn--primary" type="submit">Сохранить</button>
             <a class="btn btn--ghost" href="<?= url($returnTo) ?>">Отмена</a>
         </div>
