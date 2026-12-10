@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace App\Controllers\Admin;
 
+use App\Core\Backup;
+use App\Core\Cron;
 use App\Core\Profiler;
 use App\Core\Queue;
 use App\Models\Category;
@@ -29,6 +31,9 @@ final class DashboardController extends BaseController
             'recentTopics' => Stats::recent(5),
             'cpu'          => Profiler::today(),
             'queue'        => Queue::stats(),
+            'cron'         => Cron::status(),
+            'cronDeferred' => Cron::canDefer(),
+            'backupLast'   => Backup::lastTime(BASE_PATH . '/backups'),
         ]);
     }
 }
