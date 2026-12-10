@@ -82,7 +82,7 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
 
 <?= paginate_links($pagination) ?>
 
-<section class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 mb-4 w-full overflow-visible">
+<section class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-visible">
     <header class="p-4 text-sm/5 font-medium border-b border-zinc-200">
         <span>Ответы</span>
     </header>
