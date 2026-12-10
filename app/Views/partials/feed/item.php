@@ -2,7 +2,8 @@
 /**
  * Карточка темы — общая для главной, раздела и непрочитанных.
  * Текст — рендер Markdown (как в теме), превью обрезается по высоте в CSS.
- * Значки закрепления/горячести/опроса/закрытия — слева, вне белой карточки (2 колонки).
+ * Значки закрепления/горячести/опроса/закрытия и бейдж «Новое» — слева,
+ * вне белой карточки (2 колонки).
  *
  * @var array  $item
  * @var array  $reads
@@ -13,11 +14,16 @@ $reads         = $reads ?? [];
 $readsBaseline = (int)($readsBaseline ?? 0);
 $moreLabel     = (string)($moreLabel ?? 'Читать →');
 $isUnread      = auth_check() && \App\Models\Reads::isUnread($item['topic'], $reads, $readsBaseline);
-$hasFlags      = !empty($item['is_pinned']) || !empty($item['is_hot']) || !empty($item['is_poll']) || !empty($item['is_closed']);
+$hasFlags      = $isUnread || !empty($item['is_pinned']) || !empty($item['is_hot']) || !empty($item['is_poll']) || !empty($item['is_closed']);
 ?>
 <div class="flex gap-4 items-start">
     <?php if ($hasFlags): ?>
         <div class="flex flex-col gap-2 py-4">
+            <?php if ($isUnread): ?>
+                <span class="flex items-center justify-center w-8 h-8 bg-slate-400 rounded-full">
+                    <i class="fa-solid fa-message text-xs/5 text-white" title="Есть непрочитанные"></i>
+                </span>
+            <?php endif; ?>
             <?php if (!empty($item['is_hot'])): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-orange-400 rounded-full">
                     <i class="fa-solid fa-fire text-xs/5 text-black/75" title="Горячая тема"></i>
@@ -48,12 +54,6 @@ $hasFlags      = !empty($item['is_pinned']) || !empty($item['is_hot']) || !empty
             'createdAt' => (int)$item['created_at'],
             'size'      => 'lg',
         ]) ?>
-
-        <?php if ($isUnread): ?>
-            <div class="flex self-start ml-auto">
-                <span class="bg-violet-200 text-xs/5 uppercase text-black/75 font-medium rounded-sm px-2" title="Есть непрочитанные">Новое</span>
-            </div>
-        <?php endif; ?>
     </header>
 
     <h2 class="text-ms/5 text-black/75 font-medium px-4 pb-4">
