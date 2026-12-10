@@ -34,7 +34,7 @@ $hasFlags  = !empty($topic['is_pinned']) || $isHot || $poll !== null || !empty($
 ?>
 <div class="flex gap-4 items-start mb-4">
     <?php if ($hasFlags): ?>
-        <div class="flex flex-col gap-2 py-4">
+        <div class="flex flex-col gap-2 py-4 -ml-12">
             <?php if ($isHot): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-orange-400 rounded-full">
                     <i class="fa-solid fa-fire text-xs/5 text-black/75" title="Горячая тема"></i>
