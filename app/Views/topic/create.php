@@ -14,6 +14,7 @@
         </div>
         <div class="form-actions">
             <?= \App\Core\View::partial('partials/poll/builder') ?>
+            <?= \App\Core\View::partial('partials/schedule/picker') ?>
             <button class="btn btn--primary" type="submit">Создать тему</button>
             <a class="btn btn--ghost" href="<?= url('/section/' . $section['id']) ?>">Отмена</a>
         </div>
