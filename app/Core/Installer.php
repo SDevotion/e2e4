@@ -25,8 +25,9 @@ final class Installer
      * дописывает его существующим ролям (admin — включено, остальным — нет).
      * 5: права опросов (poll.create / poll.edit / poll.delete).
      * 6: право poll.vote («Участие в голосованиях»).
+     * 7: права отложенных публикаций (scheduled.create / scheduled.edit / scheduled.delete).
      */
-    private const BOOT_VERSION = 6;
+    private const BOOT_VERSION = 7;
 
     public static function run(): void
     {
