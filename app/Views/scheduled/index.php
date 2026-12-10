@@ -9,59 +9,63 @@
  * @var array $pagination
  */
 ?>
-<div class="page-head">
-    <div>
-        <h1 class="page-title">Отложенные публикации</h1>
-        <p class="muted">Ваши темы, запланированные на дату и время. В назначенный срок тема появится в разделе автоматически и исчезнет из этого списка.</p>
-    </div>
-</div>
 
 <?php if ($items === []): ?>
-    <div class="card empty">Ожидающих публикаций нет. Нажмите «Отложенная публикация» в форме создания темы, чтобы запланировать выход.</div>
+    <div class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-visible">
+        <span class="p-4 text-center text-xs/5 text-black/75">Ожидающих публикаций нет. Нажмите «Отложенная публикация» в форме создания темы, чтобы запланировать выход.</span>
+    </div>
 <?php else: ?>
-    <div class="card">
-        <table class="admin-table">
-            <thead>
-            <tr><th>#</th><th>Заголовок</th><th>Раздел</th><th>Время публикации</th><th>Действия</th></tr>
+    <div class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden">
+        <table class="w-full table-auto border-collapse text-xs/5">
+            <thead class="bg-zinc-50 border-b border-zinc-200">
+            <tr>
+                <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">#</th>
+                <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Заголовок</th>
+                <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Раздел</th>
+                <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Время публикации</th>
+                <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Действия</th>
+            </tr>
             </thead>
-            <tbody>
+            <tbody class="bg-white">
             <?php foreach ($items as $item): ?>
                 <?php
                 $section = \App\Models\Section::find((int)$item['section_id']);
                 $actions = \App\Models\ScheduledTopic::actions($item);
                 ?>
-                <tr>
-                    <td><?= (int)$item['id'] ?></td>
-                    <td>
+                <tr class="not-last:border-b not-last:border-zinc-200">
+                    <td class="p-4 text-left text-black/75"><?= (int)$item['id'] ?></td>
+                    <td class="p-4 text-left text-black/75">
                         <?= e($item['title']) ?>
-                        <?php if (!empty($item['poll'])): ?><span class="badge badge--role">опрос</span><?php endif; ?>
+                        <?php if (!empty($item['poll'])): ?>
+                            <li class="list-inside list-disc">Опрос</li>
+                        <?php endif; ?>
                     </td>
-                    <td>
+                    <td class="p-4 text-left text-black/75">
                         <?php if ($section): ?>
                             <?= e($section['title']) ?>
                         <?php else: ?>
                             <span class="muted">удалён</span>
                         <?php endif; ?>
                     </td>
-                    <td class="muted"><?= format_date((int)$item['publish_at']) ?></td>
-                    <td>
+                    <td class="p-4 text-left font-medium text-red-400"><?= format_date((int)$item['publish_at']) ?></td>
+                    <td class="p-4 text-left">
                         <?php if ($actions['edit'] || $actions['publish'] || $actions['delete']): ?>
-                            <div class="row-actions">
+                            <div class="flex gap-2 items-center flex-wrap">
                                 <?php if ($actions['edit']): ?>
-                                    <a class="btn btn--sm btn--ghost" href="<?= url('/scheduled/' . (int)$item['id'] . '/edit') ?>">Изменить</a>
+                                    <a class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" href="<?= url('/scheduled/' . (int)$item['id'] . '/edit') ?>">Изменить</a>
                                 <?php endif; ?>
                                 <?php if ($actions['publish']): ?>
-                                    <form method="post" action="<?= url('/scheduled/' . (int)$item['id'] . '/publish') ?>" class="inline-form">
+                                    <form method="post" action="<?= url('/scheduled/' . (int)$item['id'] . '/publish') ?>" class="flex gap-2 items-center">
                                         <?= csrf_field() ?>
                                         <input type="hidden" name="return_to" value="/scheduled">
-                                        <button class="btn btn--sm btn--primary" type="submit">Опубликовать сейчас</button>
+                                        <button class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 hover:no-underline" type="submit">Опубликовать сейчас</button>
                                     </form>
                                 <?php endif; ?>
                                 <?php if ($actions['delete']): ?>
-                                    <form method="post" action="<?= url('/scheduled/' . (int)$item['id'] . '/delete') ?>" class="inline-form">
+                                    <form method="post" action="<?= url('/scheduled/' . (int)$item['id'] . '/delete') ?>" class="flex gap-2 items-center">
                                         <?= csrf_field() ?>
                                         <input type="hidden" name="return_to" value="/scheduled">
-                                        <button class="btn btn--sm btn--ghost" type="submit">Удалить</button>
+                                        <button class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" type="submit">Удалить</button>
                                     </form>
                                 <?php endif; ?>
                             </div>
@@ -76,5 +80,3 @@
     </div>
     <?= paginate_links($pagination) ?>
 <?php endif; ?>
-
-<p class="muted">Все действия с отложенными публикациями фиксируются в логе модерации.</p>
