@@ -224,6 +224,24 @@ test('отложенные: page фильтрует по автору и про�
     assertSame(20, (int)$filtered['items'][0]['author_id']);
 });
 
+test('отложенные: page со статусом pending скрывает опубликованные и отменённые', function () {
+    seedForum();
+    $user = User::create('author', 'a@example.com', 'secret123');
+    $pending = schedDraft(1, (int)$user['id']);
+    schedDraft(1, (int)$user['id'], time() - 5);   // созревшая → published
+    schedDraft(999, (int)$user['id'], time() - 5); // раздел не существует → failed
+    ScheduledTopic::publishDue();
+
+    assertSame(3, ScheduledTopic::page(1)['total'], 'без фильтра видна вся история');
+
+    $only = ScheduledTopic::page(1, null, null, 'pending');
+    assertSame(1, $only['total'], 'в списке только ожидающие');
+    assertSame($pending['id'], (int)$only['items'][0]['id']);
+
+    $mine = ScheduledTopic::page(1, (int)$user['id'], null, 'pending');
+    assertSame(1, $mine['total']);
+});
+
 test('отложенные: countPendingBySection считает только ожидающие', function () {
     seedForum();
     $user = User::create('author', 'a@example.com', 'secret123');
@@ -289,11 +307,13 @@ test('отложенные: каскад удаления аккаунта уб�
 
 test('отложенные: права scheduled.* в реестре и уровни own/all', function () {
     $defs = Gate::definitions();
-    assertTrue(isset($defs['scheduled.create'], $defs['scheduled.edit'], $defs['scheduled.delete']));
+    assertTrue(isset($defs['scheduled.create'], $defs['scheduled.edit'], $defs['scheduled.publish'], $defs['scheduled.delete']));
     assertSame('bool', $defs['scheduled.create']['type']);
     assertSame('level', $defs['scheduled.edit']['type']);
+    assertSame('level', $defs['scheduled.publish']['type']);
     assertSame('level', $defs['scheduled.delete']['type']);
 
+    // Редактирование больше не включает досрочную публикацию
     FileDB::insert('roles', [
         'name' => 'planner', 'label' => 'Планировщик', 'position' => 1,
         'permissions' => array_merge(Gate::emptyPermissions(), [
@@ -308,15 +328,31 @@ test('отложенные: права scheduled.* в реестре и уров
     assertTrue(Gate::allowsFor($user, 'scheduled.edit', 10));
     assertFalse(Gate::allowsFor($user, 'scheduled.edit', 20), 'own не даёт чужие записи');
     assertFalse(Gate::allowsFor($user, 'scheduled.delete', 20));
+    assertFalse(Gate::allows($user, 'scheduled.publish'), 'досрочная публикация — отдельное право');
+    assertFalse(Gate::allowsFor($user, 'scheduled.publish', 10), 'даже свои без выданного права нельзя');
 
     FileDB::insert('roles', [
         'name' => 'boss', 'label' => 'Босс', 'position' => 2,
-        'permissions' => array_merge(Gate::emptyPermissions(), ['scheduled.edit' => 'all', 'scheduled.delete' => 'all']),
+        'permissions' => array_merge(Gate::emptyPermissions(), [
+            'scheduled.edit' => 'all', 'scheduled.publish' => 'all', 'scheduled.delete' => 'all',
+        ]),
     ]);
     Gate::flush();
 
     $boss = ['id' => 1, 'role' => 'boss', 'is_blocked' => false];
     assertTrue(Gate::allowsFor($boss, 'scheduled.edit', 20));
+    assertTrue(Gate::allowsFor($boss, 'scheduled.publish', 20));
     assertTrue(Gate::allowsFor($boss, 'scheduled.delete', 20));
     assertFalse(Gate::allows($boss, 'scheduled.create'), 'создание выдано не было');
+
+    // Уровень «свои» на досрочную публикацию: только свои записи
+    FileDB::insert('roles', [
+        'name' => 'selfpub', 'label' => 'Сам себе редактор', 'position' => 3,
+        'permissions' => array_merge(Gate::emptyPermissions(), ['scheduled.publish' => 'own']),
+    ]);
+    Gate::flush();
+
+    $selfpub = ['id' => 30, 'role' => 'selfpub', 'is_blocked' => false];
+    assertTrue(Gate::allowsFor($selfpub, 'scheduled.publish', 30));
+    assertFalse(Gate::allowsFor($selfpub, 'scheduled.publish', 10));
 });
