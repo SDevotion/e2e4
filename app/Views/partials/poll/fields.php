@@ -42,7 +42,7 @@ $duration    = (int)($poll['duration'] ?? 0);
                 <input class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" type="text" name="poll[options][]" maxlength="<?= (int)\App\Models\Poll::MAX_OPTION ?>"
                        value="<?= e($options[$i] ?? '') ?>" placeholder="Вариант <?= $i + 1 ?>"<?= $i < 2 ? $req : '' ?>>
                 <?php if ($i >= 2): ?>
-                    <button type="button" class="btn btn--ghost btn--sm" data-poll-option-remove title="Убрать вариант" aria-label="Убрать вариант">✕</button>
+                    <button type="button" class="rounded-full border border-zinc-200 cursor-pointer text-xs/5 text-black/75 min-h-7 min-w-7 hover:border-yellow-500" data-poll-option-remove title="Убрать вариант" aria-label="Убрать вариант">✕</button>
                 <?php endif; ?>
             </div>
         <?php endfor; ?>
