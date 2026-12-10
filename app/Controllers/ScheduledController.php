@@ -16,10 +16,10 @@ use App\Models\ScheduledTopic;
 use App\Models\Section;
 
 /**
- * Отложенные публикации: личный список (/scheduled), правка, удаление
- * и досрочная публикация. Права: scheduled.create — создание (в форме темы),
- * scheduled.edit / scheduled.delete — уровни «свои/все» (can_for по автору).
- * Все действия пишутся в лог модерации.
+ * Отложенные публикации: личный список (/scheduled, только ожидающие),
+ * правка, удаление и досрочная публикация. Права: scheduled.create — создание
+ * (в форме темы), scheduled.edit / scheduled.publish / scheduled.delete —
+ * уровни «свои/все» (can_for по автору). Все действия пишутся в лог модерации.
  */
 final class ScheduledController extends Controller
 {
@@ -30,11 +30,14 @@ final class ScheduledController extends Controller
         $this->requireAuth();
         if (!can('scheduled.create')
             && !can_for('scheduled.edit', Auth::id())
+            && !can_for('scheduled.publish', Auth::id())
             && !can_for('scheduled.delete', Auth::id())) {
             $this->abort(403, 'Недостаточно прав для работы с отложенными публикациями.');
         }
 
-        $result = ScheduledTopic::page(Paginator::currentPage(), Auth::id());
+        // Только ожидающие выхода: опубликованные и отменённые записи
+        // в списке не показываются (история — в логе модерации).
+        $result = ScheduledTopic::page(Paginator::currentPage(), Auth::id(), null, 'pending');
 
         $this->view('scheduled/index', [
             'title'      => 'Отложенные публикации',
@@ -220,12 +223,12 @@ final class ScheduledController extends Controller
         redirect($this->returnTo());
     }
 
-    /** «Опубликовать сейчас» — досрочный выпуск темы (право scheduled.edit). */
+    /** «Опубликовать сейчас» — досрочный выпуск темы (право scheduled.publish). */
     public function publishNow(string $id): void
     {
         $item = ScheduledTopic::find((int)$id);
         if (!$item) $this->abort(404, 'Отложенная публикация не найдена.');
-        $this->requirePermissionFor('scheduled.edit', (int)$item['author_id']);
+        $this->requirePermissionFor('scheduled.publish', (int)$item['author_id']);
 
         $this->throttle('scheduled.publish', 5, 300, $this->returnTo(), (string)Auth::id());
 

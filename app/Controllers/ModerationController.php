@@ -18,7 +18,8 @@ use App\Models\User;
 /**
  * Панель модерации: список жалоб, лог модерационных действий и отложенные
  * публикации. Доступ по праву moderation.access; решение по жалобам —
- * moderation.reports; отложенные публикации — scheduled.edit / scheduled.delete.
+ * moderation.reports; отложенные публикации — scheduled.edit /
+ * scheduled.publish / scheduled.delete.
  */
 final class ModerationController extends Controller
 {
@@ -58,15 +59,17 @@ final class ModerationController extends Controller
     }
 
     /**
-     * Отложенные публикации всех пользователей. Доступ: панель модерации
-     * + право редактирования/удаления отложенных публикаций. Видны только
-     * записи, которыми зритель может управлять: уровень «все» — все,
-     * уровень «свои» — только свои (чужие черновики не раскрываем).
+     * Ожидающие отложенные публикации всех пользователей. Доступ: панель
+     * модерации + любое из прав scheduled.edit / scheduled.publish /
+     * scheduled.delete. Видны только записи, которыми зритель может
+     * управлять: уровень «все» — все, уровень «свои» — только свои
+     * (чужие черновики не раскрываем). Опубликованные и отменённые записи
+     * не показываются — их история в логе модерации.
      */
     public function scheduled(): void
     {
         $this->requirePermission('moderation.access');
-        if (!can('scheduled.edit') && !can('scheduled.delete')) {
+        if (!can('scheduled.edit') && !can('scheduled.publish') && !can('scheduled.delete')) {
             $this->abort(403, 'Недостаточно прав для просмотра отложенных публикаций.');
         }
 
@@ -75,7 +78,9 @@ final class ModerationController extends Controller
             null,
             static fn (array $row): bool =>
                 can_for('scheduled.edit', (int)$row['author_id'])
-                || can_for('scheduled.delete', (int)$row['author_id'])
+                || can_for('scheduled.publish', (int)$row['author_id'])
+                || can_for('scheduled.delete', (int)$row['author_id']),
+            'pending'
         );
 
         $this->view('moderation/scheduled', [
