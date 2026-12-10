@@ -41,7 +41,7 @@ $crumbs = $crumbs ?? [];
                 <a class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 hover:bg-yellow-500 hover:no-underline" href="<?= url('/register') ?>">Регистрация</a>
             <?php else: ?>
                 <details class="relative border border border-zinc-200 rounded-full cursor-pointer hover:border-yellow-500 open:border-yellow-500" data-dropdown>
-                    <summary class="flex items-center gap-4 px-4 py-2">
+                    <summary class="flex items-center gap-2 px-4 py-2">
                         <span class="text-xs/5 font-medium text-black/75"><?= e($user['username']) ?></span>
                         <i class="fa-solid fa-caret-down text-black/75 text-xs/5" aria-hidden="true"></i>
                     </summary>
