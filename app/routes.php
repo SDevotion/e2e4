@@ -39,12 +39,20 @@ $router->post('/report/post/{topicId}/{postId}', 'ReportController@postStore');
 // ---- Панель модерации ----
 $router->get('/moderation',                    'ModerationController@index');
 $router->get('/moderation/log',                'ModerationController@log');
+$router->get('/moderation/scheduled',          'ModerationController@scheduled');
 $router->post('/moderation/report/{id}/accept','ModerationController@accept');
 $router->post('/moderation/report/{id}/reject','ModerationController@reject');
 
 // ---- Непрочитанное ----
 $router->get('/unread',           'UnreadController@index');
 $router->post('/unread/mark-all', 'UnreadController@markAll');
+
+// ---- Отложенные публикации ----
+$router->get('/scheduled',               'ScheduledController@index');
+$router->get('/scheduled/{id}/edit',     'ScheduledController@edit');
+$router->post('/scheduled/{id}/edit',    'ScheduledController@update');
+$router->post('/scheduled/{id}/delete',  'ScheduledController@delete');
+$router->post('/scheduled/{id}/publish', 'ScheduledController@publishNow');
 
 $router->get('/section/{id}',            'SectionController@show');
 $router->get('/section/{id}/new-topic',  'TopicController@create');
