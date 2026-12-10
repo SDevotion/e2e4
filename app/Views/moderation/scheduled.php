@@ -1,12 +1,13 @@
 <?php
 /**
- * Отложенные публикации в панели модерации: записи, которыми зритель может
- * управлять (уровень «все» — все пользователи, «свои» — только свои).
+ * Ожидающие отложенные публикации в панели модерации: записи, которыми
+ * зритель может управлять (уровень «все» — все пользователи, «свои» —
+ * только свои). Опубликованные и отменённые не показываются — история
+ * в логе модерации.
  *
  * @var array $items
  * @var array $pagination
  */
-$statusBadge = ['pending' => 'badge--unread', 'published' => 'badge--ok', 'failed' => 'badge--role'];
 $back = '/moderation/scheduled';
 ?>
 <div class="page-head">
@@ -18,28 +19,23 @@ $back = '/moderation/scheduled';
 </div>
 
 <?php if ($items === []): ?>
-    <div class="card empty">Отложенных публикаций нет.</div>
+    <div class="card empty">Ожидающих публикаций нет.</div>
 <?php else: ?>
     <div class="card">
         <table class="admin-table">
             <thead>
-            <tr><th>#</th><th>Заголовок</th><th>Раздел</th><th>Автор</th><th>Время публикации</th><th>Статус</th><th>Действия</th></tr>
+            <tr><th>#</th><th>Заголовок</th><th>Раздел</th><th>Автор</th><th>Время публикации</th><th>Действия</th></tr>
             </thead>
             <tbody>
             <?php foreach ($items as $item): ?>
                 <?php
                 $section = \App\Models\Section::find((int)$item['section_id']);
                 $actions = \App\Models\ScheduledTopic::actions($item);
-                $status  = (string)$item['status'];
                 ?>
                 <tr>
                     <td><?= (int)$item['id'] ?></td>
                     <td>
-                        <?php if ($status === 'published' && (int)$item['topic_id'] > 0): ?>
-                            <a href="<?= url('/topic/' . (int)$item['topic_id']) ?>"><?= e($item['title']) ?></a>
-                        <?php else: ?>
-                            <?= e($item['title']) ?>
-                        <?php endif; ?>
+                        <?= e($item['title']) ?>
                         <?php if (!empty($item['poll'])): ?><span class="badge badge--role">опрос</span><?php endif; ?>
                     </td>
                     <td>
@@ -52,16 +48,12 @@ $back = '/moderation/scheduled';
                     <td><?= e($item['author_name']) ?></td>
                     <td class="muted"><?= format_date((int)$item['publish_at']) ?></td>
                     <td>
-                        <span class="badge <?= e($statusBadge[$status] ?? 'badge--role') ?>"><?= e(\App\Models\ScheduledTopic::statusLabel($status)) ?></span>
-                        <?php if ($status === 'failed' && ($item['error'] ?? '') !== ''): ?>
-                            <div class="muted"><?= e($item['error']) ?></div>
-                        <?php endif; ?>
-                    </td>
-                    <td>
-                        <?php if ($actions['edit'] || $actions['delete']): ?>
+                        <?php if ($actions['edit'] || $actions['publish'] || $actions['delete']): ?>
                             <div class="row-actions">
                                 <?php if ($actions['edit']): ?>
                                     <a class="btn btn--sm btn--ghost" href="<?= url('/scheduled/' . (int)$item['id'] . '/edit?return_to=' . urlencode($back)) ?>">Изменить</a>
+                                <?php endif; ?>
+                                <?php if ($actions['publish']): ?>
                                     <form method="post" action="<?= url('/scheduled/' . (int)$item['id'] . '/publish') ?>" class="inline-form">
                                         <?= csrf_field() ?>
                                         <input type="hidden" name="return_to" value="<?= e($back) ?>">
@@ -88,4 +80,4 @@ $back = '/moderation/scheduled';
     <?= paginate_links($pagination) ?>
 <?php endif; ?>
 
-<p class="muted">Показаны публикации, которыми вы можете управлять (право «Редактирование/Удаление отложенных публикаций»: уровень «все» — все пользователи, «свои» — только свои). Все действия фиксируются в логе модерации.</p>
+<p class="muted">Показаны только ожидающие публикации, которыми вы можете управлять (права «Редактирование отложенных публикаций», «Досрочная публикация», «Удаление отложенных публикаций»: уровень «все» — все пользователи, «свои» — только свои). Все действия фиксируются в логе модерации.</p>

@@ -6,7 +6,7 @@ $tabs = ['open' => 'Открытые', 'accepted' => 'Принятые', 'reject
 <div class="page-head">
     <h1 class="page-title">Жалобы</h1>
     <div class="row-actions">
-        <?php if (can('scheduled.edit') || can('scheduled.delete')): ?>
+        <?php if (can('scheduled.edit') || can('scheduled.publish') || can('scheduled.delete')): ?>
             <a class="btn btn--ghost" href="<?= url('/moderation/scheduled') ?>">⏰ Отложенные публикации</a>
         <?php endif; ?>
         <a class="btn btn--ghost" href="<?= url('/moderation/log') ?>">📜 Лог модерации</a>
