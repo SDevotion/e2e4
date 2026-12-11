@@ -19,7 +19,9 @@
         <?php foreach ($users as $u): $self = (int)$u['id'] === auth_id(); ?>
         <tr class="not-last:border-b not-last:border-zinc-200">
             <td class="p-4 text-left text-black/75"><?= (int)$u['id'] ?></td>
-            <td class="p-4 text-left text-black/75"><b><?= e($u['username']) ?></b><?= $self ? ' <span class="text-xs/5 text-black/50">(вы)</span>' : '' ?></td>
+            <td class="p-4 text-left text-black/75">
+                <span class="font-medium"><?= e($u['username']) ?></span>
+                <?= $self ? ' <span class="text-xs/5 text-black/50">(вы)</span>' : '' ?></td>
             <td class="p-4 text-left text-black/75"><?= e($u['email']) ?></td>
             <td class="p-4 text-left text-black/75"><?= format_date((int)$u['created_at']) ?></td>
             <td class="p-4 text-left text-black/75"><span class="font-medium"><?= e(role_label($u['role'] ?? 'user')) ?></span></td>
