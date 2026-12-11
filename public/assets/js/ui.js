@@ -1,6 +1,6 @@
 /**
  * UI каркаса: dropdown-меню, сворачивание категорий, посадка на непрочитанное,
- * подсветка целевого сообщения, модальные окна авторизации и жалобы.
+ * подсветка целевого сообщения, модальные окна авторизации, жалобы и смены роли.
  *
  * Разметка работает и без JS (<details>, :target). Скрипт добавляет:
  *  - одновременно открыто одно меню, закрытие по клику вне и по Esc;
@@ -15,7 +15,9 @@
  *    Запасная страница (data-auth-page) открывает своё окно сразу и переносит
  *    в него flash-сообщения страницы;
  *  - жалоба в <dialog>: ссылки data-report-open открывают общее окно жалобы,
- *    адрес и подпись объекта берутся из ссылки, ответ показывается в окне.
+ *    адрес и подпись объекта берутся из ссылки, ответ показывается в окне;
+ *  - смена роли в <dialog> (админка): кнопки data-role-open открывают общее окно,
+ *    адрес/имя/текущая роль берутся из кнопки; без JS работает запасная select+OK.
  */
 (function () {
     'use strict';
@@ -432,6 +434,143 @@
         }
     }
 
+    /**
+     * Модальное окно смены роли (partials/admin/role-modal.php, /admin/users).
+     *
+     * Кнопки data-role-open в строках таблицы открывают общее окно: адрес
+     * отправки, имя пользователя и текущая роль берутся из data-атрибутов.
+     * С JS запасная форма select+«OK» (data-role-fallback) прячется, вместо неё
+     * показывается кнопка «Роль»; без JS работает запасная форма.
+     * Отправка — fetch с X-Requested-With: успех перезагружает список (роль в
+     * таблице обновится), ошибки показываются в окне. CSRF вшит в форму.
+     */
+    function initRoleModal() {
+        var dialog = document.querySelector('[data-role-modal]');
+        if (!dialog) return;
+
+        var form = dialog.querySelector('[data-role-form]');
+        if (!form) return;
+        var select = form.elements['role'];
+        var context = dialog.querySelector('[data-role-context]');
+        var box = dialog.querySelector('[data-role-messages]');
+        var submit = form.querySelector('button[type="submit"]');
+        var submitLabel = submit ? submit.textContent : '';
+        var busy = false;
+
+        // С JS показываем кнопку «Роль» и прячем запасную форму select+«OK»
+        document.querySelectorAll('[data-role-open]').forEach(function (button) {
+            button.hidden = false;
+            var wrap = button.parentElement;
+            var fallback = wrap ? wrap.querySelector('[data-role-fallback]') : null;
+            if (fallback) fallback.hidden = true;
+        });
+
+        function clearMessages() {
+            if (box) { box.innerHTML = ''; box.hidden = true; }
+        }
+
+        function appendAlert(text, kind) {
+            if (!box) return;
+            var p = document.createElement('p');
+            p.className = 'alert alert--' + kind;
+            p.textContent = String(text);
+            box.appendChild(p);
+            box.hidden = false;
+        }
+
+        function showErrors(messages) {
+            if (!messages || !messages.length) messages = ['Не удалось сменить роль. Попробуйте ещё раз.'];
+            messages.forEach(function (message) { appendAlert(message, 'error'); });
+        }
+
+        function setBusy(on) {
+            busy = on;
+            if (submit) {
+                submit.disabled = on;
+                submit.textContent = on ? 'Подождите…' : submitLabel;
+            }
+        }
+
+        function open(actionUrl, username, current) {
+            if (actionUrl) form.action = actionUrl;
+            if (context) {
+                context.textContent = 'Пользователь: ' + username;
+                context.hidden = false;
+            }
+            if (select && current) select.value = current;
+            clearMessages();
+            dialog.showModal();
+            if (select) select.focus();
+        }
+
+        document.addEventListener('click', function (event) {
+            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            var trigger = event.target.closest ? event.target.closest('[data-role-open]') : null;
+            if (!trigger) return;
+            event.preventDefault();
+            open(
+                trigger.getAttribute('data-role-action'),
+                trigger.getAttribute('data-role-user') || '',
+                trigger.getAttribute('data-role-current') || ''
+            );
+        });
+
+        dialog.querySelectorAll('[data-role-close]').forEach(function (button) {
+            button.addEventListener('click', function () { dialog.close(); });
+        });
+
+        dialog.addEventListener('click', function (event) {
+            if (event.target === dialog) dialog.close();
+        });
+
+        form.addEventListener('submit', function (event) {
+            event.preventDefault();
+            if (busy) return;
+            clearMessages();
+            setBusy(true);
+
+            fetch(form.action, {
+                method: 'POST',
+                body: new FormData(form),
+                credentials: 'same-origin',
+                headers: {'X-Requested-With': 'XMLHttpRequest'}
+            }).then(function (response) {
+                if (response.status === 419) {
+                    return fetch(dialog.getAttribute('data-csrf-url') || '', {
+                        credentials: 'same-origin',
+                        headers: {'X-Requested-With': 'XMLHttpRequest'}
+                    }).then(function (r) { return r.ok ? r.json() : null; }).then(function (t) {
+                        if (t && t.token && form.elements['_token']) form.elements['_token'].value = String(t.token);
+                        setBusy(false);
+                        showErrors(['Сессия формы устарела. Попробуйте ещё раз.']);
+                        return null;
+                    });
+                }
+                var type = response.headers.get('Content-Type') || '';
+                if (type.indexOf('application/json') === -1) {
+                    form.submit();
+                    return null;
+                }
+                return response.json();
+            }).then(function (data) {
+                if (!data) return;
+                if (data.redirect) {
+                    window.location.assign(String(data.redirect));
+                    return;
+                }
+                setBusy(false);
+                if (data.message) {
+                    appendAlert(data.message, data.ok !== false ? 'success' : 'error');
+                    return;
+                }
+                showErrors(data.errors);
+            }).catch(function () {
+                setBusy(false);
+                showErrors(['Ошибка сети. Проверьте соединение и попробуйте ещё раз.']);
+            });
+        });
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
         var menus = document.querySelectorAll('[data-dropdown]');
 
@@ -501,5 +640,6 @@
 
         initAuthModals();
         initReportModal();
+        initRoleModal();
     });
 })();
