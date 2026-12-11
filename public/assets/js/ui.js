@@ -1,6 +1,6 @@
 /**
  * UI каркаса: dropdown-меню, сворачивание категорий, посадка на непрочитанное,
- * подсветка целевого сообщения и модальные окна входа/регистрации.
+ * подсветка целевого сообщения и модальные окна авторизации.
  *
  * Разметка работает и без JS (<details>, :target). Скрипт добавляет:
  *  - одновременно открыто одно меню, закрытие по клику вне и по Esc;
@@ -9,9 +9,11 @@
  *    классом .is-target и скроллится (replaceState НЕ обновляет :target);
  *  - подсветка любого #post-N на загрузке и при hashchange;
  *  - фейд у обрезанных по высоте превью сообщений в ленте;
- *  - вход/регистрация в <dialog>: ссылки data-auth-open открывают модалку,
- *    форма уходит fetch'ем, ошибки показываются в окне (без JS ссылки ведут
- *    на запасные страницы /login и /register).
+ *  - вход/регистрация/восстановление/активация/сброс в <dialog>: ссылки
+ *    data-auth-open открывают модалку, форма уходит fetch'ем, ошибки и
+ *    уведомления показываются в окне (без JS ссылки ведут на запасные страницы).
+ *    Запасная страница (data-auth-page) открывает своё окно сразу и переносит
+ *    в него flash-сообщения страницы.
  */
 (function () {
     'use strict';
@@ -54,13 +56,13 @@
     }
 
     /**
-     * Модальные окна входа и регистрации (partials/auth/modals.php, только гости).
+     * Модальные окна авторизации (partials/auth/modals.php, только гости).
      *
-     * Клик по data-auth-open="login|register" открывает <dialog>; без JS ссылка
-     * остаётся обычной и ведёт на страницу /login или /register. Отправка формы —
-     * fetch с X-Requested-With: сервер отвечает JSON'ом, ошибки рендерятся
-     * в окне, успех — переход по адресу из ответа (страница перезагружается
-     * уже с новым состоянием входа). Не-JSON ответ (например, страница ошибки) —
+     * Клик по data-auth-open="login|register|forgot|activate" открывает <dialog>;
+     * без JS ссылка остаётся обычной и ведёт на запасную страницу. Отправка
+     * формы — fetch с X-Requested-With: сервер отвечает JSON'ом, ошибки и
+     * уведомления рендерятся в окне, успех — переход по адресу из ответа либо
+     * переключение на другое окно (switch). Не-JSON ответ (страница ошибки) —
      * запасная обычная отправка формы.
      *
      * CSRF-токен запрашивается лениво при первом открытии (GET /auth/csrf):
@@ -76,6 +78,10 @@
         wrap.querySelectorAll('[data-auth-modal]').forEach(function (dialog) {
             modals[dialog.getAttribute('data-auth-modal')] = dialog;
         });
+
+        // Запасная страница помечена data-auth-page: с JS её окно открывается
+        // сразу, а flash-сообщения страницы переезжают в окно.
+        var pageMarker = document.querySelector('[data-auth-page]');
 
         var token = '';
         var tokenRequest = null;
@@ -108,23 +114,40 @@
             return tokenRequest;
         }
 
-        function clearErrors(dialog) {
-            var box = dialog.querySelector('[data-auth-errors]');
+        function messagesBox(dialog) {
+            return dialog.querySelector('[data-auth-messages]');
+        }
+
+        function clearMessages(dialog) {
+            var box = messagesBox(dialog);
             if (box) { box.innerHTML = ''; box.hidden = true; }
         }
 
-        function showErrors(dialog, messages) {
-            var box = dialog.querySelector('[data-auth-errors]');
+        function appendAlert(dialog, text, kind) {
+            var box = messagesBox(dialog);
             if (!box) return;
-            box.innerHTML = '';
-            if (!messages || !messages.length) messages = ['Не удалось выполнить запрос. Попробуйте ещё раз.'];
-            messages.forEach(function (message) {
-                var p = document.createElement('p');
-                p.className = 'alert alert--error';
-                p.textContent = String(message);
-                box.appendChild(p);
-            });
+            var p = document.createElement('p');
+            p.className = 'alert alert--' + kind;
+            p.textContent = String(text);
+            box.appendChild(p);
             box.hidden = false;
+        }
+
+        function showErrors(dialog, messages) {
+            if (!messages || !messages.length) messages = ['Не удалось выполнить запрос. Попробуйте ещё раз.'];
+            messages.forEach(function (message) { appendAlert(dialog, message, 'error'); });
+        }
+
+        function showNotice(dialog, message, ok) {
+            appendAlert(dialog, message, ok ? 'success' : 'error');
+        }
+
+        function fillOld(form, old) {
+            if (!form || !old) return;
+            Object.keys(old).forEach(function (key) {
+                var input = form.elements[key];
+                if (input && input.type !== 'password') input.value = String(old[key]);
+            });
         }
 
         function open(name) {
@@ -133,9 +156,9 @@
             Object.keys(modals).forEach(function (key) {
                 if (modals[key].open) modals[key].close();
             });
-            clearErrors(dialog);
+            clearMessages(dialog);
             dialog.showModal();
-            var first = dialog.querySelector('input[name="username"]');
+            var first = dialog.querySelector('input:not([type="hidden"])');
             if (first) first.focus();
             ensureToken().catch(function () {
                 showErrors(dialog, ['Не удалось загрузить форму. Обновите страницу или откройте страницу входа по ссылке.']);
@@ -143,7 +166,7 @@
         }
 
         // Делегирование: шапка, ссылки в темах/разделах/опросах и переключатели
-        // «Зарегистрируйтесь»/«Войти» внутри самих окон
+        // между окнами («Зарегистрируйтесь», «Забыли пароль?» и т.п.)
         document.addEventListener('click', function (event) {
             // Модификаторы/средняя кнопка — пусть ссылка откроется в новой вкладке
             if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -185,13 +208,16 @@
             form.addEventListener('submit', function (event) {
                 event.preventDefault(); // нативная валидация required/minlength уже прошла
                 if (busy) return;
-                clearErrors(dialog);
+                clearMessages(dialog);
                 setBusy(true);
 
                 ensureToken().then(function () {
                     var body = new FormData(form);
-                    // После входа остаёмся на странице, с которой открыли модалку
-                    body.set('return', window.location.pathname + window.location.search + window.location.hash);
+                    // На запасных страницах return не шлём: после входа уходим на
+                    // intended или главную, а не обратно на /reset-password/{token}
+                    if (!pageMarker) {
+                        body.set('return', window.location.pathname + window.location.search + window.location.hash);
+                    }
                     return fetch(form.action, {
                         method: 'POST',
                         body: body,
@@ -218,16 +244,24 @@
                     return response.json();
                 }).then(function (data) {
                     if (!data) return;
+                    if (data.switch && modals[data.switch]) {
+                        // Например, регистрация → активация: открываем другое окно
+                        setBusy(false);
+                        var target = modals[data.switch];
+                        open(data.switch);
+                        if (data.message) showNotice(target, data.message, data.ok !== false);
+                        fillOld(target.querySelector('[data-auth-form]'), data.old);
+                        return;
+                    }
                     if (data.redirect) {
                         window.location.assign(String(data.redirect));
                         return; // страница перезагрузится, flash покажется на ней
                     }
                     setBusy(false);
-                    if (data.old) {
-                        Object.keys(data.old).forEach(function (key) {
-                            var input = form.elements[key];
-                            if (input && input.type !== 'password') input.value = String(data.old[key]);
-                        });
+                    fillOld(form, data.old);
+                    if (data.message) {
+                        showNotice(dialog, data.message, data.ok !== false);
+                        return;
                     }
                     showErrors(dialog, data.errors);
                 }).catch(function () {
@@ -236,6 +270,21 @@
                 });
             });
         });
+
+        // Автооткрытие на запасной странице + перенос flash-сообщений в окно
+        if (pageMarker) {
+            var pageName = pageMarker.getAttribute('data-auth-page');
+            if (modals[pageName]) {
+                open(pageName);
+                var box = messagesBox(modals[pageName]);
+                if (box) {
+                    document.querySelectorAll('main .alert').forEach(function (alert) {
+                        box.appendChild(alert);
+                        box.hidden = false;
+                    });
+                }
+            }
+        }
     }
 
     document.addEventListener('DOMContentLoaded', function () {
