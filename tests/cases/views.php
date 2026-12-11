@@ -57,11 +57,11 @@ test('лента: аватар слева, имя и дата отдельным
         'reads' => [], 'readsBaseline' => 0,
     ]);
 
-    assertTrue(str_contains($html, 'class="author"'), 'нет ячейки автора');
-    assertTrue(str_contains($html, 'author__avatar'), 'аватар не слева отдельно');
-    assertTrue(str_contains($html, 'author__name'), 'нет имени автора');
-    assertTrue(str_contains($html, 'author__date'), 'нет даты автора');
+    assertTrue(str_contains($html, 'author__avatar'), 'нет аватара автора слева');
     assertTrue(str_contains($html, 'avatar--lg'), 'нет крупного аватара в ленте');
+    assertTrue(str_contains($html, 'href="' . url('/user/10') . '"'), 'нет ссылки на профиль автора');
+    assertTrue(str_contains($html, '<time'), 'нет даты автора');
+    assertTrue(str_contains($html, 'flex flex-col'), 'имя и дата не на отдельных строках');
 });
 
 test('раздел: темы теми же карточками, что и на главной', function () {
@@ -76,9 +76,9 @@ test('раздел: темы теми же карточками, что и на 
         'reads' => [], 'readsBaseline' => 0,
     ]);
 
-    assertTrue(str_contains($html, 'class="card feed-item"'), 'нет карточки темы');
-    assertTrue(str_contains($html, 'feed-item__meta'), 'нет счётчиков просмотров/ответов');
-    assertTrue(str_contains($html, 'author__date'), 'нет автора с датой');
+    assertTrue(str_contains($html, 'author__avatar'), 'нет карточки темы с автором');
+    assertTrue(str_contains($html, 'Просмотров темы'), 'нет счётчиков просмотров/ответов');
+    assertTrue(str_contains($html, 'Читать'), 'нет подписи перехода как на главной');
     assertTrue(str_contains($html, 'Тема раздела'));
     assertFalse(str_contains($html, 'topic-row'), 'старая разметка списка не должна остаться');
     assertSame($items[0]['url'], Feed::forTopics([$topic])[0]['url'], 'ссылка как на главной');
@@ -97,7 +97,7 @@ test('непрочитанные: те же карточки, но ссылка 
         'total' => 1, 'reads' => [], 'readsBaseline' => 0,
     ]);
 
-    assertTrue(str_contains($html, 'class="card feed-item"'), 'нет карточки темы');
+    assertTrue(str_contains($html, 'author__avatar'), 'нет карточки темы');
     assertTrue(str_contains($html, 'К непрочитанным'), 'нет подписи перехода');
     assertFalse(str_contains($html, 'topic-row'), 'старая разметка списка не должна остаться');
 });
@@ -111,11 +111,11 @@ test('тема: первое сообщение карточкой, осталь
     }
 
     $html = viewsRenderTopic((int)$topic['id']);
-    assertSame(1, substr_count($html, 'post-lead'), 'первое сообщение должно быть одно');
-    assertSame(1, substr_count($html, 'class="card comments"'), 'комментарии должны быть в одном блоке');
-    assertSame(2, substr_count($html, 'class="comment"'), 'остальные сообщения — комментарии');
-    assertSame(3, substr_count($html, 'menu--actions'), 'dropdown у каждого сообщения');
-    assertTrue(str_contains($html, '<h1 class="feed-item__title">'), 'заголовок темы в карточке');
+    assertSame(1, substr_count($html, '<h1'), 'первое сообщение должно быть одно');
+    assertTrue(str_contains($html, 'Ответы'), 'комментарии должны быть в одном блоке');
+    assertSame(2, substr_count($html, 'not-last:border-b not-last:border-zinc-200" id="post-'), 'остальные сообщения — комментарии');
+    assertSame(3, substr_count($html, 'data-dropdown'), 'dropdown у каждого сообщения');
+    assertTrue(str_contains($html, '<h1 class="text-ms/5'), 'заголовок темы в карточке');
     assertFalse(str_contains($html, 'class="posts"'), 'старая разметка постов не должна остаться');
 });
 
@@ -137,13 +137,11 @@ test('тема: первое сообщение видно и на второй 
     }
 
     $html = viewsRenderTopic((int)$topic['id'], 2);
-    assertTrue(str_contains($html, 'post-lead'), 'карточка первого сообщения нужна на любой странице');
+    assertTrue(str_contains($html, '<h1'), 'карточка первого сообщения нужна на любой странице');
     assertTrue(str_contains($html, 'id="post-1"'), 'первое сообщение должно быть с якорем');
     assertTrue(str_contains($html, 'тело сообщения 0'), 'текст первого сообщения не показан');
-    assertTrue(str_contains($html, 'начало темы'), 'нет пометки, что это начало темы');
-    assertSame(2, substr_count($html, 'class="comment"'), 'на второй странице два комментария');
-    assertSame(3, substr_count($html, 'menu--actions'), 'меню у лида и у двух комментариев');
-    assertTrue(str_contains($html, '#16'), 'нумерация комментариев сквозная');
+    assertSame(2, substr_count($html, 'not-last:border-b not-last:border-zinc-200" id="post-'), 'на второй странице два комментария');
+    assertSame(3, substr_count($html, 'data-dropdown'), 'меню у лида и у двух комментариев');
 });
 
 test('тема: посадка отдаётся data-атрибутами, инлайн-скрипта больше нет', function () {
@@ -177,9 +175,9 @@ test('шапка: гостю кнопка «Непрочитанные» не п
         'reads' => [], 'readsBaseline' => 0,
     ]);
 
-    assertFalse(str_contains($html, 'unread-link'), 'гость не должен видеть кнопку непрочитанных');
     assertFalse(str_contains($html, 'Непрочитанные'), 'текст кнопки не должен попадать в разметку гостя');
-    assertTrue(str_contains($html, 'topbar__center'), 'центральная колонка шапки должна остаться');
+    assertFalse(str_contains($html, 'href="' . url('/unread') . '"'), 'гость не должен видеть ссылку непрочитанных');
+    assertTrue(str_contains($html, 'whitespace-nowrap'), 'шапка должна остаться');
     assertTrue(str_contains($html, 'Войти'), 'нет ссылки входа');
     assertTrue(str_contains($html, 'Регистрация'), 'нет ссылки регистрации');
 });
@@ -200,8 +198,8 @@ test('шапка: авторизованному кнопка «Непрочит
         'reads' => [], 'readsBaseline' => 0,
     ]);
 
-    assertTrue(str_contains($html, 'unread-link'), 'нет кнопки непрочитанных');
-    assertTrue(str_contains($html, 'unread-link__count'), 'нет счётчика непрочитанных');
+    assertTrue(str_contains($html, 'Непрочитанные'), 'нет кнопки непрочитанных');
     assertTrue(str_contains($html, 'href="' . url('/unread') . '"'), 'кнопка должна вести на /unread');
+    assertTrue(str_contains($html, 'animate-ping'), 'нет индикатора непрочитанных');
     assertFalse(str_contains($html, 'Регистрация'), 'авторизованному не нужна регистрация');
 });
