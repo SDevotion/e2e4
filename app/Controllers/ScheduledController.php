@@ -16,10 +16,9 @@ use App\Models\ScheduledTopic;
 use App\Models\Section;
 
 /**
- * Отложенные публикации: личный список (/scheduled, только ожидающие),
- * правка, удаление и досрочная публикация. Права: scheduled.create — создание
- * (в форме темы), scheduled.edit / scheduled.publish / scheduled.delete —
- * уровни «свои/все» (can_for по автору). Все действия пишутся в лог модерации.
+ * Отложенные публикации (темы и ответы): личный список, правка, удаление,
+ * досрочная публикация. Права общие: scheduled.create / scheduled.edit /
+ * scheduled.publish / scheduled.delete (уровни «свои/все»).
  */
 final class ScheduledController extends Controller
 {
@@ -35,8 +34,6 @@ final class ScheduledController extends Controller
             $this->abort(403, 'Недостаточно прав для работы с отложенными публикациями.');
         }
 
-        // Только ожидающие выхода: опубликованные и отменённые записи
-        // в списке не показываются (история — в логе модерации).
         $result = ScheduledTopic::page(Paginator::currentPage(), Auth::id(), null, 'pending');
 
         $this->view('scheduled/index', [
@@ -80,6 +77,51 @@ final class ScheduledController extends Controller
             redirect($this->returnTo());
         }
 
+        // Отложенный ответ: правятся только текст и время выхода.
+        if (ScheduledTopic::isPost($item)) {
+            $body          = rtrim(Request::text('body'));
+            $scheduleInput = Request::input('publish_at');
+            $publishAt     = ScheduledTopic::parseTime($scheduleInput);
+
+            $errors = [];
+            if (Request::invalidText() !== [])     $errors[] = self::ENCODING_ERROR;
+            if (mb_strlen(trim($body)) < 2)        $errors[] = 'Напишите текст сообщения.';
+            if (mb_strlen($body) > Post::MAX_BODY) $errors[] = 'Сообщение слишком длинное: максимум ' . Post::MAX_BODY . ' символов.';
+            $timeError = ScheduledTopic::timeError($publishAt);
+            if ($timeError !== null)               $errors[] = $timeError;
+
+            if ($errors) {
+                foreach ($errors as $error) Session::flash('error', $error);
+                Session::flashOld(['body' => $body, 'publish_at' => $scheduleInput]);
+                redirect($back);
+            }
+
+            $updated = ScheduledTopic::replace((int)$id, ['body' => $body, 'publish_at' => (int)$publishAt]);
+            if ($updated === null) {
+                Session::flash('error', 'Публикация уже обработана — изменения не сохранены.');
+                redirect($this->returnTo());
+            }
+
+            $changes = ModerationLog::diff(
+                ['publish_at' => format_date((int)$item['publish_at']), 'body' => (string)$item['body']],
+                ['publish_at' => format_date((int)$updated['publish_at']), 'body' => (string)$updated['body']],
+                ['publish_at' => 'время публикации', 'body' => 'текст'],
+                ['body']
+            );
+            $actor = Auth::user();
+            ModerationLog::add(
+                'scheduled.update',
+                (int)$actor['id'],
+                (string)$actor['username'],
+                'Отложенная публикация #' . (int)$id . ' «' . ScheduledTopic::displayTitle($updated) . '» (автор ' . $item['author_name'] . '): '
+                    . ($changes === [] ? 'сохранена без изменений' : implode('; ', $changes)),
+                0,
+                ['scheduled_id' => (int)$id, 'before' => ['publish_at' => (int)$item['publish_at']], 'after' => ['publish_at' => (int)$updated['publish_at']]]
+            );
+            Session::flash('success', 'Отложенная публикация обновлена.');
+            redirect($this->returnTo());
+        }
+
         $title     = trim(Request::text('title'));
         $body      = rtrim(Request::text('body'));
         $sectionId = (int)Request::input('section_id', '0');
@@ -88,8 +130,6 @@ final class ScheduledController extends Controller
         $scheduleInput = Request::input('publish_at');
         $publishAt     = ScheduledTopic::parseTime($scheduleInput);
 
-        // Опрос меняет только тот, у кого есть poll.create; без права
-        // сохраняем прежний опрос, даже если поля прислали руками.
         $pollInput  = Request::postArray('poll');
         $wantPoll   = Request::input('poll_enabled') === '1';
         $pollData   = $item['poll'] ?? null;
@@ -128,8 +168,6 @@ final class ScheduledController extends Controller
             redirect($back);
         }
 
-        // Флаги меняет только тот, у кого есть соответствующее право;
-        // иначе сохраняем прежние значения.
         $updated = ScheduledTopic::replace((int)$id, [
             'section_id' => $sectionId,
             'title'      => $title,
@@ -173,7 +211,7 @@ final class ScheduledController extends Controller
                 'is_closed'  => 'закрыта',
                 'poll'       => 'опрос',
             ],
-            ['body'] // текст в лог не пишем — только факт изменения
+            ['body']
         );
 
         $actor = Auth::user();
@@ -212,7 +250,7 @@ final class ScheduledController extends Controller
             'scheduled.delete',
             (int)$actor['id'],
             (string)$actor['username'],
-            'Отложенная публикация #' . (int)$id . ' «' . $deleted['title'] . '» (автор ' . $deleted['author_name']
+            'Отложенная публикация #' . (int)$id . ' «' . ScheduledTopic::displayTitle($deleted) . '» (автор ' . $deleted['author_name']
                 . ', статус: ' . ScheduledTopic::statusLabel((string)$deleted['status'])
                 . ', планировалась на ' . format_date((int)$deleted['publish_at']) . ') удалена',
             0,
@@ -223,7 +261,7 @@ final class ScheduledController extends Controller
         redirect($this->returnTo());
     }
 
-    /** «Опубликовать сейчас» — досрочный выпуск темы (право scheduled.publish). */
+    /** «Опубликовать сейчас» — досрочный выпуск темы или ответа. */
     public function publishNow(string $id): void
     {
         $item = ScheduledTopic::find((int)$id);
@@ -236,15 +274,22 @@ final class ScheduledController extends Controller
         $result = ScheduledTopic::publishOne((int)$id, true, (int)$actor['id'], (string)$actor['username']);
 
         if (!empty($result['ok'])) {
-            Session::flash('success', 'Тема опубликована досрочно.');
+            $isPost = ($result['kind'] ?? 'topic') === 'post';
+            Session::flash('success', $isPost ? 'Сообщение опубликовано досрочно.' : 'Тема опубликована досрочно.');
+            if ($isPost) {
+                redirect(topic_url(
+                    (int)$result['topic_id'],
+                    Post::pageOf((int)$result['topic_id'], (int)$result['post_id']),
+                    'post-' . (int)$result['post_id']
+                ));
+            }
             redirect('/topic/' . (int)$result['topic_id']);
         }
 
-        Session::flash('error', (string)($result['error'] ?? 'Не удалось опубликовать тему.'));
+        Session::flash('error', (string)($result['error'] ?? 'Не удалось опубликовать.'));
         redirect($this->returnTo());
     }
 
-    /** Куда вернуть после действия: личный список или панель модерации. */
     private function returnTo(): string
     {
         $value = Request::input('return_to', '/scheduled');

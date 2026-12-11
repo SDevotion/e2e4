@@ -34,8 +34,6 @@ final class TopicController extends Controller
         $anchorPost = 0;
         $landing = false;
 
-        // Без явного ?page показываем первое непрочитанное (или последнее) СРАЗУ,
-        // без редиректа. Адрес и подсветку корректирует ui.js (data-landing).
         if (Auth::check() && !isset($_GET['page'])) {
             [$page, $anchorPost] = $this->landing((int)$id, Auth::id());
             $landing = true;
@@ -43,8 +41,6 @@ final class TopicController extends Controller
 
         ViewCounter::touch((int)$id);
         $result = Post::page((int)$id, $page);
-
-        // Первое сообщение темы видно на любой странице
         $leadPost = Post::first((int)$id);
 
         if (Auth::check() && $result['items'] !== []) {
@@ -102,11 +98,6 @@ final class TopicController extends Controller
         $this->publish($section, '/section/' . (int)$section['id'] . '/new-topic', []);
     }
 
-    /**
-     * Быстрая публикация из блока «Что нового?» на главной/в разделе.
-     * Раздел приходит полем section_id (селект на главной, hidden в разделе),
-     * при ошибке возвращаем на страницу отправки (return_to) с раскрытым блоком.
-     */
     public function storeQuick(): void
     {
         $this->requirePermission('post.create');
@@ -118,7 +109,6 @@ final class TopicController extends Controller
         $sectionId = (int)Request::input('section_id', '0');
         $section   = Section::find($sectionId);
 
-        // Закрепить/закрыть сразу может только тот, у кого есть соответствующее право
         $flags = [
             'is_pinned' => can('topic.pin') && Request::input('is_pinned') === '1',
             'is_closed' => can('topic.close') && Request::input('is_closed') === '1',
@@ -142,12 +132,6 @@ final class TopicController extends Controller
         $this->publish($section, $returnTo, $oldExtra, $flags);
     }
 
-    /**
-     * Общая валидация и создание темы для полной формы и быстрой публикации.
-     * При ошибке — редирект обратно, old-значения (+ $oldExtra) переживают один GET.
-     * Если включена отложенная публикация — вместо темы сохраняется черновик
-     * с временем выхода (ScheduledTopic), тему выпустит планировщик.
-     */
     private function publish(array $section, string $errorRedirect, array $oldExtra, array $flags = []): never
     {
         $title = trim(Request::text('title'));
@@ -159,15 +143,10 @@ final class TopicController extends Controller
             redirect($errorRedirect);
         }
 
-        // Опрос приезжает вместе с темой из блока «Что нового?» (модальное окно).
-        // Без права poll.create поля игнорируем, даже если их прислали руками.
         $pollInput = Request::postArray('poll');
         $wantPoll  = Request::input('poll_enabled') === '1' && can('poll.create');
         $pollData  = null;
 
-        // Отложенная публикация приезжает из модалки планировщика
-        // (partials/schedule/picker). Без права scheduled.create поля
-        // игнорируем, даже если их прислали руками.
         $scheduleInput = Request::input('publish_at');
         $wantSchedule  = Request::input('schedule_enabled') === '1' && can('scheduled.create');
         $publishAt     = null;
@@ -202,8 +181,6 @@ final class TopicController extends Controller
             redirect($errorRedirect);
         }
 
-        // Отложенная публикация: тема сейчас не создаётся — сохраняем черновик,
-        // планировщик (bin/worker.php + tick) выпустит его в назначенный срок.
         if ($wantSchedule) {
             $user = Auth::user();
             $item = ScheduledTopic::create([
@@ -243,7 +220,6 @@ final class TopicController extends Controller
             );
         }
 
-        // Закрепление/закрытие сразу при создании (права проверены в storeQuick)
         if (!empty($flags['is_pinned'])) Topic::toggleFlag((int)$topic['id'], 'is_pinned');
         if (!empty($flags['is_closed'])) Topic::toggleFlag((int)$topic['id'], 'is_closed');
 
@@ -251,7 +227,6 @@ final class TopicController extends Controller
         redirect('/topic/' . $topic['id']);
     }
 
-    /** Адрес возврата после ошибки быстрой публикации: только главная или раздел. */
     private static function composerReturnTo(string $value): string
     {
         return preg_match('#^/(?:section/\d+)?$#', $value) === 1 ? $value : '/';
@@ -274,19 +249,62 @@ final class TopicController extends Controller
 
         if (Request::invalidText() !== []) {
             Session::flash('error', self::ENCODING_ERROR);
-            Session::flashOld(['body' => $body]);
+            Session::flashOld([
+                'body' => $body,
+                'schedule_enabled' => Request::input('schedule_enabled'),
+                'publish_at'       => Request::input('publish_at'),
+            ]);
             redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
         }
 
         if (mb_strlen(trim($body)) < 2) {
             Session::flash('error', 'Напишите текст сообщения.');
-            Session::flashOld(['body' => $body]);
+            Session::flashOld([
+                'body' => $body,
+                'schedule_enabled' => Request::input('schedule_enabled'),
+                'publish_at'       => Request::input('publish_at'),
+            ]);
             redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
         }
         if (mb_strlen($body) > Post::MAX_BODY) {
             Session::flash('error', 'Сообщение слишком длинное: максимум ' . Post::MAX_BODY . ' символов.');
-            Session::flashOld(['body' => mb_substr($body, 0, Post::MAX_BODY)]);
+            Session::flashOld([
+                'body' => mb_substr($body, 0, Post::MAX_BODY),
+                'schedule_enabled' => Request::input('schedule_enabled'),
+                'publish_at'       => Request::input('publish_at'),
+            ]);
             redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
+        }
+
+        // Отложенная публикация ответа (picker в форме ответа).
+        $scheduleInput = Request::input('publish_at');
+        if (Request::input('schedule_enabled') === '1' && can('scheduled.create')) {
+            $publishAt = ScheduledTopic::parseTime($scheduleInput);
+            $timeError = ScheduledTopic::timeError($publishAt);
+            if ($timeError !== null) {
+                Session::flash('error', $timeError);
+                Session::flashOld(['body' => $body, 'schedule_enabled' => '1', 'publish_at' => $scheduleInput]);
+                redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
+            }
+            $user = Auth::user();
+            $item = ScheduledTopic::create([
+                'kind'            => 'post',
+                'target_topic_id' => (int)$topic['id'],
+                'section_id'      => (int)$topic['section_id'],
+                'author_id'       => Auth::id(),
+                'author_name'     => (string)$user['username'],
+                'title'           => '',
+                'body'            => $body,
+                'publish_at'      => (int)$publishAt,
+            ]);
+            ModerationLog::record(
+                'scheduled.create',
+                'Сообщение в теме «' . $topic['title'] . '» запланировано на ' . format_date((int)$publishAt),
+                0,
+                ['scheduled_id' => (int)$item['id'], 'target_topic_id' => (int)$topic['id'], 'publish_at' => (int)$publishAt]
+            );
+            Session::flash('success', 'Публикация запланирована: ' . format_date((int)$publishAt) . '.');
+            redirect('/scheduled');
         }
 
         $post = Post::create((int)$topic['id'], Auth::id(), $body);
@@ -359,7 +377,7 @@ final class TopicController extends Controller
             0
         );
 
-        Session::flash('success', 'Тема «' . $topic['title'] . '» удалена вместе с сообщениями.');
+        Session::flash('success', 'Тема «' . $topic['title'] . '» удалена вместе со всеми сообщениями.');
         redirect($section ? '/section/' . $section['id'] : '/');
     }
 
@@ -384,11 +402,6 @@ final class TopicController extends Controller
         redirect('/topic/' . $id);
     }
 
-    /**
-     * Куда посадить пользователя: [страница, id сообщения для якоря].
-     * Прочитанным считается сообщение с id <= watermark ИЛИ созданное до baseline
-     * (регистрация / «отметить всё прочитанным»).
-     */
     private function landing(int $topicId, int $userId): array
     {
         $rows = Post::rows($topicId);
