@@ -45,6 +45,7 @@ use App\Core\View;
 use App\Controllers\ActivationController;
 use App\Controllers\AuthController;
 use App\Controllers\PasswordResetController;
+use App\Controllers\ReportController;
 use App\Models\Reads;
 
 function out(array $data): never
@@ -97,9 +98,9 @@ try {
             out(['ok' => true, 'n' => $n]);
 
         case 'authrequest':
-            // Контроллеры авторизации завершают запрос через exit (redirect/json),
-            // поэтому результат снимаем в shutdown-обработчике: статус, тело,
-            // flash/old и user_id из сессии. Спецификация запроса — в test/authreq.
+            // Контроллеры завершают запрос через exit (redirect/json), поэтому
+            // результат снимаем в shutdown-обработчике: статус, тело, flash/old
+            // и user_id из сессии. Спецификация запроса — в test/authreq.
             $req = FileDB::jsonRead('test/authreq');
             $_SERVER['REQUEST_METHOD'] = (string)($req['method'] ?? 'POST');
             $_SERVER['REQUEST_URI'] = (string)($req['uri'] ?? '/');
@@ -115,10 +116,10 @@ try {
                 $_COOKIE[session_name()] = session_id();
             }
 
-            // Прогрев лимитера: n попыток до вызова контроллера
+            // Прогрев лимитера: n попыток до вызова контроллера (id — для лимитов на пользователя)
             foreach ((array)($req['throttle'] ?? []) as $t) {
                 for ($i = 0; $i < (int)$t['n']; $i++) {
-                    RateLimiter::attempt((string)$t['action'], (int)$t['limit'], (int)$t['window']);
+                    RateLimiter::attempt((string)$t['action'], (int)$t['limit'], (int)$t['window'], (string)($t['id'] ?? ''));
                 }
             }
 
@@ -146,6 +147,9 @@ try {
                         break;
                     case 'activation':
                         $controller = new ActivationController();
+                        break;
+                    case 'report':
+                        $controller = new ReportController();
                         break;
                     default:
                         $controller = new AuthController();
