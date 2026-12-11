@@ -11,6 +11,10 @@ $router->get('/register',  'AuthController@registerForm');
 $router->post('/register', 'AuthController@register');
 $router->post('/logout',   'AuthController@logout');
 
+// CSRF-токен для модальных окон входа/регистрации: гостевые страницы кэшируются
+// без сессии, поэтому ui.js запрашивает токен лениво при первом открытии окна
+$router->get('/auth/csrf', 'AuthController@csrf');
+
 // ---- Активация аккаунта по e-mail ----
 $router->get('/activate',         'ActivationController@form');
 $router->post('/activate/resend', 'ActivationController@resend');
