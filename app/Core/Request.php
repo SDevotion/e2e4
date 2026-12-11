@@ -33,6 +33,16 @@ final class Request
     }
 
     /**
+     * Запрос из модального окна (fetch с X-Requested-With: XMLHttpRequest).
+     * Контроллер отвечает JSON'ом вместо редиректа с flash-сообщением;
+     * обычная отправка формы (без JS) идёт прежним путём flash + редирект.
+     */
+    public static function wantsJson(): bool
+    {
+        return strtolower((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'xmlhttprequest';
+    }
+
+    /**
      * Сырое значение поля. Используется для паролей и служебных значений,
      * которые не попадают в JSON (пароль хэшируется, бинарные байты допустимы).
      */

@@ -18,6 +18,22 @@ abstract class Controller
         exit;
     }
 
+    /**
+     * JSON-ответ для форм в модальных окнах (Request::wantsJson()).
+     * Завершает запрос. INVALID_UTF8_SUBSTITUTE — старые значения форм
+     * приходят из сырого ввода и могут содержать битую кодировку.
+     */
+    protected function json(array $data, int $status = 200): never
+    {
+        http_response_code($status);
+        if (!headers_sent()) {
+            header('Content-Type: application/json; charset=utf-8');
+            header('Cache-Control: no-store');
+        }
+        echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+        exit;
+    }
+
     protected function requireAuth(): void
     {
         if (!Auth::check()) {
@@ -43,7 +59,10 @@ abstract class Controller
         }
     }
 
-    /** Ограничение частоты: при превышении — сообщение и редирект */
+    /**
+     * Ограничение частоты: при превышении — сообщение и редирект;
+     * для запроса из модального окна — JSON 429 (окно покажет ошибку само).
+     */
     protected function throttle(string $action, int $limit, int $window, string $redirectTo, string $id = ''): void
     {
         $result = RateLimiter::attempt($action, $limit, $window, $id);
@@ -51,7 +70,11 @@ abstract class Controller
 
         $retry = (int)$result['retry'];
         $wait = $retry >= 60 ? (int)ceil($retry / 60) . ' мин.' : $retry . ' сек.';
-        Session::flash('error', 'Слишком много запросов. Повторите через ' . $wait);
+        $message = 'Слишком много запросов. Повторите через ' . $wait;
+        if (Request::wantsJson()) {
+            $this->json(['ok' => false, 'errors' => [$message]], 429);
+        }
+        Session::flash('error', $message);
         redirect($redirectTo);
     }
 
