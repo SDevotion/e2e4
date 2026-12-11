@@ -66,6 +66,13 @@ $hasRoboto = is_file(BASE_PATH . '/public/assets/vendor/roboto/files/roboto-lati
     ]) ?>
 <?php endif; ?>
 
+<?php if (($layoutUser ?? null) !== null && can('report.create')): ?>
+    <?= \App\Core\View::partial('partials/report/modal', [
+        'reportAction'  => $reportAction ?? null,
+        'reportContext' => $reportContext ?? '',
+    ]) ?>
+<?php endif; ?>
+
 <?php if ($needEditor): ?>
     <script defer src="<?= asset_url('/assets/vendor/easymde/easymde.min.js') ?>"></script>
 <?php endif; ?>
