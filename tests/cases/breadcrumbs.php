@@ -134,9 +134,9 @@ test('крошки: рисуются в шапке, а не в содержим�
         'anchorPost'     => 0,
     ]);
 
-    assertSame(1, substr_count($html, '<nav class="breadcrumbs"'), 'блок крошек должен быть один');
+    assertSame(1, substr_count($html, 'aria-label="Хлебные крошки"'), 'блок крошек должен быть один');
     $header = substr($html, 0, (int)strpos($html, '</header>'));
-    assertTrue(str_contains($header, '<nav class="breadcrumbs"'), 'крошки должны быть внутри header');
+    assertTrue(str_contains($header, 'aria-label="Хлебные крошки"'), 'крошки должны быть внутри header');
     assertTrue(str_contains($header, 'Тема в шапке'), 'в крошках нет названия темы');
 });
 
