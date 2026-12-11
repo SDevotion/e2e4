@@ -1,6 +1,6 @@
 <div class="flex items-center px-4 pb-4 justify-between">
     <h1 class="font-medium text-sm/5 text-black/75">Роли и права</h1>
-    <a class="flex items-center gap-2 rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer ml-auto hover:bg-yellow-500 hover:no-underline" href="<?= url('/admin/roles/new') ?>"><i class="fa-solid fa-plus"></i>Новая роль</a>
+    <a class="flex items-center gap-2 rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer ml-auto hover:bg-yellow-500 hover:no-underline" href="<?= url('/admin/roles/new') ?>"><i class="fa-solid fa-plus"></i>Добавить</a>
 </div>
 
 <div class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden">
