@@ -31,14 +31,20 @@ mb_internal_encoding('UTF-8');
 
 require APP_PATH . '/helpers.php';
 spl_autoload_register(static function (string $class): void {
-    if (str_starts_with($class, 'App\\')) {
-        $file = APP_PATH . '/' . str_replace('\\', '/', substr($class, 4)) . '.php';
+    if (str_starts_with($class, 'App')) {
+        $file = APP_PATH . '/' . str_replace('', '/', substr($class, 4)) . '.php';
         if (is_file($file)) require $file;
     }
 });
 
 use App\Core\FileDB;
 use App\Core\Queue;
+use App\Core\RateLimiter;
+use App\Core\Session;
+use App\Core\View;
+use App\Controllers\ActivationController;
+use App\Controllers\AuthController;
+use App\Controllers\PasswordResetController;
 use App\Models\Reads;
 
 function out(array $data): never
@@ -85,10 +91,69 @@ try {
             }
 
         case 'mark':
-            for ($i = 1; $i <= $n; $i++) {
+            for ($i = 0; $i < $n; $i++) {
                 Reads::mark(500, 1, $offset + $i);
             }
             out(['ok' => true, 'n' => $n]);
+
+        case 'authrequest':
+            // Контроллеры авторизации завершают запрос через exit (redirect/json),
+            // поэтому результат снимаем в shutdown-обработчике: статус, тело,
+            // flash/old и user_id из сессии. Спецификация запроса — в test/authreq.
+            $req = FileDB::jsonRead('test/authreq');
+            $_SERVER['REQUEST_METHOD'] = (string)($req['method'] ?? 'POST');
+            $_SERVER['REQUEST_URI'] = (string)($req['uri'] ?? '/');
+            $_SERVER['SCRIPT_NAME'] = '/index.php';
+            $_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+            $_POST = (array)($req['post'] ?? []);
+            $_GET = (array)($req['get'] ?? []);
+            if (!empty($req['ajax'])) $_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
+
+            if (!empty($req['session'])) {
+                Session::start();
+                foreach ((array)$req['session'] as $key => $value) $_SESSION[$key] = $value;
+                $_COOKIE[session_name()] = session_id();
+            }
+
+            // Прогрев лимитера: n попыток до вызова контроллера
+            foreach ((array)($req['throttle'] ?? []) as $t) {
+                for ($i = 0; $i < (int)$t['n']; $i++) {
+                    RateLimiter::attempt((string)$t['action'], (int)$t['limit'], (int)$t['window']);
+                }
+            }
+
+            register_shutdown_function(static function (): void {
+                $body = '';
+                while (ob_get_level() > 0) {
+                    $body = ob_get_clean() . $body;
+                }
+                echo 'RESULT ' . json_encode([
+                    'status' => http_response_code(),
+                    'body'   => $body,
+                    'flash'  => $_SESSION['_flash'] ?? [],
+                    'old'    => $_SESSION['_old'] ?? [],
+                    'userId' => (int)($_SESSION['user_id'] ?? 0),
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+            });
+
+            ob_start();
+            if (!empty($req['view'])) {
+                echo View::render((string)$req['view'], (array)($req['viewData'] ?? []));
+            } else {
+                switch ((string)($req['controller'] ?? 'auth')) {
+                    case 'reset':
+                        $controller = new PasswordResetController();
+                        break;
+                    case 'activation':
+                        $controller = new ActivationController();
+                        break;
+                    default:
+                        $controller = new AuthController();
+                }
+                $action = (string)($req['action'] ?? '');
+                $controller->$action(...array_values((array)($req['args'] ?? [])));
+            }
+            break;
 
         default:
             fwrite(STDERR, 'child: неизвестный job ' . $job . "\n");
