@@ -35,8 +35,7 @@ final class UserController extends BaseController
 
         $role = Request::input('role');
         if (Role::findByName($role) === null) {
-            Session::flash('error', 'Неизвестная роль.');
-            redirect('/admin/users');
+            $this->formFail(['Неизвестная роль.'], [], '/admin/users');
         }
 
         $old = (string)($user['role'] ?? 'user');
@@ -52,8 +51,10 @@ final class UserController extends BaseController
             );
         }
 
+        // Модалка перезагрузит список (роль в таблице обновится, flash покажется);
+        // без JS — обычный редирект запасной формы.
         Session::flash('success', 'Роль пользователя ' . $user['username'] . ' → ' . Gate::roleLabel($role) . '.');
-        redirect('/admin/users');
+        $this->formRedirect('/admin/users');
     }
 
     public function block(string $id): void
@@ -104,7 +105,7 @@ final class UserController extends BaseController
 
     /**
      * Удаление аккаунта каскадно убирает его темы, сообщения и связанные данные.
-     * Сам каскад асинхронный: его итог пишет в лог User::purge (user.purge).
+     * Сам каскад асинхронный: его итог пишет лог User::purge (user.purge).
      */
     public function delete(string $id): void
     {
