@@ -69,7 +69,7 @@ final class Breadcrumbs
         if ($path === '/' || $path === '/admin') return [];
 
         $admin = str_starts_with($path, '/admin/');
-        $root  = self::crumb($admin ? 'Админка' : 'Форум', $admin ? '/admin' : '/');
+        $root  = self::crumb($admin ? 'Панель администрации' : 'Форум', $admin ? '/admin' : '/');
 
         if (isset(self::PAGES[$path])) {
             $chain = [$root];
