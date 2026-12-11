@@ -1,6 +1,6 @@
 /**
  * UI каркаса: dropdown-меню, сворачивание категорий, посадка на непрочитанное,
- * подсветка целевого сообщения и модальные окна авторизации.
+ * подсветка целевого сообщения, модальные окна авторизации и жалобы.
  *
  * Разметка работает и без JS (<details>, :target). Скрипт добавляет:
  *  - одновременно открыто одно меню, закрытие по клику вне и по Esc;
@@ -13,7 +13,9 @@
  *    data-auth-open открывают модалку, форма уходит fetch'ем, ошибки и
  *    уведомления показываются в окне (без JS ссылки ведут на запасные страницы).
  *    Запасная страница (data-auth-page) открывает своё окно сразу и переносит
- *    в него flash-сообщения страницы.
+ *    в него flash-сообщения страницы;
+ *  - жалоба в <dialog>: ссылки data-report-open открывают общее окно жалобы,
+ *    адрес и подпись объекта берутся из ссылки, ответ показывается в окне.
  */
 (function () {
     'use strict';
@@ -287,6 +289,149 @@
         }
     }
 
+    /**
+     * Модальное окно жалобы (partials/report/modal.php, вошедшие с report.create).
+     *
+     * Одно общее окно на все типы жалоб: клик по data-report-open подставляет
+     * адрес отправки (href ссылки) и подпись объекта (data-report-label).
+     * Отправка — fetch с X-Requested-With: ошибки и уведомление об успехе
+     * показываются в окне. Без JS ссылка ведёт на запасную страницу /report/...
+     * Запасная страница (data-report-page) открывает окно сразу с готовой формой.
+     * CSRF-токен вшит в форму (страницы вошедших не кэшируются гостевым кэшем).
+     */
+    function initReportModal() {
+        var dialog = document.querySelector('[data-report-modal]');
+        if (!dialog) return;
+
+        var form = dialog.querySelector('[data-report-form]');
+        if (!form) return;
+        var context = dialog.querySelector('[data-report-context]');
+        var box = dialog.querySelector('[data-report-messages]');
+        var reason = form.elements['reason'];
+        var submit = form.querySelector('button[type="submit"]');
+        var submitLabel = submit ? submit.textContent : '';
+        var busy = false;
+        var pageMarker = document.querySelector('[data-report-page]');
+
+        function clearMessages() {
+            if (box) { box.innerHTML = ''; box.hidden = true; }
+        }
+
+        function appendAlert(text, kind) {
+            if (!box) return;
+            var p = document.createElement('p');
+            p.className = 'alert alert--' + kind;
+            p.textContent = String(text);
+            box.appendChild(p);
+            box.hidden = false;
+        }
+
+        function showErrors(messages) {
+            if (!messages || !messages.length) messages = ['Не удалось отправить жалобу. Попробуйте ещё раз.'];
+            messages.forEach(function (message) { appendAlert(message, 'error'); });
+        }
+
+        function setBusy(on) {
+            busy = on;
+            if (submit) {
+                submit.disabled = on;
+                submit.textContent = on ? 'Подождите…' : submitLabel;
+            }
+        }
+
+        function open(actionUrl, label) {
+            if (actionUrl) form.action = actionUrl;
+            if (context && label) {
+                context.textContent = 'Вы жалуетесь на: ' + label;
+                context.hidden = false;
+            }
+            clearMessages();
+            dialog.showModal();
+            if (reason) reason.focus();
+        }
+
+        // Делегирование: «Пожаловаться» в тулбаре темы, меню сообщения, профиле
+        document.addEventListener('click', function (event) {
+            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            var trigger = event.target.closest ? event.target.closest('[data-report-open]') : null;
+            if (!trigger) return;
+            event.preventDefault();
+            var menu = trigger.closest('details[data-dropdown]');
+            if (menu) menu.open = false; // закрываем dropdown сообщения
+            open(trigger.href, trigger.getAttribute('data-report-label') || '');
+        });
+
+        dialog.querySelectorAll('[data-report-close]').forEach(function (button) {
+            button.addEventListener('click', function () { dialog.close(); });
+        });
+
+        // Клик по затемнённому фону закрывает окно (Esc — нативно в <dialog>)
+        dialog.addEventListener('click', function (event) {
+            if (event.target === dialog) dialog.close();
+        });
+
+        form.addEventListener('submit', function (event) {
+            event.preventDefault(); // нативная валидация required/minlength уже прошла
+            if (busy) return;
+            clearMessages();
+            setBusy(true);
+
+            fetch(form.action, {
+                method: 'POST',
+                body: new FormData(form),
+                credentials: 'same-origin',
+                headers: {'X-Requested-With': 'XMLHttpRequest'}
+            }).then(function (response) {
+                if (response.status === 419) {
+                    // Сессия формы устарела: обновляем токен и просим повторить
+                    return fetch(dialog.getAttribute('data-csrf-url') || '', {
+                        credentials: 'same-origin',
+                        headers: {'X-Requested-With': 'XMLHttpRequest'}
+                    }).then(function (r) { return r.ok ? r.json() : null; }).then(function (t) {
+                        if (t && t.token && form.elements['_token']) form.elements['_token'].value = String(t.token);
+                        setBusy(false);
+                        showErrors(['Сессия формы устарела. Попробуйте ещё раз.']);
+                        return null;
+                    });
+                }
+                var type = response.headers.get('Content-Type') || '';
+                if (type.indexOf('application/json') === -1) {
+                    form.submit(); // страница ошибки и т.п. — обычная отправка
+                    return null;
+                }
+                return response.json();
+            }).then(function (data) {
+                if (!data) return;
+                if (data.redirect) {
+                    window.location.assign(String(data.redirect));
+                    return;
+                }
+                setBusy(false);
+                if (data.old && reason && data.old.reason != null) reason.value = String(data.old.reason);
+                if (data.message) {
+                    appendAlert(data.message, data.ok !== false ? 'success' : 'error');
+                    if (data.ok !== false && reason) reason.value = ''; // успех — очищаем поле
+                    return;
+                }
+                showErrors(data.errors);
+            }).catch(function () {
+                setBusy(false);
+                showErrors(['Ошибка сети. Проверьте соединение и попробуйте ещё раз.']);
+            });
+        });
+
+        // Автооткрытие на запасной странице жалобы + перенос flash-сообщений
+        if (pageMarker) {
+            open(null, null);
+            if (box) {
+                document.querySelectorAll('main .alert').forEach(function (alert) {
+                    box.appendChild(alert);
+                    box.hidden = false;
+                });
+            }
+        }
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
         var menus = document.querySelectorAll('[data-dropdown]');
 
@@ -355,5 +500,6 @@
         window.addEventListener('hashchange', markTarget);
 
         initAuthModals();
+        initReportModal();
     });
 })();
