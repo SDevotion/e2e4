@@ -25,6 +25,6 @@
             </div>
             <button class="btn btn--primary btn--block" type="submit">Создать аккаунт</button>
         </form>
-        <p class="muted auth-alt">Уже есть аккаунт? <a href="<?= url('/login') ?>">Войти</a></p>
+        <p class="muted auth-alt">Уже есть аккаунт? <a href="<?= url('/login') ?>" data-auth-open="login">Войти</a></p>
     </section>
 </div>
