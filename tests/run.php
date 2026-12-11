@@ -16,6 +16,10 @@ declare(strict_types=1);
 
 if (PHP_SAPI !== 'cli') { http_response_code(403); exit("CLI only\n"); }
 
+// Весь вывод раннера буферизуем: иначе в CLI после первого echo заголовки
+// «отправлены» и http_response_code() перестаёт работать (тесты HttpCache/304).
+ob_start();
+
 $opt = getopt('', ['filter::']);
 $filter = (string)($opt['filter'] ?? '');
 
@@ -282,4 +286,5 @@ if ($t['fail'] > 0) {
     echo "\nпадения:\n";
     foreach ($t['failures'] as $f) echo '  - ' . $f . "\n";
 }
+ob_end_flush();
 exit($t['fail'] === 0 ? 0 : 1);
