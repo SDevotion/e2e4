@@ -102,7 +102,7 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
 
     <?php if (!auth_check()): ?>
         <div class="p-4 text-center text-xs/5 text-black/75">
-            <a class="text-yellow-500 hover:underline" href="<?= url('/login') ?>">Войдите</a> или <a class="text-yellow-500 hover:underline" href="<?= url('/register') ?>">зарегистрируйтесь</a>, чтобы отвечать в темах.
+            <a class="text-yellow-500 hover:underline" href="<?= url('/login') ?>" data-auth-open="login">Войдите</a> или <a class="text-yellow-500 hover:underline" href="<?= url('/register') ?>" data-auth-open="register">зарегистрируйтесь</a>, чтобы отвечать в темах.
         </div>
     <?php elseif (!can('post.create')): ?>
         <div class="p-4 text-center text-xs/5 text-black/75">Ваша роль не позволяет писать сообщения.</div>
