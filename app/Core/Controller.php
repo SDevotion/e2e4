@@ -34,6 +34,49 @@ abstract class Controller
         exit;
     }
 
+    /**
+     * Ошибка формы: запрос из модального окна получает JSON (окно покажет
+     * ошибки и старые значения само), обычная отправка — flash + редирект.
+     * Пароли в old не попадают никогда.
+     */
+    protected function formFail(array $errors, array $old, string $redirectTo): never
+    {
+        if (Request::wantsJson()) {
+            $this->json(['ok' => false, 'errors' => array_values($errors), 'old' => $old], 422);
+        }
+        foreach ($errors as $error) Session::flash('error', $error);
+        if ($old !== []) Session::flashOld($old);
+        redirect($redirectTo);
+    }
+
+    /**
+     * Завершение с переходом: модалка получает адрес в JSON и переходит сама
+     * (flash-сообщение доживёт до следующей страницы), без JS — обычный редирект.
+     */
+    protected function formRedirect(string $path, bool $ok = true): never
+    {
+        if (Request::wantsJson()) {
+            $this->json(['ok' => $ok, 'redirect' => url($path)]);
+        }
+        redirect($path);
+    }
+
+    /**
+     * Уведомление по форме: модалка показывает сообщение сама (при $switch —
+     * в другом окне, например «регистрация → активация»); без JS — flash + редирект.
+     */
+    protected function formNotice(string $message, bool $ok, string $redirectTo, array $old = [], string $switch = ''): never
+    {
+        if (Request::wantsJson()) {
+            $payload = ['ok' => $ok, 'message' => $message, 'old' => $old];
+            if ($switch !== '') $payload['switch'] = $switch;
+            $this->json($payload);
+        }
+        Session::flash($ok ? 'success' : 'error', $message);
+        if ($old !== []) Session::flashOld($old);
+        redirect($redirectTo);
+    }
+
     protected function requireAuth(): void
     {
         if (!Auth::check()) {
