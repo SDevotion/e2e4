@@ -1,4 +1,6 @@
-<h1 class="px-4 pb-4 font-medium text-sm/5 text-black/75">Пользователи</h1>
+<div class="flex items-center px-4 pb-4 justify-between">
+    <h1 class="font-medium text-sm/5 text-black/75">Пользователи</h1>
+</div>
 
 <div class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden">
     <table class="w-full table-auto border-collapse text-xs/5">
