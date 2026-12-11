@@ -1,10 +1,6 @@
 <?php
 /**
- * Ожидающие отложенные публикации в панели модерации: записи, которыми
- * зритель может управлять (уровень «все» — все пользователи, «свои» —
- * только свои). Опубликованные и отменённые не показываются — история
- * в логе модерации.
- *
+ * Ожидающие отложенные публикации в панели модерации (темы и ответы).
  * @var array $items
  * @var array $pagination
  */
@@ -24,19 +20,21 @@ $back = '/moderation/scheduled';
     <div class="card">
         <table class="admin-table">
             <thead>
-            <tr><th>#</th><th>Заголовок</th><th>Раздел</th><th>Автор</th><th>Время публикации</th><th>Действия</th></tr>
+            <tr><th>#</th><th>Публикация</th><th>Раздел</th><th>Автор</th><th>Время публикации</th><th>Действия</th></tr>
             </thead>
             <tbody>
             <?php foreach ($items as $item): ?>
                 <?php
+                $isPost  = \App\Models\ScheduledTopic::isPost($item);
                 $section = \App\Models\Section::find((int)$item['section_id']);
                 $actions = \App\Models\ScheduledTopic::actions($item);
                 ?>
                 <tr>
                     <td><?= (int)$item['id'] ?></td>
                     <td>
-                        <?= e($item['title']) ?>
-                        <?php if (!empty($item['poll'])): ?><span class="badge badge--role">опрос</span><?php endif; ?>
+                        <span class="badge badge--role"><?= $isPost ? 'Сообщение' : 'Тема' ?></span>
+                        <?= e(\App\Models\ScheduledTopic::displayTitle($item)) ?>
+                        <?php if (!$isPost && !empty($item['poll'])): ?><span class="badge badge--role">опрос</span><?php endif; ?>
                     </td>
                     <td>
                         <?php if ($section): ?>
