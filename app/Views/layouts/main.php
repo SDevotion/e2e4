@@ -60,7 +60,10 @@ $hasRoboto = is_file(BASE_PATH . '/public/assets/vendor/roboto/files/roboto-lati
 </footer>
 
 <?php if (($layoutUser ?? null) === null): ?>
-    <?= \App\Core\View::partial('partials/auth/modals') ?>
+    <?= \App\Core\View::partial('partials/auth/modals', [
+        'resetToken'    => $resetToken ?? null,
+        'resetUsername' => $resetUsername ?? '',
+    ]) ?>
 <?php endif; ?>
 
 <?php if ($needEditor): ?>
