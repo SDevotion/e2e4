@@ -89,11 +89,11 @@ test('крошки: админка — свой корень и список п�
     seedForum();
     $crumbs = Breadcrumbs::build('/admin/sections/new');
 
-    assertSame(['Админка', 'Разделы', 'Новый раздел'], array_column($crumbs, 'title'));
+    assertSame(['Панель администрации', 'Разделы', 'Новый раздел'], array_column($crumbs, 'title'));
     assertSame('/admin', $crumbs[0]['url']);
     assertSame('/admin/sections', $crumbs[1]['url']);
-    assertSame(['Админка', 'Категории', 'Новая категория'], crumbsTitles('/admin/categories/new'));
-    assertSame(['Админка', 'Роли и права', 'Редактирование'], crumbsTitles('/admin/roles/3/edit'));
+    assertSame(['Панель администрации', 'Категории', 'Новая категория'], crumbsTitles('/admin/categories/new'));
+    assertSame(['Панель администрации', 'Роли и права', 'Редактирование'], crumbsTitles('/admin/roles/3/edit'));
 });
 
 test('крошки: неизвестный адрес и удалённая сущность — пусто', function () {
