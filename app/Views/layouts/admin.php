@@ -12,7 +12,8 @@
     <?php endif; ?>
     <link rel="stylesheet" href="<?= asset_url('/assets/css/style.css') ?>">
 </head>
-<body>
+<body class="bg-zinc-100">
+    
 <header class="topbar">
     <div class="container topbar__inner">
         <a class="logo" href="<?= url('/admin') ?>"><i class="fa-solid fa-gear"></i> <span>Админка</span></a>
@@ -66,5 +67,13 @@
         <?= $content ?>
     </main>
 </div>
+
+<footer class="border-t border-zinc-200">
+    <div class="flex items-center justify-between gap-4 px-4 max-w-340 h-20 m-auto">
+        <span class="text-xs/5 text-black/50">Форум на PHP + MVC · <?= date('Y') ?></span>
+    </div>
+</footer>
+
+<script defer src="<?= asset_url('/assets/js/tailwind.min.js') ?>"></script>
 </body>
 </html>
