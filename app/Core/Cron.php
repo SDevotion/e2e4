@@ -190,6 +190,9 @@ final class Cron
         }
 
         FileDB::ensureDir(STORAGE_PATH . '/cron');
+        // fopen 'c+' создаёт маркер, если его ещё нет: свежий mtime от нашего же
+        // fopen не должен считаться «соседним процессом» в двойной проверке ниже.
+        $existed = is_file($marker);
         $fh = @fopen($marker, 'c+');
         if ($fh === false) return null;
 
@@ -198,9 +201,9 @@ final class Cron
             return null;
         }
 
-        if (!$force) {
+        if (!$force && $existed) {
             clearstatcache(true, $marker);
-            if (is_file($marker) && time() - (int)@filemtime($marker) < $interval) {
+            if (time() - (int)@filemtime($marker) < $interval) {
                 @flock($fh, LOCK_UN);
                 @fclose($fh);
                 return null; // соседний процесс успел отработать
@@ -294,12 +297,19 @@ final class Cron
                 error_log('[Cron] publishDue: ' . $e->getMessage());
             }
 
+            $attempted = [];
             for ($batch = 0; $batch < self::MAX_BATCHES; $batch++) {
-                $tasks = Queue::pending(self::QUEUE_BATCH);
+                // Задачу, уже обработанную в этом проходе, повторно не берём:
+                // retryable-задача остаётся в очереди для следующего прохода.
+                $tasks = [];
+                foreach (Queue::pending(self::QUEUE_BATCH) as $t) {
+                    if (!isset($attempted[(int)$t['id']])) $tasks[] = $t;
+                }
                 if ($tasks === []) break;
 
                 foreach ($tasks as $task) {
                     $id      = (int)$task['id'];
+                    $attempted[$id] = true;
                     $type    = (string)$task['type'];
                     $payload = is_array($task['payload'] ?? null) ? $task['payload'] : [];
                     try {
