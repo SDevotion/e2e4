@@ -24,10 +24,11 @@ $author   = $users[$authorId] ?? null;
         ]) ?>
 
         <?= \App\Core\View::partial('partials/post/menu', [
-            'topicId'  => (int)$topic['id'],
-            'postId'   => (int)$post['id'],
-            'authorId' => $authorId,
-            'isFirst'  => false,
+            'topicId'    => (int)$topic['id'],
+            'postId'     => (int)$post['id'],
+            'authorId'   => $authorId,
+            'isFirst'    => false,
+            'topicTitle' => (string)$topic['title'],
         ]) ?>
     </header>
 

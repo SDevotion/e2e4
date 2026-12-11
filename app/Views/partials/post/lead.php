@@ -37,22 +37,22 @@ $hasFlags  = !empty($topic['is_pinned']) || $isHot || $poll !== null || !empty($
         <div class="flex flex-col gap-2 py-4 -ml-12">
             <?php if ($isHot): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-orange-400 rounded-full">
-                    <i class="fa-solid fa-fire text-xs/5 text-black/75" title="Горячая тема"></i>
+                    <i class="fa-solid fa-fire text-black/75 text-xs/5" title="Горячая тема"></i>
                 </span>
             <?php endif; ?>
             <?php if (!empty($topic['is_pinned'])): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
-                    <i class="fa-solid fa-thumbtack text-xs/5 text-black/75" title="Закреплена"></i>
+                    <i class="fa-solid fa-thumbtack text-black/75 text-xs/5" title="Закреплена"></i>
                 </span>
             <?php endif; ?>
             <?php if ($poll !== null): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
-                    <i class="fa-solid fa-square-poll-vertical text-xs/5 text-black/75" title="Есть опрос"></i>
+                    <i class="fa-solid fa-square-poll-vertical text-black/75 text-xs/5" title="Есть опрос"></i>
                 </span>
             <?php endif; ?>
             <?php if (!empty($topic['is_closed'])): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
-                    <i class="fa-solid fa-lock text-xs/5 text-black/75" title="Закрыта"></i>
+                    <i class="fa-solid fa-lock text-black/75 text-xs/5" title="Закрыта"></i>
                 </span>
             <?php endif; ?>
         </div>
@@ -70,10 +70,11 @@ $hasFlags  = !empty($topic['is_pinned']) || $isHot || $poll !== null || !empty($
         <?php if ($hasBody): ?>
             <div class="flex self-start ml-auto">
                 <?= \App\Core\View::partial('partials/post/menu', [
-                    'topicId'  => (int)$topic['id'],
-                    'postId'   => (int)$post['id'],
-                    'authorId' => $authorId,
-                    'isFirst'  => true,
+                    'topicId'    => (int)$topic['id'],
+                    'postId'     => (int)$post['id'],
+                    'authorId'   => $authorId,
+                    'isFirst'    => true,
+                    'topicTitle' => (string)$topic['title'],
                 ]) ?>
             </div>
         <?php endif; ?>

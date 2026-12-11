@@ -4,19 +4,24 @@
  * сообщений не разрастались условиями. Пункт «Ссылка» есть всегда,
  * поэтому меню существует и для гостей (без CSRF и без сессии).
  *
- * @var int  $topicId
- * @var int  $postId
- * @var int  $authorId
- * @var bool $isFirst первое сообщение темы удалить нельзя
+ * @var int    $topicId
+ * @var int    $postId
+ * @var int    $authorId
+ * @var bool   $isFirst первое сообщение темы удалить нельзя
+ * @var string $topicTitle заголовок темы — для подписи объекта в окне жалобы
  */
-$topicId  = (int)($topicId ?? 0);
-$postId   = (int)($postId ?? 0);
-$authorId = (int)($authorId ?? 0);
-$isFirst  = (bool)($isFirst ?? false);
+$topicId    = (int)($topicId ?? 0);
+$postId     = (int)($postId ?? 0);
+$authorId   = (int)($authorId ?? 0);
+$isFirst    = (bool)($isFirst ?? false);
+$topicTitle = (string)($topicTitle ?? '');
 
 $canEdit   = can_for('post.edit', $authorId);
 $canDelete = !$isFirst && can_for('post.delete', $authorId);
 $canReport = auth_check() && can('report.create') && auth_id() !== $authorId;
+
+$reportLabel = \App\Models\Report::TYPES['post'] . ' #' . $postId;
+if ($topicTitle !== '') $reportLabel .= ' в теме «' . $topicTitle . '»';
 
 // Опрос добавляется в тему из меню её первого сообщения — если опроса ещё нет
 $topic     = $isFirst ? \App\Models\Topic::find($topicId) : null;
@@ -36,7 +41,8 @@ $canAttach = $topic !== null
             <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/topic/' . $topicId . '/poll/new') ?>"><i class="fa-solid fa-square-poll-vertical"></i>Добавить опрос</a>
         <?php endif; ?>
         <?php if ($canReport): ?>
-            <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/report/post/' . $topicId . '/' . $postId) ?>"><i class="fa-solid fa-flag"></i>Пожаловаться</a>
+            <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/report/post/' . $topicId . '/' . $postId) ?>"
+               data-report-open data-report-label="<?= e($reportLabel) ?>"><i class="fa-solid fa-flag"></i>Пожаловаться</a>
         <?php endif; ?>
         <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="#post-<?= $postId ?>"><i class="fa-solid fa-link"></i>Ссылка на сообщение</a>
         <?php if ($canDelete): ?>
