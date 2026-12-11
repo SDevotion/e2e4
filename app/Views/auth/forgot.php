@@ -1,4 +1,4 @@
-<div class="auth-wrap">
+<div class="auth-wrap" data-auth-page="forgot">
     <section class="card form-card">
         <h1>Восстановление пароля</h1>
         <p class="muted">Укажите e-mail, введённый при регистрации. Мы отправим ссылку для установки нового пароля.</p>
@@ -10,6 +10,6 @@
             </div>
             <button class="btn btn--primary btn--block" type="submit">Отправить ссылку</button>
         </form>
-        <p class="muted auth-alt"><a href="<?= url('/login') ?>">Вернуться ко входу</a></p>
+        <p class="muted auth-alt"><a href="<?= url('/login') ?>" data-auth-open="login">Вернуться ко входу</a></p>
     </section>
 </div>

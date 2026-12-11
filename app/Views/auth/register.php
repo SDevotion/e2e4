@@ -1,4 +1,4 @@
-<div class="auth-wrap">
+<div class="auth-wrap" data-auth-page="register">
     <section class="card form-card">
         <h1>Регистрация</h1>
         <form method="post" action="<?= url('/register') ?>">

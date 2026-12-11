@@ -1,4 +1,4 @@
-<div class="auth-wrap">
+<div class="auth-wrap" data-auth-page="activate">
     <section class="card form-card">
         <h1>Активация аккаунта</h1>
         <p class="muted">Чтобы войти, перейдите по ссылке из письма, которое мы отправили после регистрации. Ссылка действует 3 дня.</p>
@@ -11,6 +11,6 @@
             </div>
             <button class="btn btn--primary btn--block" type="submit">Отправить письмо заново</button>
         </form>
-        <p class="muted auth-alt"><a href="<?= url('/login') ?>">Вернуться ко входу</a></p>
+        <p class="muted auth-alt"><a href="<?= url('/login') ?>" data-auth-open="login">Вернуться ко входу</a></p>
     </section>
 </div>

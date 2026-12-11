@@ -1,4 +1,4 @@
-<div class="auth-wrap">
+<div class="auth-wrap" data-auth-page="reset">
     <section class="card form-card">
         <h1>Новый пароль</h1>
         <p class="muted">Аккаунт: <b><?= e($username) ?></b>. Придумайте новый пароль.</p>
@@ -14,6 +14,6 @@
             </div>
             <button class="btn btn--primary btn--block" type="submit">Сохранить пароль</button>
         </form>
-        <p class="muted auth-alt"><a href="<?= url('/login') ?>">Вернуться ко входу</a></p>
+        <p class="muted auth-alt"><a href="<?= url('/login') ?>" data-auth-open="login">Вернуться ко входу</a></p>
     </section>
 </div>
