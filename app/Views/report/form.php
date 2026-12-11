@@ -1,4 +1,4 @@
-<div class="auth-wrap">
+<div class="auth-wrap" data-report-page>
     <section class="card form-card">
         <h1>Жалоба</h1>
         <p class="muted">Вы жалуетесь на: <b><?= e($typeLabel) ?></b> — «<?= e($targetTitle) ?>»</p>
