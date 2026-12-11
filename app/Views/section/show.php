@@ -4,7 +4,7 @@
         <p class="muted"><?= e($section['description'] ?? '') ?></p>
     </div>
     <?php if (!auth_check()): ?>
-        <a class="btn btn--ghost" href="<?= url('/login') ?>">Войдите, чтобы создать тему</a>
+        <a class="btn btn--ghost" href="<?= url('/login') ?>" data-auth-open="login">Войдите, чтобы создать тему</a>
     <?php endif; ?>
 </div>
 
