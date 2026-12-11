@@ -1,9 +1,8 @@
 <?php
 /**
  * Отложенные публикации текущего пользователя: только ожидающие выхода.
- * Опубликованные и отменённые записи здесь не показываются — тема живёт
- * в разделе, история действий — в логе модерации.
- * Действия — по правам scheduled.edit / scheduled.publish / scheduled.delete.
+ * Показываем и темы, и отложенные ответы (kind). Действия — по правам
+ * scheduled.edit / scheduled.publish / scheduled.delete.
  *
  * @var array $items
  * @var array $pagination
@@ -12,7 +11,7 @@
 
 <?php if ($items === []): ?>
     <div class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-visible">
-        <span class="p-4 text-center text-xs/5 text-black/75">Ожидающих публикаций нет. Нажмите «Отложенная публикация» в форме создания темы, чтобы запланировать выход.</span>
+        <span class="p-4 text-center text-xs/5 text-black/75">Ожидающих публикаций нет. Нажмите «Отложенная публикация» в форме создания темы или ответа, чтобы запланировать выход.</span>
     </div>
 <?php else: ?>
     <div class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden">
@@ -20,7 +19,7 @@
             <thead class="bg-zinc-50 border-b border-zinc-200">
             <tr>
                 <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">#</th>
-                <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Заголовок</th>
+                <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Публикация</th>
                 <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Раздел</th>
                 <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Время публикации</th>
                 <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Действия</th>
@@ -29,15 +28,21 @@
             <tbody class="bg-white">
             <?php foreach ($items as $item): ?>
                 <?php
+                $isPost  = \App\Models\ScheduledTopic::isPost($item);
                 $section = \App\Models\Section::find((int)$item['section_id']);
                 $actions = \App\Models\ScheduledTopic::actions($item);
                 ?>
                 <tr class="not-last:border-b not-last:border-zinc-200">
                     <td class="p-4 text-left text-black/75"><?= (int)$item['id'] ?></td>
                     <td class="p-4 text-left text-black/75">
-                        <?= e($item['title']) ?>
-                        <?php if (!empty($item['poll'])): ?>
-                            <li class="list-inside list-disc text-black/50">Опрос</li>
+                        <span class="badge badge--role"><?= $isPost ? 'Сообщение' : 'Тема' ?></span>
+                        <?php if ($isPost): ?>
+                            <?= e(\App\Models\ScheduledTopic::displayTitle($item)) ?>
+                        <?php else: ?>
+                            <?= e($item['title']) ?>
+                            <?php if (!empty($item['poll'])): ?>
+                                <span class="text-black/50">· опрос</span>
+                            <?php endif; ?>
                         <?php endif; ?>
                     </td>
                     <td class="p-4 text-left text-black/75">

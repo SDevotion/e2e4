@@ -1,27 +1,17 @@
 <?php
 /**
- * Правка отложенной публикации: на странице — заголовок, раздел и текст;
- * опрос и время выхода — кнопками с модальными окнами, как в composer
- * (partials/poll/builder и partials/schedule/picker). Имена полей те же,
- * что при создании темы, — сервер валидирует их одним набором правил
- * (ScheduledController@update).
+ * Правка отложенной публикации. Для темы — заголовок, раздел, текст, опрос,
+ * флаги и время; для отложенного ответа — только текст и время (тема-цель
+ * показана ссылкой и не меняется). Планировщик в режиме required.
  *
- * Планировщик здесь в режиме required: время у записи обязательное, кнопка
- * доступна и без scheduled.create (хватает scheduled.edit), расписание
- * нельзя убрать, «Отмена» в модалке возвращает прежнее время. Без JS время
- * не изменить, но оно уезжает с формой как есть.
- *
- * Опрос ведёт себя как в composer: «Готово» прикрепляет (poll_enabled=1),
- * «Убрать опрос» и закрытие без «Готово» снимают (poll_enabled=0), черновик
- * остаётся в полях до следующего открытия. Без права poll.create блок скрыт,
- * сервер сохраняет прежний опрос; без JS прежний опрос уезжает с формой.
- *
- * @var array  $item       запись ScheduledTopic
- * @var array  $categories категории для селекта раздела
- * @var array  $grouped    разделы по категориям
- * @var string $returnTo   куда вернуть после сохранения/отмены
+ * @var array  $item
+ * @var array  $categories
+ * @var array  $grouped
+ * @var string $returnTo
  */
+$isPost     = \App\Models\ScheduledTopic::isPost($item);
 $oldSection = (int)old('section_id', (string)$item['section_id']);
+$target     = $isPost ? \App\Models\Topic::find((int)$item['target_topic_id']) : null;
 ?>
 <h1 class="page-title">Отложенная публикация #<?= (int)$item['id'] ?></h1>
 
@@ -30,31 +20,43 @@ $oldSection = (int)old('section_id', (string)$item['section_id']);
         <?= csrf_field() ?>
         <input type="hidden" name="return_to" value="<?= e($returnTo) ?>">
 
-        <div class="field">
-            <label for="scheduled-title">Заголовок</label>
-            <input id="scheduled-title" type="text" name="title" value="<?= old('title', (string)$item['title']) ?>"
-                   required minlength="3" maxlength="150">
-        </div>
+        <?php if ($isPost): ?>
+            <div class="field">
+                <label>Тема</label>
+                <?php if ($target): ?>
+                    <a href="<?= e(url(topic_url((int)$target['id'], 1))) ?>"><?= e($target['title']) ?></a>
+                <?php else: ?>
+                    <span class="muted">удалена</span>
+                <?php endif; ?>
+                <small class="muted">Отложенный ответ будет добавлен в эту тему.</small>
+            </div>
+        <?php else: ?>
+            <div class="field">
+                <label for="scheduled-title">Заголовок</label>
+                <input id="scheduled-title" type="text" name="title" value="<?= old('title', (string)$item['title']) ?>"
+                       required minlength="3" maxlength="150">
+            </div>
+
+            <div class="field">
+                <label for="scheduled-section">Раздел</label>
+                <select id="scheduled-section" name="section_id" required>
+                    <?php foreach ($categories as $category): ?>
+                        <optgroup label="<?= e($category['title']) ?>">
+                            <?php foreach ($grouped[(int)$category['id']] ?? [] as $s): ?>
+                                <option value="<?= (int)$s['id'] ?>"<?= (int)$s['id'] === $oldSection ? ' selected' : '' ?>><?= e($s['title']) ?></option>
+                            <?php endforeach; ?>
+                        </optgroup>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+        <?php endif; ?>
 
         <div class="field">
-            <label for="scheduled-section">Раздел</label>
-            <select id="scheduled-section" name="section_id" required>
-                <?php foreach ($categories as $category): ?>
-                    <optgroup label="<?= e($category['title']) ?>">
-                        <?php foreach ($grouped[(int)$category['id']] ?? [] as $s): ?>
-                            <option value="<?= (int)$s['id'] ?>"<?= (int)$s['id'] === $oldSection ? ' selected' : '' ?>><?= e($s['title']) ?></option>
-                        <?php endforeach; ?>
-                    </optgroup>
-                <?php endforeach; ?>
-            </select>
-        </div>
-
-        <div class="field">
-            <label for="scheduled-body">Первое сообщение</label>
+            <label for="scheduled-body"><?= $isPost ? 'Текст сообщения' : 'Первое сообщение' ?></label>
             <textarea id="scheduled-body" name="body" data-easymde placeholder="Текст в формате Markdown…"><?= old('body', (string)$item['body']) ?></textarea>
         </div>
 
-        <?php if (can('topic.pin') || can('topic.close')): ?>
+        <?php if (!$isPost && (can('topic.pin') || can('topic.close'))): ?>
             <div class="field">
                 <?php if (can('topic.pin')): ?>
                     <label class="flex items-center gap-2 text-xs/5 text-black/75">
@@ -72,10 +74,12 @@ $oldSection = (int)old('section_id', (string)$item['section_id']);
         <?php endif; ?>
 
         <div class="form-actions">
-            <?= \App\Core\View::partial('partials/poll/builder', [
-                'poll'        => $item['poll'] ?? null,
-                'pollEnabled' => !empty($item['poll']),
-            ]) ?>
+            <?php if (!$isPost): ?>
+                <?= \App\Core\View::partial('partials/poll/builder', [
+                    'poll'        => $item['poll'] ?? null,
+                    'pollEnabled' => !empty($item['poll']),
+                ]) ?>
+            <?php endif; ?>
             <?= \App\Core\View::partial('partials/schedule/picker', [
                 'required'  => true,
                 'publishAt' => (int)$item['publish_at'],
