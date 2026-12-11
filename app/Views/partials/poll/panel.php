@@ -75,7 +75,7 @@ $topicId  = (int)$topicId;
         </span>
 
         <?php if (!auth_check()): ?>
-            <a class="text-yellow-600 hover:underline" href="<?= url('/login') ?>">Войдите, чтобы проголосовать</a>
+            <a class="text-yellow-600 hover:underline" href="<?= url('/login') ?>" data-auth-open="login">Войдите, чтобы проголосовать</a>
         <?php elseif (empty($panel['may_vote'])): ?>
             <span>Ваша роль не позволяет участвовать в голосованиях.</span>
         <?php elseif (!empty($panel['closed'])): ?>
