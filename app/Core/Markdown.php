@@ -15,6 +15,9 @@ namespace App\Core;
  *  - пустая строка внутри цитаты создаёт новый абзац в той же цитате;
  *  - поддержка вложенных цитат (>> текст);
  *  - цитата корректно закрывается перед код-блоком, заголовком, hr, списком и обычным текстом.
+ *
+ * v5: списки получают Tailwind-классы маркеров (preflight их сбрасывает):
+ *  ul — list-inside list-disc, ol — list-inside list-decimal.
  */
 final class Markdown
 {
@@ -98,7 +101,9 @@ final class Markdown
             if ($list) {
                 $items = '';
                 foreach ($list['items'] as $item) $items .= '<li>' . self::inline($item) . '</li>';
-                $blocks[] = '<' . $list['type'] . '>' . $items . '</' . $list['type'] . '>';
+                // Preflight Tailwind сбрасывает маркеры списков — возвращаем их классами
+                $class = $list['type'] === 'ol' ? 'list-inside list-decimal' : 'list-inside list-disc';
+                $blocks[] = '<' . $list['type'] . ' class="' . $class . '">' . $items . '</' . $list['type'] . '>';
                 $list = null;
             }
         };
