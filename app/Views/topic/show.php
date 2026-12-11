@@ -121,6 +121,7 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
                         <small class="muted">Максимум <?= (int)\App\Models\Post::MAX_BODY ?> символов.</small>
                     </div>
                     <div class="form-actions">
+                        <?= \App\Core\View::partial('partials/schedule/picker') ?>
                         <button type="submit" class="btn btn--primary">Отправить</button>
                         <span class="muted">Ctrl+Enter — быстрая отправка</span>
                     </div>
@@ -143,7 +144,6 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
     if (now - (parseInt(store[id], 10) || 0) < ttl) return;
 
     store[id] = now;
-    // не раздуваем localStorage: оставляем 40 свежих меток
     var keys = Object.keys(store);
     if (keys.length > 40) {
         keys.sort(function (a, b) { return (store[a] || 0) - (store[b] || 0); });
