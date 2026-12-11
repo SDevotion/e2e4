@@ -356,3 +356,60 @@ test('отложенные: права scheduled.* в реестре и уров
     assertTrue(Gate::allowsFor($selfpub, 'scheduled.publish', 30));
     assertFalse(Gate::allowsFor($selfpub, 'scheduled.publish', 10));
 });
+
+test('отложенные: ответ (kind=post) публикуется в тему через publishDue', function () {
+    seedForum();
+    $user  = User::create('author', 'a@example.com', 'secret123');
+    $topic = Topic::create(1, (int)$user['id'], 'Тема для ответа');
+    $lead  = Post::create((int)$topic['id'], (int)$user['id'], 'первое');
+    Topic::onNewPost((int)$topic['id'], (int)$user['id'], (int)$lead['id']);
+
+    $item = schedDraft(1, (int)$user['id'], time() - 5, [
+        'kind' => 'post', 'target_topic_id' => (int)$topic['id'], 'title' => '',
+    ]);
+
+    $done = ScheduledTopic::publishDue();
+    assertSame(1, $done['published']);
+    $fresh = ScheduledTopic::find((int)$item['id']);
+    assertSame('published', $fresh['status']);
+    assertSame((int)$topic['id'], (int)$fresh['topic_id']);
+    assertTrue((int)$fresh['post_id'] > 0);
+    assertSame(2, Topic::find((int)$topic['id'])['posts_count']);
+});
+
+test('отложенные: publishOne ответа идемпотентен', function () {
+    seedForum();
+    $user  = User::create('author', 'a@example.com', 'secret123');
+    $topic = Topic::create(1, (int)$user['id'], 'Тема');
+    $item  = schedDraft(1, (int)$user['id'], time() - 5, ['kind' => 'post', 'target_topic_id' => (int)$topic['id'], 'title' => '']);
+
+    $one = ScheduledTopic::publishOne((int)$item['id']);
+    assertTrue($one['ok']);
+    $two = ScheduledTopic::publishOne((int)$item['id']);
+    assertFalse($two['ok']);
+    assertSame(1, Topic::find((int)$topic['id'])['posts_count']);
+});
+
+test('отложенные: закрытая тема → failed', function () {
+    seedForum();
+    $user  = User::create('author', 'a@example.com', 'secret123');
+    $topic = Topic::create(1, (int)$user['id'], 'Тема');
+    Topic::toggleFlag((int)$topic['id'], 'is_closed');
+    $item  = schedDraft(1, (int)$user['id'], time() - 5, ['kind' => 'post', 'target_topic_id' => (int)$topic['id'], 'title' => '']);
+
+    $done = ScheduledTopic::publishDue();
+    assertSame(1, $done['failed']);
+    assertSame('failed', ScheduledTopic::find((int)$item['id'])['status']);
+});
+
+test('отложенные: удалённая тема → failed', function () {
+    seedForum();
+    $user  = User::create('author', 'a@example.com', 'secret123');
+    $topic = Topic::create(1, (int)$user['id'], 'Тема');
+    $item  = schedDraft(1, (int)$user['id'], time() - 5, ['kind' => 'post', 'target_topic_id' => (int)$topic['id'], 'title' => '']);
+    Topic::delete((int)$topic['id']);
+
+    $done = ScheduledTopic::publishDue();
+    assertSame(1, $done['failed']);
+    assertSame('тема удалена', ScheduledTopic::find((int)$item['id'])['error']);
+});
