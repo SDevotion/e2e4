@@ -1,15 +1,24 @@
 <?php
-/** @var string $content */
+/**
+ * Универсальный каркас: публичные страницы и панель администратора.
+ * Шапка одна и та же (partials/header.php) — ссылки в ней не зависят от режима.
+ * Тело ветвится: публичная сетка (контент + правый сайдбар + футер + модалки)
+ * или админ-сетка (админ-сайдбар + контент). Режим определяется по адресу /admin….
+ *
+ * @var string $content
+ */
+$isAdmin    = str_starts_with(\App\Core\Request::path(), '/admin');
 $needEditor = str_contains($content, 'data-easymde');
-$hasFa     = is_file(BASE_PATH . '/public/assets/vendor/fontawesome/css/all.min.css');
-$hasRoboto = is_file(BASE_PATH . '/public/assets/vendor/roboto/files/roboto-latin-wght-normal.woff2');
+$hasFa      = is_file(BASE_PATH . '/public/assets/vendor/fontawesome/css/all.min.css');
+$hasRoboto  = is_file(BASE_PATH . '/public/assets/vendor/roboto/files/roboto-latin-wght-normal.woff2');
+$siteName   = $isAdmin ? 'Админка' : 'Форум';
 ?>
 <!doctype html>
 <html lang="ru">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title><?= e($title ?? 'Форум') ?> · Форум</title>
+    <title><?= e($title ?? $siteName) ?> · <?= $siteName ?></title>
     <?php if (!empty($canonical)): ?>
         <link rel="canonical" href="<?= e(url($canonical)) ?>">
     <?php endif; ?>
@@ -34,44 +43,64 @@ $hasRoboto = is_file(BASE_PATH . '/public/assets/vendor/roboto/files/roboto-lati
     'crumbs' => $breadcrumbs ?? $layoutBreadcrumbs ?? [],
 ]) ?>
 
-<div class="grid grid-cols-4 gap-4 p-4 max-w-340 m-auto">
-    <main class="col-span-3">
-        <?php foreach (\App\Core\Session::pullFlash() as $type => $messages): ?>
-            <?php foreach ($messages as $message): ?>
-                <div class="alert alert--<?= e($type) ?>"><?= e($message) ?></div>
+<?php if ($isAdmin): ?>
+
+    <div class="grid grid-cols-4 gap-4 p-4 max-w-340 m-auto">
+        <main class="col-span-3">
+            <?php foreach (\App\Core\Session::pullFlash() as $type => $messages): ?>
+                <?php foreach ($messages as $message): ?>
+                    <div class="alert alert--<?= e($type) ?>"><?= e($message) ?></div>
+                <?php endforeach; ?>
             <?php endforeach; ?>
-        <?php endforeach; ?>
 
-        <?= $content ?>
-    </main>
+            <?= $content ?>
+        </main>
 
-    <?= \App\Core\View::partial('partials/sidebar', [
-        'nav'             => $layoutNav ?? [],
-        'authors'         => $layoutAuthors ?? [],
-        'currentSection'  => (int)($layoutSection ?? 0),
-        'currentCategory' => (int)($layoutCategory ?? 0),
-    ]) ?>
-</div>
+        <?= \App\Core\View::partial('partials/admin/sidebar') ?>
+    </div>
+
+<?php else: ?>
+
+    <div class="grid grid-cols-4 gap-4 p-4 max-w-340 m-auto">
+        <main class="col-span-3">
+            <?php foreach (\App\Core\Session::pullFlash() as $type => $messages): ?>
+                <?php foreach ($messages as $message): ?>
+                    <div class="alert alert--<?= e($type) ?>"><?= e($message) ?></div>
+                <?php endforeach; ?>
+            <?php endforeach; ?>
+
+            <?= $content ?>
+        </main>
+
+        <?= \App\Core\View::partial('partials/sidebar', [
+            'nav'             => $layoutNav ?? [],
+            'authors'         => $layoutAuthors ?? [],
+            'currentSection'  => (int)($layoutSection ?? 0),
+            'currentCategory' => (int)($layoutCategory ?? 0),
+        ]) ?>
+    </div>
+
+    <?php if (($layoutUser ?? null) === null): ?>
+        <?= \App\Core\View::partial('partials/auth/modals', [
+            'resetToken'    => $resetToken ?? null,
+            'resetUsername' => $resetUsername ?? '',
+        ]) ?>
+    <?php endif; ?>
+
+    <?php if (($layoutUser ?? null) !== null && can('report.create')): ?>
+        <?= \App\Core\View::partial('partials/report/modal', [
+            'reportAction'  => $reportAction ?? null,
+            'reportContext' => $reportContext ?? '',
+        ]) ?>
+    <?php endif; ?>
+
+<?php endif; ?>
 
 <footer class="border-t border-zinc-200">
     <div class="flex items-center justify-between gap-4 px-4 max-w-340 h-20 m-auto">
         <span class="text-xs/5 text-black/50">Форум на PHP + MVC · <?= date('Y') ?></span>
     </div>
 </footer>
-
-<?php if (($layoutUser ?? null) === null): ?>
-    <?= \App\Core\View::partial('partials/auth/modals', [
-        'resetToken'    => $resetToken ?? null,
-        'resetUsername' => $resetUsername ?? '',
-    ]) ?>
-<?php endif; ?>
-
-<?php if (($layoutUser ?? null) !== null && can('report.create')): ?>
-    <?= \App\Core\View::partial('partials/report/modal', [
-        'reportAction'  => $reportAction ?? null,
-        'reportContext' => $reportContext ?? '',
-    ]) ?>
-<?php endif; ?>
 
 <?php if ($needEditor): ?>
     <script defer src="<?= asset_url('/assets/vendor/easymde/easymde.min.js') ?>"></script>
