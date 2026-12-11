@@ -123,7 +123,6 @@ h1, h2, h3 { line-height: 1.25; }
 .markdown blockquote { margin: 10px 0; padding: 6px 14px; border-left: 3px solid var(--primary); background: #f8fafc; color: #475569; }
 .markdown blockquote p { margin: 0; }
 .markdown img { max-width: 100%; border-radius: 8px; }
-.markdown ul, .markdown ol { margin: 8px 0; padding-left: 24px; }
 .markdown hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
 
 /* Формы */
