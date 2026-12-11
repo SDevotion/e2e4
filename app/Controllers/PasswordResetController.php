@@ -15,6 +15,10 @@ use App\Models\Settings;
 use App\Models\User;
 
 /**
+ * Восстановление пароля. Формы живут в модальных окнах (partials/auth/modals.php):
+ * запрос из модалки (X-Requested-With) получает JSON — уведомление показывается
+ * в окне, успех — переход по адресу из ответа. Без JS — flash + редирект.
+ *
  * v3.8: письмо восстановления ставится в очередь (Mailer::queue) — SMTP вне запроса.
  */
 final class PasswordResetController extends Controller
@@ -31,16 +35,13 @@ final class PasswordResetController extends Controller
 
         $email = trim(Request::input('email'));
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            Session::flash('error', 'Некорректный e-mail.');
-            Session::flashOld(['email' => $email]);
-            redirect('/forgot-password');
+            $this->formFail(['Некорректный e-mail.'], ['email' => $email], '/forgot-password');
         }
 
         $settings = Settings::mail();
         if (!Settings::mailReady($settings)) {
             // Одинаково для всех адресов — не раскрывает, зарегистрирован ли e-mail
-            Session::flash('error', 'Восстановление по почте временно недоступно: почтовый сервер не настроен администрацией.');
-            redirect('/forgot-password');
+            $this->formFail(['Восстановление по почте временно недоступно: почтовый сервер не настроен администрацией.'], [], '/forgot-password');
         }
 
         $user = User::findByEmail($email);
@@ -61,8 +62,7 @@ final class PasswordResetController extends Controller
         }
 
         // Одинаковый ответ в любом случае — без перебора зарегистрированных адресов
-        Session::flash('success', 'Если этот e-mail зарегистрирован, мы отправили письмо со ссылкой. Ссылка действует 1 час. Не забудьте проверить папку «Спам».');
-        redirect('/forgot-password');
+        $this->formNotice('Если этот e-mail зарегистрирован, мы отправили письмо со ссылкой. Ссылка действует 1 час. Не забудьте проверить папку «Спам».', true, '/forgot-password');
     }
 
     public function resetForm(string $token): void
@@ -75,14 +75,17 @@ final class PasswordResetController extends Controller
             redirect('/forgot-password');
         }
 
-        $this->view('auth/reset', ['title' => 'Новый пароль', 'token' => $token, 'username' => $user['username']]);
+        $this->view('auth/reset', [
+            'title' => 'Новый пароль', 'token' => $token, 'username' => $user['username'],
+            // Для модального окна сброса в каркасе (рендерится только на этой странице)
+            'resetToken' => $token, 'resetUsername' => (string)$user['username'],
+        ]);
     }
 
     public function reset(string $token): void
     {
         if (!preg_match('/^[a-f0-9]{64}$/', $token)) {
-            Session::flash('error', 'Ссылка недействительна. Запросите восстановление заново.');
-            redirect('/forgot-password');
+            $this->formFail(['Ссылка недействительна. Запросите восстановление заново.'], [], '/forgot-password');
         }
         $this->throttle('reset.perform', 5, 900, '/reset-password/' . $token);
 
@@ -93,14 +96,13 @@ final class PasswordResetController extends Controller
         if (mb_strlen($password) < 6) $errors[] = 'Пароль: минимум 6 символов.';
         if ($password !== $confirm)   $errors[] = 'Пароли не совпадают.';
         if ($errors) {
-            foreach ($errors as $error) Session::flash('error', $error);
-            redirect('/reset-password/' . $token);
+            $this->formFail($errors, [], '/reset-password/' . $token);
         }
 
         $user = PasswordReset::consume($token);
         if (!$user) {
-            Session::flash('error', 'Ссылка недействительна или уже использована. Запросите восстановление заново.');
-            redirect('/forgot-password');
+            // Модалка переключится на окно восстановления; без JS — редирект
+            $this->formNotice('Ссылка недействительна или уже использована. Запросите восстановление заново.', false, '/forgot-password', [], 'forgot');
         }
 
         $updated = User::setPassword((int)$user['id'], $password);
@@ -118,7 +120,7 @@ final class PasswordResetController extends Controller
         Session::flash('success', $activated
             ? 'Пароль изменён, аккаунт активирован. Вы вошли.'
             : 'Пароль изменён. Вы вошли в аккаунт.');
-        redirect('/');
+        $this->formRedirect('/');
     }
 
     private function letter(string $username, string $link, array $settings): string

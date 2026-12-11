@@ -17,7 +17,9 @@ use App\Models\User;
  *
  * Основные формы живут в модальных окнах (partials/auth/modals.php, ui.js):
  * запрос уходит fetch'ем с X-Requested-With, ошибки возвращаются JSON'ом
- * и показываются в окне, успех — переход по адресу из ответа.
+ * и показываются в окне, успех — переход по адресу из ответа. Вход
+ * неактивированного аккаунта и регистрация с почтовой активацией не
+ * редиректят на /activate, а переключают на окно активации (switch).
  * Страницы /login и /register остались запасным путём без JS: обычная
  * отправка формы работает по-прежнему через flash + редирект.
  */
@@ -38,29 +40,34 @@ final class AuthController extends Controller
         $password = Request::input('password');
 
         if ($username === '' || $password === '') {
-            $this->authFail(['Заполните все поля.'], ['username' => $username], '/login');
+            $this->formFail(['Заполните все поля.'], ['username' => $username], '/login');
         }
 
         $user = User::findByName($username);
         if (!$user || !password_verify($password, $user['password_hash'])) {
-            $this->authFail(['Неверное имя пользователя или пароль.'], ['username' => $username], '/login');
+            $this->formFail(['Неверное имя пользователя или пароль.'], ['username' => $username], '/login');
         }
 
         if (!empty($user['is_blocked'])) {
-            $this->authFail(['Аккаунт заблокирован администрацией.'], [], '/login');
+            $this->formFail(['Аккаунт заблокирован администрацией.'], [], '/login');
         }
 
         if (!User::isActivated($user)) {
-            // Пароль верный — это владелец аккаунта, можно подсказать его e-mail
-            Session::flash('error', 'Аккаунт не активирован. Перейдите по ссылке из письма или запросите новое письмо активации.');
-            Session::flashOld(['email' => (string)$user['email']]);
-            $this->authRedirect('/activate', false);
+            // Пароль верный — это владелец аккаунта, можно подсказать его e-mail.
+            // Модалка переключится на окно активации; без JS — редирект на /activate.
+            $this->formNotice(
+                'Аккаунт не активирован. Перейдите по ссылке из письма или запросите новое письмо активации.',
+                false,
+                '/activate',
+                ['email' => (string)$user['email']],
+                'activate'
+            );
         }
 
         RateLimiter::clear('login');
         Auth::login($user);
         Session::flash('success', 'С возвращением, ' . $user['username'] . '!');
-        $this->authRedirect($this->successTarget());
+        $this->formRedirect($this->successTarget());
     }
 
     public function registerForm(): void
@@ -89,7 +96,7 @@ final class AuthController extends Controller
         if (!$errors && User::findByEmail($email))      $errors[] = 'Этот e-mail уже зарегистрирован.';
 
         if ($errors) {
-            $this->authFail($errors, ['username' => $username, 'email' => $email], '/register');
+            $this->formFail($errors, ['username' => $username, 'email' => $email], '/register');
         }
 
         // Активация по e-mail обязательна, только когда почта реально настроена,
@@ -106,17 +113,20 @@ final class AuthController extends Controller
         if (!$requireActivation) {
             Auth::login($user);
             Session::flash('success', 'Добро пожаловать, ' . $user['username'] . '! Аккаунт создан.');
-            $this->authRedirect($this->successTarget());
+            $this->formRedirect($this->successTarget());
         }
 
         $result = ActivationController::sendLetter($user, $settings);
         if ($result['ok']) {
-            Session::flash('success', 'Аккаунт создан! Мы отправили на ' . $user['email'] . ' письмо со ссылкой активации. Ссылка действует 3 дня. Не забудьте проверить папку «Спам».');
+            $message = 'Аккаунт создан! Мы отправили на ' . $user['email'] . ' письмо со ссылкой активации. Ссылка действует 3 дня. Не забудьте проверить папку «Спам».';
+            $ok = true;
         } else {
-            Session::flash('error', 'Аккаунт создан, но письмо отправить не удалось. Запросите письмо активации повторно чуть позже или обратитесь к администрации.');
+            $message = 'Аккаунт создан, но письмо отправить не удалось. Запросите письмо активации повторно чуть позже или обратитесь к администрации.';
+            $ok = false;
         }
-        Session::flashOld(['email' => $email]);
-        $this->authRedirect('/activate');
+        // Модалка переключится на окно активации с подставленным e-mail;
+        // без JS — flash + редирект на /activate.
+        $this->formNotice($message, $ok, '/activate', ['email' => $email], 'activate');
     }
 
     public function logout(): void
@@ -135,33 +145,6 @@ final class AuthController extends Controller
     public function csrf(): void
     {
         $this->json(['token' => Session::csrfToken()]);
-    }
-
-    /**
-     * Ошибка формы: запрос из модалки получает JSON (окно покажет ошибки
-     * и старые значения само), обычная отправка — flash + редирект на страницу.
-     * Пароли в old не попадают никогда.
-     */
-    private function authFail(array $errors, array $old, string $redirectTo): never
-    {
-        if (Request::wantsJson()) {
-            $this->json(['ok' => false, 'errors' => array_values($errors), 'old' => $old], 422);
-        }
-        foreach ($errors as $error) Session::flash('error', $error);
-        if ($old !== []) Session::flashOld($old);
-        redirect($redirectTo);
-    }
-
-    /**
-     * Завершение с переходом: модалка получает адрес в JSON и переходит сама
-     * (flash-сообщение доживёт до следующей страницы), без JS — обычный редирект.
-     */
-    private function authRedirect(string $path, bool $ok = true): never
-    {
-        if (Request::wantsJson()) {
-            $this->json(['ok' => $ok, 'redirect' => url($path)]);
-        }
-        redirect($path);
     }
 
     /**
