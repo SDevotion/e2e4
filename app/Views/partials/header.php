@@ -37,8 +37,8 @@ $crumbs = $crumbs ?? [];
 
         <div class="flex items-center gap-2">
             <?php if ($user === null): ?>
-                <a class="flex rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 hover:no-underline hover:border-yellow-500" href="<?= url('/login') ?>">Войти</a>
-                <a class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 hover:bg-yellow-500 hover:no-underline" href="<?= url('/register') ?>">Регистрация</a>
+                <a class="flex rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 hover:no-underline hover:border-yellow-500" href="<?= url('/login') ?>" data-auth-open="login">Войти</a>
+                <a class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 hover:bg-yellow-500 hover:no-underline" href="<?= url('/register') ?>" data-auth-open="register">Регистрация</a>
             <?php else: ?>
                 <details class="relative border border border-zinc-200 rounded-full cursor-pointer hover:border-yellow-500 open:border-yellow-500" data-dropdown>
                     <summary class="flex items-center gap-2 px-4 py-2">
