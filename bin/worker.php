@@ -31,8 +31,8 @@ mb_internal_encoding('UTF-8');
 require APP_PATH . '/helpers.php';
 
 spl_autoload_register(static function (string $class): void {
-    if (str_starts_with($class, 'App')) {
-        $file = APP_PATH . '/' . str_replace('', '/', substr($class, 4)) . '.php';
+    if (str_starts_with($class, 'App\\')) {
+        $file = APP_PATH . '/' . str_replace('\\', '/', substr($class, 4)) . '.php';
         if (is_file($file)) require $file;
     }
 });
@@ -74,12 +74,18 @@ try {
     }
 
     $maxBatches = 50;
+    $attempted = [];
     for ($batch = 0; $batch < $maxBatches; $batch++) {
-        $tasks = Queue::pending(20);
+        // Уже обработанную в этом проходе задачу повторно не берём.
+        $tasks = [];
+        foreach (Queue::pending(20) as $t) {
+            if (!isset($attempted[(int)$t['id']])) $tasks[] = $t;
+        }
         if ($tasks === []) break;
 
         foreach ($tasks as $task) {
             $id = (int)$task['id'];
+            $attempted[$id] = true;
             $type = (string)$task['type'];
             $payload = is_array($task['payload'] ?? null) ? $task['payload'] : [];
             try {
