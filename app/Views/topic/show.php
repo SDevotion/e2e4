@@ -58,7 +58,8 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
             </form>
         <?php endif; ?>
         <?php if ($canReportTopic): ?>
-            <a class="btn btn--ghost" href="<?= url('/report/topic/' . $topic['id']) ?>"><i class="fa-solid fa-flag"></i> Пожаловаться</a>
+            <a class="btn btn--ghost" href="<?= url('/report/topic/' . $topic['id']) ?>"
+               data-report-open data-report-label="<?= e(\App\Models\Report::TYPES['topic'] . ' — «' . $topic['title'] . '»') ?>"><i class="fa-solid fa-flag"></i> Пожаловаться</a>
         <?php endif; ?>
         <?php if ($canDeleteTopic): ?>
             <form method="post" action="<?= url('/topic/' . $topic['id'] . '/delete') ?>" class="inline"
