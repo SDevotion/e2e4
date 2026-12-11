@@ -4,18 +4,16 @@ declare(strict_types=1);
 namespace App\Controllers\Admin;
 
 use App\Core\Controller;
-use App\Core\View;
 
+/**
+ * Базовый контроллер админки: проверяет право доступа.
+ * Рендер идёт через общий универсальный layout (main) — отдельного
+ * админ-layout больше нет; режим админки layout определяет по адресу /admin….
+ */
 abstract class BaseController extends Controller
 {
     public function __construct()
     {
         $this->requirePermission('admin.access');
-    }
-
-    protected function view(string $template, array $data = [], int $status = 200): void
-    {
-        http_response_code($status);
-        echo View::render($template, $data, 'admin');
     }
 }
