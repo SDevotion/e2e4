@@ -59,6 +59,10 @@ $hasRoboto = is_file(BASE_PATH . '/public/assets/vendor/roboto/files/roboto-lati
     </div>
 </footer>
 
+<?php if (($layoutUser ?? null) === null): ?>
+    <?= \App\Core\View::partial('partials/auth/modals') ?>
+<?php endif; ?>
+
 <?php if ($needEditor): ?>
     <script defer src="<?= asset_url('/assets/vendor/easymde/easymde.min.js') ?>"></script>
 <?php endif; ?>
