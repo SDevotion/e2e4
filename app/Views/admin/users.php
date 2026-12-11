@@ -20,12 +20,12 @@
             <td class="p-4 text-left text-black/75"><b><?= e($u['username']) ?></b><?= $self ? ' <span class="text-xs/5 text-black/50">(вы)</span>' : '' ?></td>
             <td class="p-4 text-left text-black/75"><?= e($u['email']) ?></td>
             <td class="p-4 text-left text-black/75"><?= format_date((int)$u['created_at']) ?></td>
-            <td class="p-4 text-left text-black/75"><span class="badge badge--role"><?= e(role_label($u['role'] ?? 'user')) ?></span></td>
+            <td class="p-4 text-left text-black/75"><span class="font-medium"><?= e(role_label($u['role'] ?? 'user')) ?></span></td>
             <td class="p-4 text-left text-black/75">
                 <?php if (!empty($u['is_blocked'])): ?>
-                    <span class="text-red-400">Заблокирован</span>
+                    <span class="font-medium text-red-400">Заблокирован</span>
                 <?php elseif (!\App\Models\User::isActivated($u)): ?>
-                    <span class="badge badge--blocked">Не активирован</span>
+                    <span class="text-red-400">Не активирован</span>
                 <?php else: ?>
                     <span class="text-green-600">Активирован</span>
                 <?php endif; ?>
@@ -34,7 +34,7 @@
                 <?php if ($self): ?>
                     <span>—</span>
                 <?php else: ?>
-                    <div class="row-actions">
+                    <div class="flex gap-2 items-center">
                         <?php if (!\App\Models\User::isActivated($u)): ?>
                             <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/activate') ?>" class="flex gap-2 items-center">
                                 <?= csrf_field() ?>
