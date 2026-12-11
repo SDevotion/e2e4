@@ -8,7 +8,8 @@ $roleName = (string)($profile['role'] ?? 'user');
     <?php if ($isSelf): ?>
         <a class="btn btn--primary" href="<?= url('/profile') ?>">Редактировать профиль</a>
     <?php elseif (auth_check() && can('report.create')): ?>
-        <a class="btn btn--ghost" href="<?= url('/report/user/' . $profile['id']) ?>">Пожаловаться</a>
+        <a class="btn btn--ghost" href="<?= url('/report/user/' . $profile['id']) ?>"
+           data-report-open data-report-label="<?= e(\App\Models\Report::TYPES['user'] . ' — «' . $profile['username'] . '»') ?>">Пожаловаться</a>
     <?php endif; ?>
 </div>
 
