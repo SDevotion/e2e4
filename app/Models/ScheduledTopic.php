@@ -353,12 +353,17 @@ final class ScheduledTopic
             if (is_file($file) && time() - (int)@filemtime($file) < self::TICK_SECONDS) return;
 
             FileDB::ensureDir(dirname($file));
+            // fopen 'c+' создаёт маркер, если его ещё нет: свежий mtime от нашего
+            // же fopen не должен считаться «соседним процессом» в проверке ниже.
+            $existed = is_file($file);
             $fh = @fopen($file, 'c+');
             if ($fh === false) return;
             try {
                 if (!@flock($fh, LOCK_EX | LOCK_NB)) return; // другой процесс уже публикует
-                clearstatcache(true, $file);
-                if (time() - (int)@filemtime($file) < self::TICK_SECONDS) return;
+                if ($existed) {
+                    clearstatcache(true, $file);
+                    if (time() - (int)@filemtime($file) < self::TICK_SECONDS) return;
+                }
                 @touch($file); // отмечаемся до работы: параллельные запросы не ждут
                 self::publishDue();
             } finally {
