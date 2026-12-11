@@ -7,38 +7,20 @@ use App\Core\FileDB;
 use App\Core\Paginator;
 
 /**
- * Отложенные публикации тем.
+ * Отложенные публикации: темы (kind=topic) и ответы в теме (kind=post).
  *
  * Хранилище:
  *  - scheduled/meta.json     — счётчик id;
- *  - scheduled/{id}.json     — запись: заголовок, текст, раздел, автор (id + снапшот имени),
- *                              опрос, флаги, время публикации, статус, ошибка;
+ *  - scheduled/{id}.json     — запись: kind, цель (раздел для темы / тема-цель для ответа),
+ *                              заголовок, текст, автор (id + снапшот имени), опрос, флаги,
+ *                              время публикации, статус, ошибка, результаты (topic_id/post_id);
  *  - scheduled/index.jsonl   — append-only индекс для списков и планировщика.
  *
- * Статусы: pending (ждёт срока), published (опубликована, есть topic_id),
- * failed (публикация отменена: удалён раздел/автор, блокировка, внутренняя ошибка).
- * Списки (/scheduled и панель модерации) показывают только pending;
- * опубликованные/отменённые записи остаются в хранилище и логе модерации.
- * Удаление записи — физическое (tombstone в индексе), касается только черновика.
+ * Статусы: pending (ждёт срока), published (опубликована), failed (отменена).
+ * Списки показывают только pending; история — в логе модерации.
  *
- * Публикацию в срок выполняют:
- *  - bin/worker.php (cron раз в минуту) — publishDue();
- *  - tick() в веб-запросах — дешёвая stat-проверка маркера, реальная работа
- *    не чаще раза в TICK_SECONDS и под неблокирующим flock (без cron форум
- *    тоже публикует вовремя, с точностью до запроса).
- * publishOne() идемпотентен: запись блокируется и проверяется статус,
- * поэтому параллельные планировщики не создают дублей.
- *
- * Проверки прав живут в контроллерах (scheduled.create / scheduled.edit /
- * scheduled.publish / scheduled.delete); модель при публикации проверяет
- * только живучесть раздела и автора (не удалён, не заблокирован).
- *
- * Каскад удаления аккаунта: forgetForUser() убирает записи автора (черновики
- * и историю) — вызывается из User::purge ДО каскада по темам, чтобы созревший
- * черновик не опубликовался посреди уборки.
- *
- * Порядок блокировок: scheduled/{id}.json → scheduled/index.jsonl → topics/… →
- * posts/… → users → stats (замок отложенной записи всегда внешний).
+ * Публикацию в срок выполняют bin/worker.php и tick(); publishOne() идемпотентен.
+ * Права общие для тем и сообщений (scheduled.*), проверяются в контроллерах.
  */
 final class ScheduledTopic
 {
@@ -48,13 +30,8 @@ final class ScheduledTopic
         'failed'    => 'Не опубликована',
     ];
 
-    /** Минимальный отрыв от текущего времени, сек (минимум «через минуту»). */
     public const MIN_LEAD = 60;
-
-    /** Максимальный горизонт планирования, сек (год вперёд). */
     public const MAX_HORIZON = 365 * 86400;
-
-    /** Не чаще одного прохода планировщика на весь форум, сек. */
     private const TICK_SECONDS = 30;
 
     private const DIR   = 'scheduled';
@@ -69,6 +46,8 @@ final class ScheduledTopic
             'section_id' => (int)$item['section_id'],
             'publish_at' => (int)$item['publish_at'],
             'status'     => (string)$item['status'],
+            'kind'       => (string)($item['kind'] ?? 'topic'),
+            'target_topic_id' => (int)($item['target_topic_id'] ?? 0),
         ];
     }
 
@@ -78,8 +57,8 @@ final class ScheduledTopic
     }
 
     /**
-     * Создание черновика. $data: section_id, author_id, author_name, title,
-     * body, poll (?array), is_pinned, is_closed, publish_at.
+     * Создание черновика. $data: kind (topic|post), section_id, target_topic_id (для post),
+     * author_id, author_name, title, body, poll (?array), is_pinned, is_closed, publish_at.
      */
     public static function create(array $data): array
     {
@@ -92,10 +71,12 @@ final class ScheduledTopic
             $now  = time();
             $item = [
                 'id'          => $id,
+                'kind'        => (string)($data['kind'] ?? 'topic'),
+                'target_topic_id' => (int)($data['target_topic_id'] ?? 0),
                 'section_id'  => (int)$data['section_id'],
                 'author_id'   => (int)$data['author_id'],
                 'author_name' => (string)$data['author_name'],
-                'title'       => (string)$data['title'],
+                'title'       => (string)($data['title'] ?? ''),
                 'body'        => (string)$data['body'],
                 'poll'        => $data['poll'] ?? null,
                 'is_pinned'   => !empty($data['is_pinned']),
@@ -103,6 +84,7 @@ final class ScheduledTopic
                 'publish_at'  => (int)$data['publish_at'],
                 'status'      => 'pending',
                 'topic_id'    => 0,
+                'post_id'     => 0,
                 'error'       => '',
                 'created_at'  => $now,
                 'updated_at'  => $now,
@@ -114,20 +96,22 @@ final class ScheduledTopic
         });
     }
 
-    /** Правка черновика (только pending). Возвращает новую запись или null. */
+    /** Правка черновика (только pending). Для ответа правятся только текст и время. */
     public static function replace(int $id, array $data): ?array
     {
         return FileDB::withLock(self::DIR . '/' . $id . '.json', function () use ($id, $data): ?array {
             $item = self::find($id);
             if ($item === null || ($item['status'] ?? '') !== 'pending') return null;
 
-            $item['section_id'] = (int)$data['section_id'];
-            $item['title']      = (string)$data['title'];
             $item['body']       = (string)$data['body'];
-            $item['poll']       = $data['poll'] ?? null;
-            $item['is_pinned']  = !empty($data['is_pinned']);
-            $item['is_closed']  = !empty($data['is_closed']);
             $item['publish_at'] = (int)$data['publish_at'];
+            if (!self::isPost($item)) {
+                $item['section_id'] = (int)$data['section_id'];
+                $item['title']      = (string)$data['title'];
+                $item['poll']       = $data['poll'] ?? null;
+                $item['is_pinned']  = !empty($data['is_pinned']);
+                $item['is_closed']  = !empty($data['is_closed']);
+            }
             $item['updated_at'] = time();
 
             FileDB::recordPut(self::DIR, $id, $item);
@@ -150,11 +134,7 @@ final class ScheduledTopic
         });
     }
 
-    /**
-     * Каскад удаления аккаунта (User::purge): убирает все записи автора —
-     * черновики и историю. Возвращает удалённые записи для лога модерации.
-     * Идемпотентен: повторный вызов не находит записей.
-     */
+    /** Каскад удаления аккаунта: убирает все записи автора. Идемпотентен. */
     public static function forgetForUser(int $userId): array
     {
         if ($userId <= 0) return [];
@@ -172,12 +152,6 @@ final class ScheduledTopic
         return $deleted;
     }
 
-    /**
-     * Страница списка: сначала ожидающие (ближайшие сверху), затем история.
-     * $authorId — только записи автора; $filter — доп. фильтр по строке индекса
-     * (например, «могу управлять» для панели модерации); $status — только
-     * записи в этом статусе ('' — все; списки UI передают 'pending').
-     */
     public static function page(int $page, ?int $authorId = null, ?callable $filter = null, string $status = ''): array
     {
         $rows = FileDB::logRead(self::INDEX);
@@ -218,7 +192,7 @@ final class ScheduledTopic
         return $n;
     }
 
-    /** @return array<int, array> строки индекса, чьё время наступило (ближайшие сверху) */
+    /** @return array<int, array> строки индекса, чьё время наступило */
     public static function due(int $limit = 20): array
     {
         $now  = time();
@@ -232,12 +206,7 @@ final class ScheduledTopic
         return array_slice($rows, 0, $limit);
     }
 
-    /**
-     * Публикация всех созревших записей. Ошибка одной записи не останавливает
-     * остальные: сбой помечает запись failed (защита от бесконечных повторов
-     * и дублей темы при частичном сбое).
-     * @return array{published: int, failed: int}
-     */
+    /** @return array{published: int, failed: int} */
     public static function publishDue(int $limit = 20): array
     {
         $done = ['published' => 0, 'failed' => 0];
@@ -266,11 +235,9 @@ final class ScheduledTopic
     }
 
     /**
-     * Публикация одной записи. Идемпотентно (замок записи + проверка статуса).
-     * $force — досрочная публикация («Опубликовать сейчас»); $actorId/$actorName —
-     * инициатор для лога (0/'' — «Система», т.е. публикация по расписанию).
-     *
-     * @return array{ok: bool, topic_id?: int, error?: string, failed?: bool}
+     * Публикация одной записи. Идемпотентно. Для ответа — добавляет сообщение
+     * в тему-цель; для темы — создаёт тему (+ опрос/флаги).
+     * @return array{ok: bool, topic_id?: int, post_id?: int, kind?: string, error?: string, failed?: bool}
      */
     public static function publishOne(int $id, bool $force = false, int $actorId = 0, string $actorName = ''): array
     {
@@ -286,10 +253,23 @@ final class ScheduledTopic
                 return ['ok' => false, 'failed' => false, 'error' => 'Время публикации ещё не наступило.'];
             }
 
-            if (Section::find((int)$item['section_id']) === null) {
+            $isPost = self::isPost($item);
+
+            if ($isPost) {
+                $target = Topic::find((int)$item['target_topic_id']);
+                if ($target === null) {
+                    self::fail($id, $item, 'тема удалена');
+                    return ['ok' => false, 'failed' => true, 'error' => 'Тема удалена — публикация отменена.'];
+                }
+                if (!empty($target['is_closed'])) {
+                    self::fail($id, $item, 'тема закрыта');
+                    return ['ok' => false, 'failed' => true, 'error' => 'Тема закрыта — публикация отменена.'];
+                }
+            } elseif (Section::find((int)$item['section_id']) === null) {
                 self::fail($id, $item, 'раздел удалён');
                 return ['ok' => false, 'failed' => true, 'error' => 'Раздел удалён — публикация отменена.'];
             }
+
             $author = User::find((int)$item['author_id']);
             if ($author === null) {
                 self::fail($id, $item, 'автор удалён');
@@ -300,27 +280,38 @@ final class ScheduledTopic
                 return ['ok' => false, 'failed' => true, 'error' => 'Автор заблокирован — публикация отменена.'];
             }
 
-            $topic = Topic::create((int)$item['section_id'], (int)$item['author_id'], (string)$item['title']);
-            $post  = Post::create((int)$topic['id'], (int)$item['author_id'], (string)$item['body']);
-            Topic::onNewPost((int)$topic['id'], (int)$item['author_id'], (int)$post['id']);
+            if ($isPost) {
+                $post    = Post::create((int)$item['target_topic_id'], (int)$item['author_id'], (string)$item['body']);
+                Topic::onNewPost((int)$item['target_topic_id'], (int)$item['author_id'], (int)$post['id']);
+                $topicId = (int)$item['target_topic_id'];
+                $postId  = (int)$post['id'];
+            } else {
+                $topic = Topic::create((int)$item['section_id'], (int)$item['author_id'], (string)$item['title']);
+                $post  = Post::create((int)$topic['id'], (int)$item['author_id'], (string)$item['body']);
+                Topic::onNewPost((int)$topic['id'], (int)$item['author_id'], (int)$post['id']);
 
-            if (is_array($item['poll'] ?? null)) {
-                $poll = Poll::create((int)$topic['id'], (int)$item['author_id'], $item['poll']);
-                ModerationLog::add(
-                    'poll.create',
-                    $actorId,
-                    $actorName,
-                    'Опрос «' . $poll['question'] . '» в теме «' . $item['title'] . '»: ' . Poll::describe($poll),
-                    (int)$topic['id'],
-                    ['scheduled_id' => $id]
-                );
+                if (is_array($item['poll'] ?? null)) {
+                    $poll = Poll::create((int)$topic['id'], (int)$item['author_id'], $item['poll']);
+                    ModerationLog::add(
+                        'poll.create',
+                        $actorId,
+                        $actorName,
+                        'Опрос «' . $poll['question'] . '» в теме «' . $item['title'] . '»: ' . Poll::describe($poll),
+                        (int)$topic['id'],
+                        ['scheduled_id' => $id]
+                    );
+                }
+
+                if (!empty($item['is_pinned'])) Topic::toggleFlag((int)$topic['id'], 'is_pinned');
+                if (!empty($item['is_closed'])) Topic::toggleFlag((int)$topic['id'], 'is_closed');
+
+                $topicId = (int)$topic['id'];
+                $postId  = (int)$post['id'];
             }
 
-            if (!empty($item['is_pinned'])) Topic::toggleFlag((int)$topic['id'], 'is_pinned');
-            if (!empty($item['is_closed'])) Topic::toggleFlag((int)$topic['id'], 'is_closed');
-
             $item['status']     = 'published';
-            $item['topic_id']   = (int)$topic['id'];
+            $item['topic_id']   = $topicId;
+            $item['post_id']    = $postId;
             $item['error']      = '';
             $item['updated_at'] = time();
             FileDB::recordPut(self::DIR, $id, $item);
@@ -330,21 +321,16 @@ final class ScheduledTopic
                 'scheduled.publish',
                 $actorId,
                 $actorName,
-                'Тема «' . $item['title'] . '» (автор ' . $item['author_name'] . ') опубликована '
+                self::displayTitle($item) . ' (автор ' . $item['author_name'] . ') опубликовано '
                     . ($force ? 'досрочно' : 'по расписанию') . ' — запись #' . $id,
-                (int)$topic['id'],
-                ['scheduled_id' => $id, 'topic_id' => (int)$topic['id'], 'publish_at' => (int)$item['publish_at']]
+                $topicId,
+                ['scheduled_id' => $id, 'topic_id' => $topicId, 'post_id' => $postId, 'publish_at' => (int)$item['publish_at']]
             );
 
-            return ['ok' => true, 'topic_id' => (int)$topic['id']];
+            return ['ok' => true, 'topic_id' => $topicId, 'post_id' => $postId, 'kind' => $isPost ? 'post' : 'topic'];
         });
     }
 
-    /**
-     * Лёгкий планировщик для веб-запросов: одна stat-проверка на запрос,
-     * проход — не чаще раза в TICK_SECONDS, под неблокирующим замком.
-     * Не имеет права ронять страницу.
-     */
     public static function tick(): void
     {
         try {
@@ -353,18 +339,16 @@ final class ScheduledTopic
             if (is_file($file) && time() - (int)@filemtime($file) < self::TICK_SECONDS) return;
 
             FileDB::ensureDir(dirname($file));
-            // fopen 'c+' создаёт маркер, если его ещё нет: свежий mtime от нашего
-            // же fopen не должен считаться «соседним процессом» в проверке ниже.
             $existed = is_file($file);
             $fh = @fopen($file, 'c+');
             if ($fh === false) return;
             try {
-                if (!@flock($fh, LOCK_EX | LOCK_NB)) return; // другой процесс уже публикует
+                if (!@flock($fh, LOCK_EX | LOCK_NB)) return;
                 if ($existed) {
                     clearstatcache(true, $file);
                     if (time() - (int)@filemtime($file) < self::TICK_SECONDS) return;
                 }
-                @touch($file); // отмечаемся до работы: параллельные запросы не ждут
+                @touch($file);
                 self::publishDue();
             } finally {
                 @flock($fh, LOCK_UN);
@@ -375,7 +359,6 @@ final class ScheduledTopic
         }
     }
 
-    /** Разбор значения datetime-local (в часовом поясе форума); null — некорректно. */
     public static function parseTime(string $value): ?int
     {
         $value = trim($value);
@@ -392,13 +375,11 @@ final class ScheduledTopic
         return $dt->getTimestamp();
     }
 
-    /** Значение для input datetime-local. */
     public static function inputTime(int $ts): string
     {
         return date('Y-m-d\TH:i', $ts);
     }
 
-    /** Ошибка выбранного времени или null, если время допустимо. */
     public static function timeError(?int $ts): ?string
     {
         if ($ts === null) return 'Укажите корректные дату и время публикации.';
@@ -407,11 +388,6 @@ final class ScheduledTopic
         return null;
     }
 
-    /**
-     * Доступные текущему пользователю действия над записью (для шаблонов).
-     * Досрочная публикация — отдельное право scheduled.publish, не зависит
-     * от права редактирования.
-     */
     public static function actions(array $item): array
     {
         $ownerId = (int)($item['author_id'] ?? 0);
@@ -423,12 +399,25 @@ final class ScheduledTopic
         ];
     }
 
+    /** Запись — отложенный ответ в теме (а не новая тема). */
+    public static function isPost(array $item): bool
+    {
+        return ($item['kind'] ?? 'topic') === 'post';
+    }
+
+    /** Человекочитаемая подпись записи для списков и лога. */
+    public static function displayTitle(array $item): string
+    {
+        if (!self::isPost($item)) return (string)$item['title'];
+        $topic = Topic::find((int)($item['target_topic_id'] ?? 0));
+        return 'Сообщение в теме «' . (string)($topic['title'] ?? ('#' . (int)$item['target_topic_id'])) . '»';
+    }
+
     public static function statusLabel(string $status): string
     {
         return self::STATUSES[$status] ?? $status;
     }
 
-    /** Пометка failed + запись в лог модерации (вызывается под замком записи). */
     private static function fail(int $id, array $item, string $error): void
     {
         $item['status']     = 'failed';
@@ -441,13 +430,12 @@ final class ScheduledTopic
             'scheduled.fail',
             ModerationLog::SYSTEM_ID,
             '',
-            'Отложенная публикация #' . $id . ' «' . $item['title'] . '» (автор ' . $item['author_name'] . ') отменена: ' . $error,
+            'Отложенная публикация #' . $id . ' «' . self::displayTitle($item) . '» (автор ' . $item['author_name'] . ') отменена: ' . $error,
             0,
             ['scheduled_id' => $id, 'publish_at' => (int)$item['publish_at']]
         );
     }
 
-    /** Сброс маркера tick: ближайший веб-запрос сразу перепроверит расписание. */
     private static function forgetTick(): void
     {
         $file = STORAGE_PATH . '/scheduled/tick.lock';
