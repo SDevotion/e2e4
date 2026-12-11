@@ -31,8 +31,8 @@ mb_internal_encoding('UTF-8');
 
 require APP_PATH . '/helpers.php';
 spl_autoload_register(static function (string $class): void {
-    if (str_starts_with($class, 'App')) {
-        $file = APP_PATH . '/' . str_replace('', '/', substr($class, 4)) . '.php';
+    if (str_starts_with($class, 'App\\')) {
+        $file = APP_PATH . '/' . str_replace('\\', '/', substr($class, 4)) . '.php';
         if (is_file($file)) require $file;
     }
 });
@@ -92,7 +92,7 @@ try {
             }
 
         case 'mark':
-            for ($i = 0; $i < $n; $i++) {
+            for ($i = 1; $i <= $n; $i++) {
                 Reads::mark(500, 1, $offset + $i);
             }
             out(['ok' => true, 'n' => $n]);
