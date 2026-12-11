@@ -155,11 +155,16 @@ test('каркас: главная отдаёт шапку, ленту и оба
         'reads' => [], 'readsBaseline' => 0,
     ]);
 
-    assertTrue(str_contains($html, 'class="brand"'), 'нет логотипа в шапке');
+    // Шапка на Tailwind: название форума в span.whitespace-nowrap (логотипа-картинки нет)
+    assertTrue(str_contains($html, 'whitespace-nowrap'), 'нет названия форума в шапке');
+    assertTrue(str_contains($html, '>Форум</span>'), 'нет названия форума в шапке');
     assertTrue(str_contains($html, 'Войти'), 'нет ссылки входа для гостя');
-    assertTrue(str_contains($html, 'layout__sidebar'), 'нет правой колонки');
+    assertTrue(str_contains($html, 'data-auth-open="login"'), 'кнопка входа должна открывать модалку');
+    // Правая колонка — <aside data-current-category> (класс layout__sidebar заменён Tailwind)
+    assertTrue(str_contains($html, 'data-current-category'), 'нет правой колонки');
     assertTrue(str_contains($html, 'Разделы форума'), 'нет блока категорий');
     assertTrue(str_contains($html, 'Топ авторов'), 'нет блока авторов');
-    assertTrue(str_contains($html, 'feed-item'), 'нет карточек ленты');
+    // Карточки ленты на Tailwind: ссылка «Читать →» вместо класса feed-item
+    assertTrue(str_contains($html, 'Читать →'), 'нет карточек ленты');
     assertTrue(str_contains($html, 'Тема ленты'), 'нет заголовка сообщения');
 });
