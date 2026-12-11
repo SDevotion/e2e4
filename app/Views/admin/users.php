@@ -41,7 +41,7 @@
                                 <button class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 hover:no-underline" type="submit">Активировать</button>
                             </form>
                         <?php endif; ?>
-                        <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/role') ?>" class="flex gap-2 items-center">
+                        <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/role') ?>" class="flex gap-2 items-center" data-role-fallback>
                             <?= csrf_field() ?>
                             <select class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" name="role">
                                 <?php foreach ($roles as $r): ?>
@@ -52,6 +52,12 @@
                             </select>
                             <button class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" type="submit">OK</button>
                         </form>
+                        <button type="button" hidden
+                                class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500"
+                                data-role-open
+                                data-role-action="<?= url('/admin/users/' . $u['id'] . '/role') ?>"
+                                data-role-user="<?= e($u['username']) ?>"
+                                data-role-current="<?= e($u['role'] ?? 'user') ?>">Роль</button>
                         <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/block') ?>" class="flex gap-2 items-center">
                             <?= csrf_field() ?>
                             <button class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" type="submit">
@@ -74,3 +80,5 @@
 
 <?= paginate_links($pagination) ?>
 <p class="p-4 text-xs/5 text-black/50">Действия над собственным аккаунтом запрещены — защита от случайной потери доступа. Удаление пользователя каскадно удаляет его темы и сообщения.</p>
+
+<?= \App\Core\View::partial('partials/admin/role-modal', ['roles' => $roles]) ?>
