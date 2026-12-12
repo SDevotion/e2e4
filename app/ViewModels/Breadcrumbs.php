@@ -35,6 +35,8 @@ final class Breadcrumbs
         '/moderation/log'       => [['Модерация', '/moderation'], ['Лог', null]],
         '/moderation/scheduled' => [['Модерация', '/moderation'], ['Отложенные публикации', null]],
         '/admin/users'          => [['Пользователи', null]],
+        '/admin/registration'   => [['Регистрация', null]],
+        '/admin/registration/domains' => [['Регистрация', '/admin/registration'], ['Запрещённые домены', null]],
         '/admin/content'        => [['Темы', null]],
         '/admin/mail'           => [['Почтовый сервер', null]],
         '/admin/cron'           => [['Диспетчер задач', null]],
