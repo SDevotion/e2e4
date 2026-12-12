@@ -1,12 +1,11 @@
 <?php
 /**
  * Главная панели администрации: «CPU сегодня» и «Кэш и HTTP», ниже —
- * один блок на всю ширину с четырьмя категориями настроек.
+ * по отдельному блоку на каждую категорию настроек. Все категории
+ * и их разделы видны сразу, без переключения вкладок.
  *
- * Категории — вкладки (assets/js/admin.js): без JS список вкладок скрыт,
- * все панели видны одна под другой с заголовками; с JS активна одна панель,
- * выбор запоминается (localStorage + hash) и переживает возврат из раздела.
- * Разделы внутри категорий — ссылки на существующие страницы админки.
+ * Разделы внутри категорий — ссылки на существующие страницы админки,
+ * отфильтрованные по правам текущего администратора.
  *
  * @var array $cpu сводка Profiler::today()
  */
@@ -110,24 +109,15 @@ $categories = [
     </section>
 </div>
 
-<section class="admin-cats flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden" data-admin-tabs>
-    <div class="admin-tabs" role="tablist" aria-label="Категории настроек" data-admin-tablist hidden>
-        <?php foreach ($categories as $key => $category): ?>
-            <button type="button" class="admin-tabs__btn" role="tab" id="admin-tab-<?= e($key) ?>"
-                    data-admin-tab="<?= e($key) ?>" aria-controls="admin-panel-<?= e($key) ?>"
-                    aria-selected="false" tabindex="-1"><?= e($category['title']) ?></button>
-        <?php endforeach; ?>
-    </div>
-
-    <?php foreach ($categories as $key => $category):
-        $sections = array_values(array_filter(
-            $category['sections'],
-            static fn (array $section): bool => can($section['can'])
-        ));
-    ?>
-        <div class="admin-tabpanel" role="tabpanel" id="admin-panel-<?= e($key) ?>"
-             data-admin-panel="<?= e($key) ?>" aria-labelledby="admin-tab-<?= e($key) ?>">
-            <h2 class="admin-tabpanel__title" data-admin-panel-title><?= e($category['title']) ?></h2>
+<?php foreach ($categories as $key => $category):
+    $sections = array_values(array_filter(
+        $category['sections'],
+        static fn (array $section): bool => can($section['can'])
+    ));
+?>
+    <section class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden mt-4" data-admin-category="<?= e($key) ?>">
+        <h2 class="bg-zinc-50 border-b border-zinc-200 font-medium text-sm/5 text-black/75 p-4"><?= e($category['title']) ?></h2>
+        <div class="p-4">
             <?php if ($sections === []): ?>
                 <p class="text-xs/5 text-black/50">
                     <?= $category['sections'] === []
@@ -135,19 +125,19 @@ $categories = [
                         : 'Нет разделов, доступных с вашими правами.' ?>
                 </p>
             <?php else: ?>
-                <div class="admin-navgrid">
+                <div class="grid grid-cols-3 gap-4">
                     <?php foreach ($sections as $section): ?>
-                        <a class="admin-navcard" href="<?= url($section['url']) ?>">
-                            <span class="admin-navcard__icon"><i class="fa-solid <?= e($section['icon']) ?>" aria-hidden="true"></i></span>
-                            <span class="admin-navcard__body">
-                                <span class="admin-navcard__title"><?= e($section['title']) ?></span>
-                                <span class="admin-navcard__text"><?= e($section['description']) ?></span>
+                        <a class="flex items-start gap-4 p-4 border border-zinc-200 rounded-lg bg-white hover:border-yellow-500" href="<?= url($section['url']) ?>">
+                            <span class="flex shrink items-center justify-center min-w-10 min-h-10 rounded-full bg-zinc-100 text-black/75 text-xs/5"><i class="fa-solid <?= e($section['icon']) ?>" aria-hidden="true"></i></span>
+                            <span class="flex flex-col">
+                                <span class="text-sm/5 text-black/75 font-medium"><?= e($section['title']) ?></span>
+                                <span class="text-xs/5 text-black/50"><?= e($section['description']) ?></span>
                             </span>
-                            <i class="fa-solid fa-chevron-right admin-navcard__arrow" aria-hidden="true"></i>
+                            <i class="fa-solid fa-chevron-right text-xs/5 self-center text-black/50" aria-hidden="true"></i>
                         </a>
                     <?php endforeach; ?>
                 </div>
             <?php endif; ?>
         </div>
-    <?php endforeach; ?>
-</section>
+    </section>
+<?php endforeach; ?>
