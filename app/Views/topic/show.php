@@ -118,7 +118,7 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
                 <div class="reply-box__body" data-reply-body>
                     <div class="field">
                         <textarea id="body" name="body" data-easymde placeholder="Ваш ответ в формате Markdown…"><?= old('body') ?></textarea>
-                        <small class="muted">Максимум <?= (int)\App\Models\Post::MAX_BODY ?> символов.</small>
+                        <small class="muted">Максимум <?= (int)\App\Models\Post::maxBody() ?> символов.</small>
                     </div>
                     <div class="form-actions">
                         <?= \App\Core\View::partial('partials/schedule/picker') ?>
