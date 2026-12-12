@@ -77,21 +77,21 @@ test('админ-панель: на главной только CPU, кэш и �
 
     assertTrue(str_contains($html, 'CPU сегодня'), 'нет блока CPU');
     assertTrue(str_contains($html, 'Кэш и HTTP'), 'нет блока кэша');
-    assertTrue(str_contains($html, 'data-admin-tabs'), 'нет блока категорий');
+    assertTrue(str_contains($html, 'data-admin-category'), 'нет блоков категорий');
 
     foreach (['stats-grid', 'Последние пользователи', 'Последние темы', 'Очередь фоновых задач', 'Псевдо-cron', '/admin/cron/queue/run'] as $gone) {
         assertFalse(str_contains($html, $gone), 'на главной остался блок: ' . $gone);
     }
 });
 
-test('админ-панель: четыре категории, разделы ведут на страницы админки', function () {
+test('админ-панель: четыре отдельных блока категорий, все разделы видны сразу', function () {
     seedForum();
     adminDashLogin(Gate::fullPermissions());
     $html = adminDashHtml();
 
+    assertSame(4, substr_count($html, 'data-admin-category='), 'каждая категория — отдельный блок');
     foreach (['config' => 'Конфигурация', 'forum' => 'Форум', 'users' => 'Пользователи', 'maintenance' => 'Обслуживание'] as $key => $title) {
-        assertTrue(str_contains($html, 'data-admin-tab="' . $key . '"'), 'нет вкладки ' . $key);
-        assertTrue(str_contains($html, 'data-admin-panel="' . $key . '"'), 'нет панели ' . $key);
+        assertTrue(str_contains($html, 'data-admin-category="' . $key . '"'), 'нет блока категории ' . $key);
         assertTrue(str_contains($html, $title), 'нет названия категории ' . $title);
     }
 
@@ -100,6 +100,8 @@ test('админ-панель: четыре категории, разделы �
     }
 
     assertTrue(str_contains($html, 'Разделов настройки пока нет'), 'категория «Конфигурация» должна быть пустой');
+    assertFalse(str_contains($html, 'data-admin-tab'), 'вкладок-переключателей больше нет');
+    assertFalse(str_contains($html, 'role="tablist"'), 'разметка вкладок должна быть удалена');
 });
 
 test('админ-панель: разделы скрыты без прав, обслуживание доступно всегда', function () {
@@ -169,18 +171,17 @@ test('админ-панель: сайдбар удалён, контент на 
     assertTrue(str_contains($public, 'data-current-category'), 'публичный сайдбар должен остаться');
 });
 
-test('админ-панель: вкладки работают без JS и подключают admin.css/admin.js', function () {
+test('админ-панель: категории без JS, admin.css только в админке, admin.js удалён', function () {
     seedForum();
     adminDashLogin(Gate::fullPermissions());
     $html = adminDashHtml();
 
-    assertTrue(str_contains($html, 'data-admin-tablist hidden'), 'без JS список вкладок должен быть скрыт');
-    assertTrue(str_contains($html, 'data-admin-panel-title'), 'без JS у панелей нужны заголовки');
+    // Все категории — обычная серверная разметка, скрывать/переключать нечего.
+    assertSame(4, substr_count($html, 'data-admin-category='), 'все четыре категории должны быть в разметке сразу');
+    assertFalse(str_contains($html, 'data-admin-tablist'), 'списка вкладок быть не должно');
     assertTrue(str_contains($html, asset_url('/assets/css/admin.css')), 'admin.css не подключён');
-    assertTrue(str_contains($html, asset_url('/assets/js/admin.js')), 'admin.js не подключён');
-
-    $js = (string)file_get_contents(BASE_PATH . '/public/assets/js/admin.js');
-    assertTrue(str_contains($js, 'data-admin-tabs'), 'admin.js не инициализирует вкладки');
+    assertFalse(str_contains($html, 'assets/js/admin.js'), 'admin.js больше не нужен');
+    assertFalse(is_file(BASE_PATH . '/public/assets/js/admin.js'), 'файл admin.js должен быть удалён');
 
     // Публичная страница не тянет админские ассеты.
     $feed = \App\Models\Feed::page(1);
@@ -188,6 +189,5 @@ test('админ-панель: вкладки работают без JS и по
         'title' => 'Главная', 'items' => $feed['items'], 'pagination' => $feed,
         'reads' => [], 'readsBaseline' => 0,
     ]);
-    assertFalse(str_contains($public, 'assets/js/admin.js'), 'admin.js не должен попадать на форум');
     assertFalse(str_contains($public, 'assets/css/admin.css'), 'admin.css не должен попадать на форум');
 });
