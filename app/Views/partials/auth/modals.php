@@ -30,11 +30,11 @@
 $resetToken    = $resetToken ?? null;
 $resetUsername = (string)($resetUsername ?? '');
 try {
-    $mailReady = \App\Models\Settings::mailReady();
+    $needActivation = \App\Models\Settings::registrationRequiresActivation();
 } catch (\Throwable $e) {
     // Каркас не имеет права ронять страницу (как Layout::data)
-    error_log('[auth/modals] mailReady: ' . $e->getMessage());
-    $mailReady = false;
+    error_log('[auth/modals] needActivation: ' . $e->getMessage());
+    $needActivation = false;
 }
 ?>
 <div data-auth-modals data-csrf-url="<?= url('/auth/csrf') ?>">
@@ -100,7 +100,7 @@ try {
                 <div class="flex flex-col items-start gap-2">
                     <input id="auth-register-email" type="email" name="email" placeholder="E-Mail адрес" value="<?= old('email') ?>"
                            required autocomplete="email" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
-                    <?php if ($mailReady): ?>
+                    <?php if ($needActivation): ?>
                         <small class="text-xs/5 text-black/50">После регистрации мы отправим сюда письмо со ссылкой для активации аккаунта.</small>
                     <?php endif; ?>
                 </div>
