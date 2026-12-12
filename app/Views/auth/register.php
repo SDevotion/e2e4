@@ -1,3 +1,10 @@
+<?php
+try {
+    $needActivation = \App\Models\Settings::registrationRequiresActivation();
+} catch (\Throwable $e) {
+    $needActivation = false;
+}
+?>
 <div class="auth-wrap" data-auth-page="register">
     <section class="card form-card">
         <h1>Регистрация</h1>
@@ -11,7 +18,7 @@
             <div class="field">
                 <label for="email">E-mail</label>
                 <input id="email" type="email" name="email" value="<?= old('email') ?>" required>
-                <?php if (!empty($mailReady)): ?>
+                <?php if (!empty($needActivation)): ?>
                     <small class="muted">После регистрации мы отправим сюда письмо со ссылкой для активации аккаунта.</small>
                 <?php endif; ?>
             </div>
