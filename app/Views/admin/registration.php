@@ -21,7 +21,7 @@ $selected = $mailReady ? $method : 'simple';
     <?php if ($effective === 'full'): ?>
         <span class="flex items-center gap-2 rounded-full bg-white text-xs/5 px-4 py-2 font-medium text-green-600 uppercase">Полноценная регистрация</span>
     <?php else: ?>
-        <span class="flex items-center gap-2 rounded-full bg-white text-xs/5 px-4 py-2 font-medium text-yellow-600 uppercase">Упрощённая регистрация</span>
+        <span class="flex items-center gap-2 rounded-full bg-white text-xs/5 px-4 py-2 font-medium text-red-400 uppercase">Упрощённая регистрация</span>
     <?php endif; ?>
 </div>
 
@@ -32,33 +32,33 @@ $selected = $mailReady ? $method : 'simple';
         <?= csrf_field() ?>
         <input type="hidden" name="form" value="registration">
 
-        <div class="flex flex-col p-4 gap-3">
-            <span class="text-xs/5 text-black/75 font-medium">Метод регистрации</span>
+        <div class="flex flex-col">
+            <span class="text-sm/5 text-black/75 font-medium p-4 border-b border-zinc-200">Метод регистрации</span>
 
-            <label class="flex items-start gap-2 text-xs/5 text-black/75 <?= $mailReady ? 'cursor-pointer' : 'opacity-60' ?>">
-                <input class="mt-1 cursor-pointer accent-yellow-500" type="radio" name="method" value="full"
+            <label class="flex items-center gap-2 text-xs/5 text-black/75 p-4 border-b border-zinc-200 <?= $mailReady ? 'cursor-pointer' : 'opacity-60' ?>">
+                <input class="cursor-pointer" type="radio" name="method" value="full"
                     <?= $selected === 'full' ? 'checked' : '' ?> <?= $mailReady ? '' : 'disabled' ?>>
-                <span>
+                <span class="flex flex-col">
                     <span class="font-medium">Полноценная регистрация</span>
-                    <span class="block text-black/50">Основной режим: после регистрации пользователь обязан активировать аккаунт по ссылке из письма.</span>
+                    <span class="text-black/50">Основной режим: после регистрации пользователь обязан активировать аккаунт по ссылке из письма.</span>
                 </span>
             </label>
 
-            <label class="flex items-start gap-2 text-xs/5 text-black/75 cursor-pointer">
-                <input class="mt-1 cursor-pointer accent-yellow-500" type="radio" name="method" value="simple"
+            <label class="flex items-center gap-2 text-xs/5 text-black/75 cursor-pointer p-4 border-b border-zinc-200">
+                <input class="cursor-pointer" type="radio" name="method" value="simple"
                     <?= $selected === 'simple' ? 'checked' : '' ?>>
-                <span>
+                <span class="flex flex-col">
                     <span class="font-medium">Упрощённая регистрация</span>
-                    <span class="block text-black/50">Альтернативный режим: пользователь получает полный доступ сразу после регистрации, без активации аккаунта.</span>
+                    <span class="text-black/50">Альтернативный режим: пользователь получает полный доступ сразу после регистрации, без активации аккаунта.</span>
                 </span>
             </label>
 
             <?php if (!$mailReady): ?>
-                <small class="text-xs/5 text-red-400">
+                <p class="text-xs/5 text-red-400 p-4 border border-red-200 bg-red-50 m-4 rounded-xl">
                     Полноценный режим недоступен: почтовый сервер выключен или не настроен.
                     Настройте его в разделе «Обслуживание → Почтовый сервер» и проверьте тестовым письмом.
                     Пока новые аккаунты регистрируются в упрощённом режиме.
-                </small>
+                </p>
             <?php else: ?>
                 <small class="text-xs/5 text-black/50">
                     Почтовый сервер готов — полноценная регистрация доступна. Работу почты можно проверить тестовым письмом в разделе «Почтовый сервер».
