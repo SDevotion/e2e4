@@ -4,30 +4,44 @@ declare(strict_types=1);
 namespace App\Controllers\Admin;
 
 use App\Core\Auth;
+use App\Core\Backup;
 use App\Core\Cron;
+use App\Core\Queue;
 use App\Core\Session;
 use App\Models\ModerationLog;
 
 /**
- * Псевдо-cron: принудительный запуск группы задач с дашборда.
- * Доступ — admin.access (как у всего дашборда, через BaseController).
- * Замок группы внутри Cron не даст пересечься с автоматическим проходом.
+ * «Диспетчер задач» (категория «Обслуживание»): очередь, псевдо-cron
+ * и принудительный запуск группы задач. Доступ — admin.access (как у всей
+ * панели, через BaseController). Замок группы внутри Cron не даст пересечься
+ * с автоматическим проходом.
  */
 final class CronController extends BaseController
 {
+    public function index(): void
+    {
+        $this->view('admin/cron', [
+            'title'        => 'Диспетчер задач',
+            'queue'        => Queue::stats(),
+            'cron'         => Cron::status(),
+            'cronDeferred' => Cron::canDefer(),
+            'backupLast'   => Backup::lastTime(BASE_PATH . '/backups'),
+        ]);
+    }
+
     public function run(string $job): void
     {
-        $this->throttle('cron.run', 10, 300, '/admin', (string)Auth::id());
+        $this->throttle('cron.run', 10, 300, '/admin/cron', (string)Auth::id());
 
         if (!isset(Cron::JOBS[$job])) {
             Session::flash('error', 'Неизвестная группа задач.');
-            redirect('/admin');
+            redirect('/admin/cron');
         }
 
         $result = Cron::forceRun($job);
         if (empty($result['ok'])) {
             Session::flash('error', (string)($result['error'] ?? 'Не удалось запустить группу.'));
-            redirect('/admin');
+            redirect('/admin/cron');
         }
 
         $stats   = is_array($result['result'] ?? null) ? $result['result'] : [];
@@ -48,6 +62,6 @@ final class CronController extends BaseController
         );
 
         Session::flash('success', 'Группа «' . Cron::JOBS[$job]['label'] . '» выполнена: ' . $summary . '.');
-        redirect('/admin');
+        redirect('/admin/cron');
     }
 }

@@ -9,7 +9,7 @@ use App\Models\ModerationLog;
 use App\Models\Settings;
 
 /**
- * Раздел админки «Темы и сообщения»: настройки горячих тем.
+ * Раздел админки «Темы»: настройки горячих тем.
  * Всё время вводится в минутах.
  *
  * Сохранение пишет в лог модерации (content.settings) и сбрасывает гостевой
@@ -22,7 +22,7 @@ final class ContentController extends BaseController
         $this->requirePermission('admin.content');
 
         $this->view('admin/content', [
-            'title'    => 'Темы и сообщения',
+            'title'    => 'Темы',
             'settings' => Settings::content(),
         ]);
     }
