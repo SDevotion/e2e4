@@ -47,6 +47,7 @@ use App\Controllers\AuthController;
 use App\Controllers\PasswordResetController;
 use App\Controllers\ReportController;
 use App\Controllers\Admin\RegistrationController;
+use App\Controllers\Admin\PostController as AdminPostController;
 use App\Models\Reads;
 
 function out(array $data): never
@@ -154,6 +155,9 @@ try {
                         break;
                     case 'registration':
                         $controller = new RegistrationController();
+                        break;
+                    case 'posts':
+                        $controller = new AdminPostController();
                         break;
                     default:
                         $controller = new AuthController();
