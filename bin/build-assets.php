@@ -56,8 +56,8 @@ function minPath(string $file): string
 function minifyCss(string $css): string
 {
     $tokens = [];
-    $protect = static function (string $m) use (&$tokens): string {
-        $tokens[] = $m;
+    $protect = static function (array $m) use (&$tokens): string {
+        $tokens[] = $m[0];
         return "\0T" . (count($tokens) - 1) . "\0";
     };
 
