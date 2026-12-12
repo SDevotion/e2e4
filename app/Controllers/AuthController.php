@@ -73,7 +73,7 @@ final class AuthController extends Controller
     public function registerForm(): void
     {
         if (Auth::check()) redirect('/');
-        $this->view('auth/register', ['title' => 'Регистрация', 'mailReady' => Settings::mailReady()]);
+        $this->view('auth/register', ['title' => 'Регистрация']);
     }
 
     public function register(): void
@@ -92,6 +92,7 @@ final class AuthController extends Controller
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) $errors[] = 'Некорректный e-mail.';
         if (mb_strlen($password) < 6)                   $errors[] = 'Пароль: минимум 6 символов.';
         if ($password !== $confirm)                     $errors[] = 'Пароли не совпадают.';
+        if (!$errors && Settings::isBlockedEmailDomain($email)) $errors[] = 'Регистрация с этого почтового домена запрещена.';
         if (!$errors && User::findByName($username))    $errors[] = 'Это имя уже занято.';
         if (!$errors && User::findByEmail($email))      $errors[] = 'Этот e-mail уже зарегистрирован.';
 
@@ -99,10 +100,10 @@ final class AuthController extends Controller
             $this->formFail($errors, ['username' => $username, 'email' => $email], '/register');
         }
 
-        // Активация по e-mail обязательна, только когда почта реально настроена,
-        // иначе форум без SMTP стал бы недоступен для новых пользователей
+        // Метод регистрации из настроек: полноценный требует активации по e-mail
+        // и возможен только при готовой почте; иначе — упрощённый (доступ сразу).
         $settings = Settings::mail();
-        $requireActivation = Settings::mailReady($settings);
+        $requireActivation = Settings::registrationRequiresActivation();
 
         $user = User::create($username, $email, $password, !$requireActivation);
 
