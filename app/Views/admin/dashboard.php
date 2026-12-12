@@ -31,6 +31,8 @@ $categories = [
              'description' => 'Разделы внутри категорий: создание, правка и порядок.'],
             ['url' => '/admin/content', 'title' => 'Темы', 'icon' => 'fa-comments', 'can' => 'admin.content',
              'description' => 'Поведение тем и сообщений: горячие темы и их параметры.'],
+            ['url' => '/admin/posts', 'title' => 'Сообщения', 'icon' => 'fa-message', 'can' => 'admin.content',
+             'description' => 'Максимальный размер сообщения и время для редактирования.'],
         ],
     ],
     'users' => [
