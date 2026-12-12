@@ -12,7 +12,8 @@ use App\Core\FileDB;
  *
  *  - settings/mail.json         — почтовый сервер (раздел «Почта»);
  *  - settings/content.json      — «Темы и сообщения»: горячие темы;
- *  - settings/registration.json — «Регистрация»: метод и запрещённые домены.
+ *  - settings/registration.json — «Регистрация»: метод и запрещённые домены;
+ *  - settings/posts.json        — «Сообщения»: размер и окно редактирования.
  */
 final class Settings
 {
@@ -42,9 +43,16 @@ final class Settings
     public const HOT_MIN_DURATION     = 5;
     public const HOT_MAX_DURATION     = 10080; // неделя
 
+    /** Сообщения: границы формы админки. edit_window в минутах, 0 — бессрочно. */
+    public const POST_MIN_MAX_LENGTH     = 100;
+    public const POST_MAX_MAX_LENGTH     = 1000000;
+    public const POST_DEFAULT_EDIT_WINDOW = 0;
+    public const POST_MAX_EDIT_WINDOW     = 525600; // год в минутах
+
     private const FILE              = 'settings/mail';
     private const CONTENT_FILE      = 'settings/content';
     private const REGISTRATION_FILE = 'settings/registration';
+    private const POSTS_FILE        = 'settings/posts';
 
     public static function mail(): array
     {
@@ -216,5 +224,43 @@ final class Settings
             $out[$domain] = true;
         }
         return array_keys($out);
+    }
+
+    /**
+     * Раздел «Сообщения». Отсутствующий файл = значения по умолчанию
+     * (лимит длины Post::MAX_BODY, редактирование бессрочно) — миграция не нужна.
+     * Значения нормализуются при чтении: испорченный файл не должен ломать форум.
+     *
+     * max_length  — предельная длина сообщения в символах;
+     * edit_window — сколько минут автор может править своё сообщение (0 — бессрочно).
+     *
+     * @return array{max_length: int, edit_window: int}
+     */
+    public static function posts(): array
+    {
+        $data = FileDB::jsonRead(self::POSTS_FILE);
+        return [
+            'max_length'  => self::clamp(
+                (int)($data['max_length'] ?? Post::MAX_BODY),
+                self::POST_MIN_MAX_LENGTH,
+                self::POST_MAX_MAX_LENGTH
+            ),
+            'edit_window' => self::clamp(
+                (int)($data['edit_window'] ?? self::POST_DEFAULT_EDIT_WINDOW),
+                0,
+                self::POST_MAX_EDIT_WINDOW
+            ),
+        ];
+    }
+
+    public static function savePosts(array $fields): void
+    {
+        FileDB::mutate(self::POSTS_FILE, function (array &$data) use ($fields): void {
+            $data = $fields;
+        });
+
+        // Меню правок и формы ответа на страницах тем зависят от этих настроек —
+        // сбрасываем гостевой micro-cache (как и другие настройки контента).
+        ContentVersion::bump();
     }
 }

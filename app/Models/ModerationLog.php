@@ -69,6 +69,7 @@ final class ModerationLog
         'mail.settings'   => 'Настройки почты',
         'mail.test'       => 'Тестовое письмо',
         'registration.settings' => 'Настройки регистрации',
+        'post.settings'   => 'Настройки сообщений',
         'storage.gc'      => 'Уборка хранилища',
         'cron.run'        => 'Ручной запуск фоновых задач',
     ];
@@ -132,6 +133,7 @@ final class ModerationLog
     public static function recordAs(array $payload, string $action, string $details, int $topicId = 0, array $context = []): void
     {
         self::add(
+            $action,
             (int)($payload['actor_id'] ?? self::SYSTEM_ID),
             (string)($payload['actor_name'] ?? ''),
             $details,

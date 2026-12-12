@@ -19,6 +19,12 @@ final class Post
 {
     public const MAX_BODY = 20000;
 
+    /** Настраиваемый лимит длины сообщения (символов) из раздела «Сообщения». */
+    public static function maxBody(): int
+    {
+        return Settings::posts()['max_length'];
+    }
+
     /** @var array<int, array> отсортированные строки по topicId (на запрос) */
     private static array $sorted = [];
 
