@@ -154,7 +154,7 @@ final class TopicController extends Controller
         $errors = [];
         if (mb_strlen($title) < 3 || mb_strlen($title) > 150) $errors[] = 'Заголовок: от 3 до 150 символов.';
         if (mb_strlen(trim($body)) < 2)                       $errors[] = 'Напишите текст сообщения.';
-        if (mb_strlen($body) > Post::MAX_BODY)                $errors[] = 'Сообщение слишком длинное: максимум ' . Post::MAX_BODY . ' символов.';
+        if (mb_strlen($body) > Post::maxBody())                $errors[] = 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.';
 
         if ($wantPoll) {
             $poll = Poll::normalize($pollInput);
@@ -266,10 +266,10 @@ final class TopicController extends Controller
             ]);
             redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
         }
-        if (mb_strlen($body) > Post::MAX_BODY) {
-            Session::flash('error', 'Сообщение слишком длинное: максимум ' . Post::MAX_BODY . ' символов.');
+        if (mb_strlen($body) > Post::maxBody()) {
+            Session::flash('error', 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.');
             Session::flashOld([
-                'body' => mb_substr($body, 0, Post::MAX_BODY),
+                'body' => mb_substr($body, 0, Post::maxBody()),
                 'schedule_enabled' => Request::input('schedule_enabled'),
                 'publish_at'       => Request::input('publish_at'),
             ]);

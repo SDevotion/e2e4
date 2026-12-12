@@ -24,6 +24,9 @@ final class PostController extends Controller
     {
         [$topic, $post] = $this->findPair($topicId, $postId);
         $this->requirePermissionFor('post.edit', (int)$post['author_id']);
+        if (!can_edit_post((int)$post['author_id'], (int)$post['created_at'])) {
+            $this->abort(403, 'Время редактирования сообщения истекло.');
+        }
 
         $this->view('post/edit', [
             'title'   => 'Редактирование сообщения',
@@ -38,6 +41,9 @@ final class PostController extends Controller
     {
         [$topic, $post] = $this->findPair($topicId, $postId);
         $this->requirePermissionFor('post.edit', (int)$post['author_id']);
+        if (!can_edit_post((int)$post['author_id'], (int)$post['created_at'])) {
+            $this->abort(403, 'Время редактирования сообщения истекло.');
+        }
 
         $editUrl = '/topic/' . $topicId . '/post/' . $postId . '/edit';
         $this->throttle('post.edit', 20, 60, $editUrl, (string)Auth::id());
@@ -59,7 +65,7 @@ final class PostController extends Controller
             $errors[] = 'Заголовок: от 3 до 150 символов.';
         }
         if (mb_strlen(trim($body)) < 2)        $errors[] = 'Напишите текст сообщения.';
-        if (mb_strlen($body) > Post::MAX_BODY) $errors[] = 'Сообщение слишком длинное: максимум ' . Post::MAX_BODY . ' символов.';
+        if (mb_strlen($body) > Post::maxBody()) $errors[] = 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.';
 
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
