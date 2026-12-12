@@ -95,7 +95,7 @@ test('админ-панель: четыре отдельных блока кат
         assertTrue(str_contains($html, $title), 'нет названия категории ' . $title);
     }
 
-    foreach (['/admin/categories', '/admin/sections', '/admin/content', '/admin/users', '/admin/roles', '/admin/mail', '/admin/cron'] as $path) {
+    foreach (['/admin/categories', '/admin/sections', '/admin/content', '/admin/users', '/admin/registration', '/admin/roles', '/admin/mail', '/admin/cron'] as $path) {
         assertTrue(str_contains($html, 'href="' . url($path) . '"'), 'нет ссылки раздела ' . $path);
     }
 
@@ -111,7 +111,7 @@ test('админ-панель: разделы скрыты без прав, об
 
     assertTrue(str_contains($html, 'href="' . url('/admin/mail') . '"'), 'почта разрешена');
     assertTrue(str_contains($html, 'href="' . url('/admin/cron') . '"'), 'диспетчер задач доступен с admin.access');
-    foreach (['/admin/categories', '/admin/sections', '/admin/content', '/admin/users', '/admin/roles'] as $path) {
+    foreach (['/admin/categories', '/admin/sections', '/admin/content', '/admin/users', '/admin/registration', '/admin/roles'] as $path) {
         assertFalse(str_contains($html, 'href="' . url($path) . '"'), 'раздел без права виден: ' . $path);
     }
     assertTrue(str_contains($html, 'Нет разделов, доступных с вашими правами'), 'нет заглушки пустой категории');
@@ -171,7 +171,7 @@ test('админ-панель: сайдбар удалён, контент на 
     assertTrue(str_contains($public, 'data-current-category'), 'публичный сайдбар должен остаться');
 });
 
-test('админ-панель: категории без JS, admin.css только в админке, admin.js удалён', function () {
+test('админ-панель: категории — серверная разметка, без вкладок и отдельных ассетов', function () {
     seedForum();
     adminDashLogin(Gate::fullPermissions());
     $html = adminDashHtml();
@@ -179,15 +179,11 @@ test('админ-панель: категории без JS, admin.css толь�
     // Все категории — обычная серверная разметка, скрывать/переключать нечего.
     assertSame(4, substr_count($html, 'data-admin-category='), 'все четыре категории должны быть в разметке сразу');
     assertFalse(str_contains($html, 'data-admin-tablist'), 'списка вкладок быть не должно');
-    assertTrue(str_contains($html, asset_url('/assets/css/admin.css')), 'admin.css не подключён');
-    assertFalse(str_contains($html, 'assets/js/admin.js'), 'admin.js больше не нужен');
-    assertFalse(is_file(BASE_PATH . '/public/assets/js/admin.js'), 'файл admin.js должен быть удалён');
+    assertFalse(str_contains($html, 'role="tablist"'), 'разметки вкладок быть не должно');
 
-    // Публичная страница не тянет админские ассеты.
-    $feed = \App\Models\Feed::page(1);
-    $public = adminDashRender('/', 'home/index', [
-        'title' => 'Главная', 'items' => $feed['items'], 'pagination' => $feed,
-        'reads' => [], 'readsBaseline' => 0,
-    ]);
-    assertFalse(str_contains($public, 'assets/css/admin.css'), 'admin.css не должен попадать на форум');
+    // Отдельные админ-ассеты удалены: стили на Tailwind, JS не нужен.
+    assertFalse(is_file(BASE_PATH . '/public/assets/css/admin.css'), 'admin.css должен быть удалён');
+    assertFalse(is_file(BASE_PATH . '/public/assets/js/admin.js'), 'admin.js должен быть удалён');
+    assertFalse(str_contains($html, 'assets/css/admin.css'), 'admin.css не должен подключаться');
+    assertFalse(str_contains($html, 'assets/js/admin.js'), 'admin.js не должен подключаться');
 });
