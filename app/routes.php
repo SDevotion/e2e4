@@ -120,7 +120,7 @@ $router->get('/admin/sections/{id}/edit',    'Admin/SectionController@edit');
 $router->post('/admin/sections/{id}/edit',   'Admin/SectionController@update');
 $router->post('/admin/sections/{id}/delete', 'Admin/SectionController@delete');
 
-// ---- Админка: темы и сообщения (горячие темы) ----
+// ---- Админка: темы (горячие темы) ----
 $router->get('/admin/content',  'Admin/ContentController@index');
 $router->post('/admin/content', 'Admin/ContentController@update');
 
@@ -129,5 +129,6 @@ $router->get('/admin/mail',       'Admin/MailController@index');
 $router->post('/admin/mail',      'Admin/MailController@update');
 $router->post('/admin/mail/test', 'Admin/MailController@test');
 
-// ---- Админка: псевдо-cron (ручной запуск групп с дашборда) ----
+// ---- Админка: диспетчер задач (очередь, псевдо-cron, ручной запуск групп) ----
+$router->get('/admin/cron',            'Admin/CronController@index');
 $router->post('/admin/cron/{job}/run', 'Admin/CronController@run');
