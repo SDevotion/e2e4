@@ -83,6 +83,20 @@ function can_for(string $permission, int $ownerId): bool
     return \App\Core\Gate::allowsFor(Auth::user(), $permission, $ownerId);
 }
 
+/**
+ * Можно ли редактировать сообщение: право post.edit + окно редактирования.
+ * Окно (минуты, 0 — бессрочно) ограничивает правку собственных сообщений;
+ * право уровня «Все» (модерация) временем не ограничено.
+ */
+function can_edit_post(int $authorId, int $createdAt): bool
+{
+    if (!can_for('post.edit', $authorId)) return false;
+    $window = \App\Models\Settings::posts()['edit_window'];
+    if ($window <= 0) return true;
+    if (\App\Core\Gate::level(auth_user(), 'post.edit') === 'all') return true;
+    return time() <= $createdAt + $window * 60;
+}
+
 function role_label(string $role): string
 {
     return \App\Core\Gate::roleLabel($role);

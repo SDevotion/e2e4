@@ -130,6 +130,10 @@ $router->post('/admin/sections/{id}/delete', 'Admin/SectionController@delete');
 $router->get('/admin/content',  'Admin/ContentController@index');
 $router->post('/admin/content', 'Admin/ContentController@update');
 
+// ---- Админка: сообщения (размер и окно редактирования) ----
+$router->get('/admin/posts',  'Admin/PostController@index');
+$router->post('/admin/posts', 'Admin/PostController@update');
+
 // ---- Админка: почтовый сервер ----
 $router->get('/admin/mail',       'Admin/MailController@index');
 $router->post('/admin/mail',      'Admin/MailController@update');
