@@ -9,14 +9,16 @@
  * @var int    $authorId
  * @var bool   $isFirst первое сообщение темы удалить нельзя
  * @var string $topicTitle заголовок темы — для подписи объекта в окне жалобы
+ * @var int    $createdAt время создания сообщения — для окна редактирования
  */
 $topicId    = (int)($topicId ?? 0);
 $postId     = (int)($postId ?? 0);
 $authorId   = (int)($authorId ?? 0);
 $isFirst    = (bool)($isFirst ?? false);
 $topicTitle = (string)($topicTitle ?? '');
+$createdAt  = (int)($createdAt ?? 0);
 
-$canEdit   = can_for('post.edit', $authorId);
+$canEdit   = can_edit_post($authorId, $createdAt);
 $canDelete = !$isFirst && can_for('post.delete', $authorId);
 $canReport = auth_check() && can('report.create') && auth_id() !== $authorId;
 

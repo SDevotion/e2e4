@@ -29,6 +29,7 @@ $author   = $users[$authorId] ?? null;
             'authorId'   => $authorId,
             'isFirst'    => false,
             'topicTitle' => (string)$topic['title'],
+            'createdAt'  => (int)$post['created_at'],
         ]) ?>
     </header>
 

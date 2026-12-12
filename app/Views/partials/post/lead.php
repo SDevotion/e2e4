@@ -75,6 +75,7 @@ $hasFlags  = !empty($topic['is_pinned']) || $isHot || $poll !== null || !empty($
                     'authorId'   => $authorId,
                     'isFirst'    => true,
                     'topicTitle' => (string)$topic['title'],
+                    'createdAt'  => $createdAt,
                 ]) ?>
             </div>
         <?php endif; ?>
