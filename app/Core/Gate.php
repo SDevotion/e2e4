@@ -81,6 +81,18 @@ final class Gate
         return false;
     }
 
+    /**
+     * Уровень права пользователя: 'none' | 'own' | 'all'.
+     * Для bool-прав включённое право эквивалентно 'all', выключенное — 'none'.
+     */
+    public static function level(?array $user, string $permission): string
+    {
+        $value = self::value($user, $permission);
+        if ($value === null) return 'none';
+        if (is_string($value)) return $value;
+        return $value === true ? 'all' : 'none';
+    }
+
     /** Нормализованное значение права; null — нет пользователя/роли/права */
     private static function value(?array $user, string $permission): mixed
     {
