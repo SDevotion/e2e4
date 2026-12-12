@@ -4,7 +4,6 @@
  * Шапка одна и та же (partials/header.php) — ссылки в ней не зависят от режима.
  * Тело ветвится: публичная сетка (контент + правый сайдбар + футер + модалки)
  * или админ-контент на всю ширину (без сайдбара). Режим определяется по адресу /admin….
- * В админке дополнительно подключаются admin.css и admin.js (вкладки категорий).
  *
  * @var string $content
  */
@@ -35,9 +34,6 @@ $siteName   = $isAdmin ? 'Админка' : 'Форум';
     <?php endif; ?>
     <link rel="stylesheet" href="<?= asset_url('/assets/css/style.css') ?>">
     <link rel="stylesheet" href="<?= asset_url('/assets/css/layout.css') ?>">
-    <?php if ($isAdmin): ?>
-        <link rel="stylesheet" href="<?= asset_url('/assets/css/admin.css') ?>">
-    <?php endif; ?>
 </head>
 <body class="bg-zinc-100">
 
@@ -109,9 +105,6 @@ $siteName   = $isAdmin ? 'Админка' : 'Форум';
 <?php endif; ?>
 <script defer src="<?= asset_url('/assets/js/app.js') ?>"></script>
 <script defer src="<?= asset_url('/assets/js/ui.js') ?>"></script>
-<?php if ($isAdmin): ?>
-    <script defer src="<?= asset_url('/assets/js/admin.js') ?>"></script>
-<?php endif; ?>
 <script defer src="<?= asset_url('/assets/js/tailwind.min.js') ?>"></script>
 </body>
 </html>
