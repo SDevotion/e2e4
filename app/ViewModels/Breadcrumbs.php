@@ -38,6 +38,7 @@ final class Breadcrumbs
         '/admin/registration'   => [['Регистрация', null]],
         '/admin/registration/domains' => [['Регистрация', '/admin/registration'], ['Запрещённые домены', null]],
         '/admin/content'        => [['Темы', null]],
+        '/admin/posts'          => [['Сообщения', null]],
         '/admin/mail'           => [['Почтовый сервер', null]],
         '/admin/cron'           => [['Диспетчер задач', null]],
         '/admin/roles'          => [['Роли и права', null]],
