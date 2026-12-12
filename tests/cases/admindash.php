@@ -95,7 +95,7 @@ test('админ-панель: четыре отдельных блока кат
         assertTrue(str_contains($html, $title), 'нет названия категории ' . $title);
     }
 
-    foreach (['/admin/categories', '/admin/sections', '/admin/content', '/admin/users', '/admin/registration', '/admin/roles', '/admin/mail', '/admin/cron'] as $path) {
+    foreach (['/admin/categories', '/admin/sections', '/admin/content', '/admin/posts', '/admin/users', '/admin/registration', '/admin/roles', '/admin/mail', '/admin/cron'] as $path) {
         assertTrue(str_contains($html, 'href="' . url($path) . '"'), 'нет ссылки раздела ' . $path);
     }
 
@@ -111,7 +111,7 @@ test('админ-панель: разделы скрыты без прав, об
 
     assertTrue(str_contains($html, 'href="' . url('/admin/mail') . '"'), 'почта разрешена');
     assertTrue(str_contains($html, 'href="' . url('/admin/cron') . '"'), 'диспетчер задач доступен с admin.access');
-    foreach (['/admin/categories', '/admin/sections', '/admin/content', '/admin/users', '/admin/registration', '/admin/roles'] as $path) {
+    foreach (['/admin/categories', '/admin/sections', '/admin/content', '/admin/posts', '/admin/users', '/admin/registration', '/admin/roles'] as $path) {
         assertFalse(str_contains($html, 'href="' . url($path) . '"'), 'раздел без права виден: ' . $path);
     }
     assertTrue(str_contains($html, 'Нет разделов, доступных с вашими правами'), 'нет заглушки пустой категории');
