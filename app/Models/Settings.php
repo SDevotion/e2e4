@@ -10,8 +10,9 @@ use App\Core\FileDB;
  * Настройки форума в storage/settings/*.json.
  * Файлы закрыты .htaccess хранилища так же, как пользователи и роли.
  *
- *  - settings/mail.json    — почтовый сервер (раздел «Почта»);
- *  - settings/content.json — «Темы и сообщения»: горячие темы.
+ *  - settings/mail.json         — почтовый сервер (раздел «Почта»);
+ *  - settings/content.json      — «Темы и сообщения»: горячие темы;
+ *  - settings/registration.json — «Регистрация»: метод и запрещённые домены.
  */
 final class Settings
 {
@@ -19,6 +20,12 @@ final class Settings
         'ssl'  => 'SSL/TLS (обычно порт 465)',
         'tls'  => 'STARTTLS (обычно порт 587)',
         'none' => 'Без шифрования (обычно порт 25)',
+    ];
+
+    /** Методы регистрации: полноценный (с активацией) и упрощённый (без). */
+    public const REG_METHODS = [
+        'full'   => 'Полноценная регистрация',
+        'simple' => 'Упрощённая регистрация',
     ];
 
     /**
@@ -35,8 +42,9 @@ final class Settings
     public const HOT_MIN_DURATION     = 5;
     public const HOT_MAX_DURATION     = 10080; // неделя
 
-    private const FILE         = 'settings/mail';
-    private const CONTENT_FILE = 'settings/content';
+    private const FILE              = 'settings/mail';
+    private const CONTENT_FILE      = 'settings/content';
+    private const REGISTRATION_FILE = 'settings/registration';
 
     public static function mail(): array
     {
@@ -133,5 +141,80 @@ final class Settings
     private static function clamp(int $value, int $min, int $max): int
     {
         return max($min, min($max, $value));
+    }
+
+    /**
+     * Раздел «Регистрация». Отсутствующий файл = основной режим (полноценная
+     * регистрация с активацией по e-mail) и пустой список запрещённых доменов —
+     * миграция не нужна. Значения нормализуются при чтении.
+     *
+     * @return array{method: string, blocked_domains: array<int, string>}
+     */
+    public static function registration(): array
+    {
+        $data = FileDB::jsonRead(self::REGISTRATION_FILE);
+        $method = (string)($data['method'] ?? 'full');
+        return [
+            'method'          => isset(self::REG_METHODS[$method]) ? $method : 'full',
+            'blocked_domains' => self::normalizeDomains((array)($data['blocked_domains'] ?? [])),
+        ];
+    }
+
+    public static function saveRegistration(array $fields): void
+    {
+        FileDB::mutate(self::REGISTRATION_FILE, function (array &$data) use ($fields): void {
+            $data = $fields;
+        });
+
+        // Подсказка об активации в модалке регистрации живёт в гостевом
+        // micro-cache — смена метода должна его инвалидировать.
+        ContentVersion::bump();
+    }
+
+    /**
+     * Действующий метод регистрации: полноценный возможен только при готовом
+     * почтовом сервере, иначе автоматически используется упрощённый.
+     */
+    public static function registrationMethod(): string
+    {
+        return self::registration()['method'] === 'full' && self::mailReady() ? 'full' : 'simple';
+    }
+
+    /** Требуется ли активация аккаунта после регистрации. */
+    public static function registrationRequiresActivation(): bool
+    {
+        return self::registrationMethod() === 'full';
+    }
+
+    /** Запрещён ли домен e-mail: сам домен и любые его поддомены. */
+    public static function isBlockedEmailDomain(string $email): bool
+    {
+        $at = strrpos($email, '@');
+        if ($at === false) return false;
+        $domain = mb_strtolower(substr($email, $at + 1));
+        if ($domain === '') return false;
+        foreach (self::registration()['blocked_domains'] as $blocked) {
+            if ($domain === $blocked || str_ends_with($domain, '.' . $blocked)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Нормализация списка доменов: нижний регистр, без ведущего @, дедупликация,
+     * только корректные доменные имена. Испорченный файл не должен ломать регистрацию.
+     *
+     * @param array<int, mixed> $domains
+     * @return array<int, string>
+     */
+    public static function normalizeDomains(array $domains): array
+    {
+        $out = [];
+        foreach ($domains as $domain) {
+            $domain = ltrim(mb_strtolower(trim((string)$domain)), '@');
+            if ($domain === '' || mb_strlen($domain) > 253) continue;
+            if (!preg_match('/^[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?)*$/', $domain)) continue;
+            $out[$domain] = true;
+        }
+        return array_keys($out);
     }
 }
