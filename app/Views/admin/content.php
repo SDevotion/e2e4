@@ -1,6 +1,6 @@
 <?php
 /**
- * «Темы и сообщения»: настройка горячих тем.
+ * «Темы»: настройка горячих тем.
  * Всё время — в минутах. Подписи и подсказки написаны для администратора,
  * который не знает внутренностей форума.
  *
@@ -21,7 +21,7 @@ $span = static function (int $minutes): string {
 };
 ?>
 <div class="flex items-center px-4 pb-4 justify-between">
-    <h1 class="font-medium text-sm/5 text-black/75">Темы и сообщения</h1>
+    <h1 class="font-medium text-sm/5 text-black/75">Темы</h1>
     <?php if ($enabled): ?>
         <span class="flex items-center gap-2 rounded-full bg-white text-xs/5 px-4 py-2 font-medium text-green-600 uppercase">Горячие темы включены</span>
     <?php else: ?>

@@ -1,41 +1,76 @@
-<div class="stats-grid">
-    <div class="card stat-card">
-        <div class="stat-card__num"><?= (int)$stats['users'] ?></div>
-        <div class="muted">пользователей</div>
-    </div>
-    <div class="card stat-card">
-        <div class="stat-card__num"><?= (int)$stats['categories'] ?></div>
-        <div class="muted">категорий</div>
-    </div>
-    <div class="card stat-card">
-        <div class="stat-card__num"><?= (int)$stats['sections'] ?></div>
-        <div class="muted">разделов</div>
-    </div>
-    <div class="card stat-card">
-        <div class="stat-card__num"><?= (int)$stats['topics'] ?></div>
-        <div class="muted">тем</div>
-    </div>
-    <div class="card stat-card">
-        <div class="stat-card__num"><?= (int)$stats['posts'] ?></div>
-        <div class="muted">сообщений</div>
-    </div>
+<?php
+/**
+ * Главная панели администрации: «CPU сегодня» и «Кэш и HTTP», ниже —
+ * один блок на всю ширину с четырьмя категориями настроек.
+ *
+ * Категории — вкладки (assets/js/admin.js): без JS список вкладок скрыт,
+ * все панели видны одна под другой с заголовками; с JS активна одна панель,
+ * выбор запоминается (localStorage + hash) и переживает возврат из раздела.
+ * Разделы внутри категорий — ссылки на существующие страницы админки.
+ *
+ * @var array $cpu сводка Profiler::today()
+ */
+$percent    = (float)($cpu['percent'] ?? 0);
+$meterClass = $percent >= 90 ? 'is-danger' : ($percent >= 70 ? 'is-warn' : '');
+
+/**
+ * Категории и их разделы: адрес, подпись, описание, иконка, право доступа.
+ * «Конфигурация» пока пуста — разделы появятся вместе с настройками системы.
+ * «Диспетчер задач» доступен с правом admin.access (как и вся панель).
+ */
+$categories = [
+    'config' => [
+        'title'    => 'Конфигурация',
+        'sections' => [],
+    ],
+    'forum' => [
+        'title'    => 'Форум',
+        'sections' => [
+            ['url' => '/admin/categories', 'title' => 'Категории', 'icon' => 'fa-folder-tree', 'can' => 'admin.structure',
+             'description' => 'Группы разделов форума: названия, описания и порядок.'],
+            ['url' => '/admin/sections', 'title' => 'Разделы', 'icon' => 'fa-folder', 'can' => 'admin.structure',
+             'description' => 'Разделы внутри категорий: создание, правка и порядок.'],
+            ['url' => '/admin/content', 'title' => 'Темы', 'icon' => 'fa-comments', 'can' => 'admin.content',
+             'description' => 'Поведение тем и сообщений: горячие темы и их параметры.'],
+        ],
+    ],
+    'users' => [
+        'title'    => 'Пользователи',
+        'sections' => [
+            ['url' => '/admin/users', 'title' => 'Пользователи', 'icon' => 'fa-users', 'can' => 'admin.users',
+             'description' => 'Аккаунты: роли, блокировка, активация и удаление.'],
+            ['url' => '/admin/roles', 'title' => 'Роли и права', 'icon' => 'fa-shield-halved', 'can' => 'admin.roles',
+             'description' => 'Роли и наборы прав: что разрешено пользователям форума.'],
+        ],
+    ],
+    'maintenance' => [
+        'title'    => 'Обслуживание',
+        'sections' => [
+            ['url' => '/admin/mail', 'title' => 'Почтовый сервер', 'icon' => 'fa-envelope', 'can' => 'admin.mail',
+             'description' => 'SMTP для писем активации и восстановления, тестовая отправка.'],
+            ['url' => '/admin/cron', 'title' => 'Диспетчер задач', 'icon' => 'fa-list-check', 'can' => 'admin.access',
+             'description' => 'Очередь задач, расписание проходов и ручной запуск псевдо-cron.'],
+        ],
+    ],
+];
+?>
+<div class="flex items-center px-4 pb-4 justify-between">
+    <h1 class="font-medium text-sm/5 text-black/75">Сводка</h1>
 </div>
 
 <div class="admin-cols">
-    <section class="card admin-block">
-        <h2>CPU сегодня</h2>
-        <?php
-        $percent = (float)($cpu['percent'] ?? 0);
-        $meterClass = $percent >= 90 ? 'is-danger' : ($percent >= 70 ? 'is-warn' : '');
-        ?>
-        <div class="cpu-meter">
-            <div class="cpu-meter__fill <?= $meterClass ?>" style="width: <?= max(0, min(100, $percent)) ?>%"></div>
+    <section class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden">
+        <h2 class="font-medium text-sm/5 text-black/75 px-4 pt-4">CPU сегодня</h2>
+        <div class="px-4 pt-2">
+            <div class="cpu-meter">
+                <div class="cpu-meter__fill <?= $meterClass ?>" style="width: <?= max(0, min(100, $percent)) ?>%"></div>
+            </div>
+            <p class="text-xs/5 text-black/50">
+                <?= number_format((float)($cpu['cpu_minutes'] ?? 0), 1) ?> /
+                <?= (int)($cpu['limit_minutes'] ?? 0) ?> мин
+                · запросов: <?= (int)($cpu['requests'] ?? 0) ?>
+            </p>
         </div>
-        <p class="muted">
-            <?= number_format((float)($cpu['cpu_minutes'] ?? 0), 1) ?> /
-            <?= (int)($cpu['limit_minutes'] ?? 0) ?> мин
-            · запросов: <?= (int)($cpu['requests'] ?? 0) ?>
-        </p>
         <table class="admin-table">
             <tr><td>avg CPU</td><td><?= number_format((float)($cpu['avg_ms'] ?? 0), 1) ?> мс</td></tr>
             <tr><td>max CPU</td><td><?= number_format((float)($cpu['max_ms'] ?? 0), 1) ?> мс</td></tr>
@@ -43,12 +78,12 @@
             <tr><td>кэш-драйвер</td><td><code><?= e((string)($cpu['driver'] ?? '')) ?></code></td></tr>
         </table>
         <?php if (($cpu['driver'] ?? '') !== 'apcu'): ?>
-            <p class="muted">Рекомендуется APCu: меньше файловых операций и быстрее общий кэш.</p>
+            <p class="text-xs/5 text-black/50 p-4">Рекомендуется APCu: меньше файловых операций и быстрее общий кэш.</p>
         <?php endif; ?>
     </section>
 
-    <section class="card admin-block">
-        <h2>Кэш и HTTP</h2>
+    <section class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden">
+        <h2 class="font-medium text-sm/5 text-black/75 px-4 pt-4">Кэш и HTTP</h2>
         <table class="admin-table">
             <tr>
                 <td>Cache hit-ratio</td>
@@ -71,123 +106,48 @@
                 <td><?= (int)($cpu['not_modified'] ?? 0) ?></td>
             </tr>
         </table>
-        <p class="muted">Счётчики агрегируются из CPU-лога за сегодня; попадание micro-cache не запускает диспетчеризацию.</p>
+        <p class="text-xs/5 text-black/50 p-4">Счётчики агрегируются из CPU-лога за сегодня; попадание micro-cache не запускает диспетчеризацию.</p>
     </section>
 </div>
 
-<div class="admin-cols">
-    <section class="card admin-block">
-        <h2>Очередь фоновых задач</h2>
-        <table class="admin-table">
-            <tr><td>всего активных</td><td><?= (int)($queue['total'] ?? 0) ?></td></tr>
-            <tr><td>pending</td><td><?= (int)($queue['pending'] ?? 0) ?></td></tr>
-            <tr><td>retryable</td><td><?= (int)($queue['retryable'] ?? 0) ?></td></tr>
-            <tr><td>failed (всего)</td><td><?= (int)($queue['failed'] ?? 0) ?></td></tr>
-            <tr><td>dead (исчерпан retry)</td><td><?= (int)($queue['dead'] ?? 0) ?></td></tr>
-        </table>
-        <?php if (!empty($queue['by_type'])): ?>
-            <table class="admin-table">
-                <tr><th>тип</th><th>pending</th><th>retryable</th><th>dead</th></tr>
-                <?php foreach ($queue['by_type'] as $type => $row): ?>
-                    <tr>
-                        <td><code><?= e((string)$type) ?></code></td>
-                        <td><?= (int)($row['pending'] ?? 0) ?></td>
-                        <td><?= (int)($row['retryable'] ?? 0) ?></td>
-                        <td><?= (int)($row['dead'] ?? 0) ?></td>
-                    </tr>
-                <?php endforeach; ?>
-            </table>
-        <?php else: ?>
-            <p class="muted">Очередь пуста.</p>
-        <?php endif; ?>
-        <p class="muted">Задачи выполняет псевдо-cron на веб-запросах (блок ниже). Настоящий cron при желании: <code>php bin/worker.php</code> каждую минуту, <code>php bin/cron.php</code> каждые 15 минут — замки исключают двойную работу.</p>
-    </section>
-
-    <section class="card admin-block">
-        <h2>Последние пользователи</h2>
-        <?php if (!$recentUsers): ?>
-            <p class="muted">Пока нет пользователей.</p>
-        <?php else: ?>
-            <table class="admin-table">
-                <?php foreach ($recentUsers as $u): ?>
-                    <tr>
-                        <td><a href="<?= url('/user/' . (int)$u['id']) ?>"><?= e($u['username']) ?></a></td>
-                        <td class="muted"><?= format_date((int)$u['created_at']) ?></td>
-                    </tr>
-                <?php endforeach; ?>
-            </table>
-        <?php endif; ?>
-    </section>
-</div>
-
-<section class="card admin-block">
-    <h2>Псевдо-cron</h2>
-    <p class="muted">
-        Фоновые задачи выполняются автоматически на веб-запросах — настройка cron на хостинге не нужна.
-        Режим: <strong><?= $cronDeferred ? 'после отдачи ответа (fastcgi_finish_request)' : 'внутри запроса, ограниченными батчами' ?></strong>.
-        Ручной запуск фиксируется в логе модерации.
-    </p>
-    <table class="admin-table">
-        <tr>
-            <th>группа</th><th>интервал</th><th>последний проход</th><th>следующий не раньше</th>
-            <th>проходов</th><th>выполнено</th><th>ошибок</th><th>длительность</th><th></th>
-        </tr>
-        <?php foreach ($cron as $job): ?>
-            <?php
-            $interval = (int)$job['interval'];
-            $intervalLabel = $interval >= 60 ? intdiv($interval, 60) . ' мин' : $interval . ' сек';
-            $errors = (int)$job['failed'] + (int)$job['scheduled_failed'];
-            ?>
-            <tr>
-                <td>
-                    <?= e($job['label']) ?>
-                    <?php if ($job['busy']): ?><span class="badge badge--unread">выполняется</span><?php endif; ?>
-                    <?php if ($job['last_error'] !== ''): ?>
-                        <div class="muted">ошибка: <?= e($job['last_error']) ?></div>
-                    <?php endif; ?>
-                </td>
-                <td class="muted"><?= e($intervalLabel) ?></td>
-                <td class="muted"><?= $job['last_run'] > 0 ? format_date((int)$job['last_run']) : 'ещё не было' ?></td>
-                <td class="muted"><?= $job['next_due'] > 0 ? format_date((int)$job['next_due']) : '—' ?></td>
-                <td><?= (int)$job['runs'] ?></td>
-                <td>
-                    <?php if ($job['key'] === 'queue'): ?>
-                        задач: <?= (int)$job['processed'] ?> · тем: <?= (int)$job['published'] ?>
-                    <?php else: ?>
-                        каталогов убрано: <?= (int)$job['purged'] ?>
-                    <?php endif; ?>
-                </td>
-                <td<?= $errors > 0 ? ' class="is-danger"' : '' ?>><?= $errors ?></td>
-                <td class="muted"><?= (int)$job['last_duration_ms'] ?> мс</td>
-                <td>
-                    <form method="post" action="<?= url('/admin/cron/' . e($job['key']) . '/run') ?>" class="inline-form">
-                        <?= csrf_field() ?>
-                        <button class="btn btn--sm btn--ghost" type="submit"<?= $job['busy'] ? ' disabled' : '' ?>>Запустить сейчас</button>
-                    </form>
-                </td>
-            </tr>
+<section class="admin-cats flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden" data-admin-tabs>
+    <div class="admin-tabs" role="tablist" aria-label="Категории настроек" data-admin-tablist hidden>
+        <?php foreach ($categories as $key => $category): ?>
+            <button type="button" class="admin-tabs__btn" role="tab" id="admin-tab-<?= e($key) ?>"
+                    data-admin-tab="<?= e($key) ?>" aria-controls="admin-panel-<?= e($key) ?>"
+                    aria-selected="false" tabindex="-1"><?= e($category['title']) ?></button>
         <?php endforeach; ?>
-    </table>
-    <p class="muted">
-        Резервная копия хранилища: <?= $backupLast > 0 ? format_date((int)$backupLast) : 'ещё не создавалась' ?>
-        (ежедневно при проходе обслуживания, хранится 7 копий в <code>backups/</code>).
-    </p>
-</section>
+    </div>
 
-<section class="card admin-block">
-    <h2>Последние темы</h2>
-    <?php if (!$recentTopics): ?>
-        <p class="muted">Пока нет тем.</p>
-    <?php else: ?>
-        <table class="admin-table">
-            <tr><th>тема</th><th>сообщений</th><th>последнее</th></tr>
-            <?php foreach ($recentTopics as $t): ?>
-                <tr>
-                    <td><a href="<?= url('/topic/' . (int)$t['id']) ?>"><?= e($t['title']) ?></a></td>
-                    <td><?= (int)$t['posts_count'] ?></td>
-                    <td class="muted"><?= format_date((int)$t['last_post_at']) ?></td>
-                </tr>
-            <?php endforeach; ?>
-        </table>
-    <?php endif; ?>
+    <?php foreach ($categories as $key => $category):
+        $sections = array_values(array_filter(
+            $category['sections'],
+            static fn (array $section): bool => can($section['can'])
+        ));
+    ?>
+        <div class="admin-tabpanel" role="tabpanel" id="admin-panel-<?= e($key) ?>"
+             data-admin-panel="<?= e($key) ?>" aria-labelledby="admin-tab-<?= e($key) ?>">
+            <h2 class="admin-tabpanel__title" data-admin-panel-title><?= e($category['title']) ?></h2>
+            <?php if ($sections === []): ?>
+                <p class="text-xs/5 text-black/50">
+                    <?= $category['sections'] === []
+                        ? 'Разделов настройки пока нет — они появятся здесь.'
+                        : 'Нет разделов, доступных с вашими правами.' ?>
+                </p>
+            <?php else: ?>
+                <div class="admin-navgrid">
+                    <?php foreach ($sections as $section): ?>
+                        <a class="admin-navcard" href="<?= url($section['url']) ?>">
+                            <span class="admin-navcard__icon"><i class="fa-solid <?= e($section['icon']) ?>" aria-hidden="true"></i></span>
+                            <span class="admin-navcard__body">
+                                <span class="admin-navcard__title"><?= e($section['title']) ?></span>
+                                <span class="admin-navcard__text"><?= e($section['description']) ?></span>
+                            </span>
+                            <i class="fa-solid fa-chevron-right admin-navcard__arrow" aria-hidden="true"></i>
+                        </a>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+        </div>
+    <?php endforeach; ?>
 </section>
