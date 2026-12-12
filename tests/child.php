@@ -46,6 +46,7 @@ use App\Controllers\ActivationController;
 use App\Controllers\AuthController;
 use App\Controllers\PasswordResetController;
 use App\Controllers\ReportController;
+use App\Controllers\Admin\RegistrationController;
 use App\Models\Reads;
 
 function out(array $data): never
@@ -150,6 +151,9 @@ try {
                         break;
                     case 'report':
                         $controller = new ReportController();
+                        break;
+                    case 'registration':
+                        $controller = new RegistrationController();
                         break;
                     default:
                         $controller = new AuthController();
