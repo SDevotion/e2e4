@@ -86,8 +86,9 @@ final class PostController extends Controller
         $oldBody  = (string)($post['body'] ?? '');
         $audited  = $actorId !== $authorId || self::LOG_OWN_EDITS;
 
-        // Чужой текст перезаписывается безвозвратно: снапшот → запись → лог
-        $revision = $audited
+        // Снапшот прежнего текста при ЛЮБОЙ правке (и своей, и чужой) — для
+        // истории и отката. Лог модерации ниже — только для чужих правок.
+        $revision = ($body !== $oldBody)
             ? ContentRevision::savePostBody((int)$topicId, (int)$postId, $oldBody, $actorId)
             : null;
 
@@ -125,6 +126,65 @@ final class PostController extends Controller
             Post::pageOf((int)$topicId, (int)$postId),
             'post-' . (int)$postId
         ));
+    }
+
+    public function history(string $topicId, string $postId): void
+    {
+        [$topic, $post] = $this->findPair($topicId, $postId);
+        $this->requirePermissionFor('post.edit', (int)$post['author_id']);
+
+        $revisions = ContentRevision::forPost((int)$topicId, (int)$postId);
+        $this->view('post/history', [
+            'title'       => 'История правок сообщения',
+            'topic'       => $topic,
+            'post'        => $post,
+            'revisions'   => $revisions,
+            'editors'     => User::mapFor(array_column($revisions, 'editor_id')),
+            'canRollback' => can_edit_post((int)$post['author_id'], (int)$post['created_at']),
+            'page'        => Post::pageOf((int)$topicId, (int)$postId),
+        ]);
+    }
+
+    public function rollback(string $topicId, string $postId): void
+    {
+        [$topic, $post] = $this->findPair($topicId, $postId);
+        $this->requirePermissionFor('post.edit', (int)$post['author_id']);
+        if (!can_edit_post((int)$post['author_id'], (int)$post['created_at'])) {
+            $this->abort(403, 'Время редактирования сообщения истекло.');
+        }
+        $this->throttle('post.edit', 20, 60, '/topic/' . $topicId . '/post/' . $postId . '/edit', (string)Auth::id());
+
+        $file = Request::input('file');
+        $body = ContentRevision::get((int)$topicId, (int)$postId, $file);
+        $histUrl = '/topic/' . $topicId . '/post/' . $postId . '/history';
+        if ($body === null) {
+            Session::flash('error', 'Версия не найдена.');
+            redirect($histUrl);
+        }
+        if (mb_strlen($body) > Post::maxBody()) {
+            Session::flash('error', 'Версия длиннее текущего лимита сообщения.');
+            redirect($histUrl);
+        }
+
+        $actor   = Auth::user();
+        $actorId = (int)$actor['id'];
+        $oldBody = (string)($post['body'] ?? '');
+        if ($body !== $oldBody) {
+            ContentRevision::savePostBody((int)$topicId, (int)$postId, $oldBody, $actorId);
+        }
+        Post::updateBody((int)$topicId, (int)$postId, $actorId, $body);
+
+        ModerationLog::add(
+            'post.rollback',
+            $actorId,
+            (string)$actor['username'],
+            'Сообщение #' . $postId . ' в теме «' . $topic['title'] . '» откачено к версии ' . $file,
+            (int)$topicId,
+            ['post_id' => (int)$postId, 'revision' => $file]
+        );
+
+        Session::flash('success', 'Сообщение откачено к выбранной версии.');
+        redirect(topic_url((int)$topicId, Post::pageOf((int)$topicId, (int)$postId), 'post-' . (int)$postId));
     }
 
     public function delete(string $topicId, string $postId): void
