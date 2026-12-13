@@ -6,9 +6,10 @@ namespace App\Core;
 /**
  * HTTP-кэш публичных страниц.
  *
- * v3.6: ключ включает ContentVersion → публикация/правка/удаление контента
- * мгновенно инвалидирует гостевой кэш (TTL остаётся страховкой).
- * v5 (perf): guard() — замок рендера против stampede (используется в App::run).
+ * v3.6: мгновенная инвалидация гостевого кэша при записи контента.
+ * v5 (perf): guard() — замок рендера против stampede (App::run);
+ * посущностный ключ: главная — глобальный ContentVersion, тема/раздел —
+ * версии своих файлов (пост в теме A не сбрасывает кэш темы B).
  *
  *  - Micro-cache только для гостей без session-cookie: GET '/'|'/section/{id}'|'/topic/{id}'.
  *  - ETag/304 для всех GET-200 HTML; авторизованным — private, no-cache.
@@ -32,7 +33,34 @@ final class HttpCache
     private static function key(): string
     {
         $page = max(1, (int)($_GET['page'] ?? 1));
-        return Cache::prefix() . ':http:' . ContentVersion::get() . ':' . md5(Request::path() . '|p=' . $page);
+        $path = Request::path();
+        return Cache::prefix() . ':http:' . self::scopeVersion($path) . ':' . md5($path . '|p=' . $page);
+    }
+
+    /**
+     * Версия области страницы для ключа micro-cache.
+     *
+     * Главная зависит от всего контента → глобальный ContentVersion (мгновенная
+     * инвалидация при любой записи). Страница темы/раздела — от своих файлов:
+     * пост в теме A больше не сбрасывает кэш темы B и раздела C. Боковой сайдбар
+     * (недавние/статистика) на закэшированных страницах тем/разделов может
+     * отставать до TTL (60 с); основной контент обновляется мгновенно.
+     */
+    private static function scopeVersion(string $path): string
+    {
+        if (preg_match('#^/topic/(\d+)$#', $path, $m) === 1) {
+            $id = (int)$m[1];
+            return 't' . $id . ':' . implode('|', [
+                Cache::fileVersion(STORAGE_PATH . '/topics/' . $id . '.json') ?? '0',
+                Cache::fileVersion(STORAGE_PATH . '/posts/topic_' . $id . '.jsonl') ?? '0',
+                Cache::fileVersion(STORAGE_PATH . '/polls/topic_' . $id . '.json') ?? '0',
+            ]);
+        }
+        if (preg_match('#^/section/(\d+)$#', $path, $m) === 1) {
+            $id = (int)$m[1];
+            return 's' . $id . ':' . (Cache::fileVersion(STORAGE_PATH . '/topics/section_' . $id . '.jsonl') ?? '0');
+        }
+        return 'g:' . ContentVersion::get();
     }
 
     private static function clientHas(string $etag): bool
