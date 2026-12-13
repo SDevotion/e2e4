@@ -2,8 +2,7 @@
 /**
  * Модальное окно удаления пользователя (страница /admin/users, право admin.users).
  * Одно общее окно на все строки: адрес, имя и счётчики подставляются ui.js из
- * кнопки data-delete-open. Без JS работает запасная форма select+«OK» в строке
- * (data-delete-fallback). Режим по умолчанию — анонимизация.
+ * кнопки data-delete-open. Режим по умолчанию — анонимизация. JS обязателен.
  */
 ?>
 <dialog data-delete-modal data-csrf-url="<?= url('/auth/csrf') ?>" aria-labelledby="delete-modal-title"
