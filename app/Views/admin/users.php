@@ -68,17 +68,22 @@
                                 <?= empty($u['is_blocked']) ? 'Заблокировать' : 'Разблокировать' ?>
                             </button>
                         </form>
-                        <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/delete') ?>" class="flex gap-2 items-center"
-                              onsubmit="var m=this.querySelector('select[name=mode]').value; return confirm(m==='purge'
-                                ? 'Удалить пользователя <?= e($u['username']) ?> вместе с контентом? Темы (<?= (int)($u['topics_count'] ?? 0) ?> шт.) и сообщения (<?= (int)($u['posts_count'] ?? 0) ?> шт.) будут удалены; тела попадут в корзину на 7 дней.'
-                                : 'Анонимизировать пользователя <?= e($u['username']) ?>? Контент останется, имя и личные данные будут обезличены, аккаунт заблокирован.')">
+                        <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/delete') ?>" class="flex gap-2 items-center" data-delete-fallback
+                              onsubmit="return confirm('Применить действие к пользователю <?= e($u['username']) ?>? Режим выбирается в списке.')">
                             <?= csrf_field() ?>
                             <select name="mode" class="bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
                                 <option value="anonymize">Анонимизировать</option>
                                 <option value="purge">Удалить с контентом</option>
                             </select>
-                            <button class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" type="submit">Применить</button>
+                            <button class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" type="submit">OK</button>
                         </form>
+                        <button type="button" hidden
+                                class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500"
+                                data-delete-open
+                                data-delete-action="<?= url('/admin/users/' . $u['id'] . '/delete') ?>"
+                                data-delete-user="<?= e($u['username']) ?>"
+                                data-delete-topics="<?= (int)($u['topics_count'] ?? 0) ?>"
+                                data-delete-posts="<?= (int)($u['posts_count'] ?? 0) ?>">Удалить</button>
                     </div>
                 <?php endif; ?>
             </td>
@@ -92,3 +97,5 @@
 <p class="p-4 text-xs/5 text-black/50">Действия над собственным аккаунтом запрещены — защита от случайной потери доступа. «Анонимизировать» обезличивает данные, сохраняя контент; «Удалить с контентом» каскадно убирает темы и сообщения (тела в корзине 7 дней).</p>
 
 <?= \App\Core\View::partial('partials/admin/role-modal', ['roles' => $roles]) ?>
+
+<?= \App\Core\View::partial('partials/admin/delete-modal') ?>
