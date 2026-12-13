@@ -53,6 +53,8 @@ $categories = [
              'description' => 'SMTP для писем активации и восстановления, тестовая отправка.'],
             ['url' => '/admin/cron', 'title' => 'Диспетчер задач', 'icon' => 'fa-list-check', 'can' => 'admin.access',
              'description' => 'Очередь задач, расписание проходов и ручной запуск псевдо-cron.'],
+            ['url' => '/admin/backup', 'title' => 'Резервное копирование', 'icon' => 'fa-database', 'can' => 'admin.access',
+             'description' => 'Включение бэкапов, период и число копий, состав данных, ручной запуск.'],
         ],
     ],
 ];
