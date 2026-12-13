@@ -9,12 +9,25 @@ namespace App\Core;
  *
  * v3: запись кэша без fsync; GC из cron; opcache_invalidate при удалении.
  * v3.4: per-request счётчики hit/miss для наблюдаемости (агрегируются Profiler).
+ * v4 (file/php): ключи хранятся не по отдельному файлу на ключ, а в фиксированном
+ * наборе шард-файлов cache/b/{0..N-1} (карта ключ → [срок, значение]). Это убирает
+ * лавинообразный рост числа файлов от версионных ключей (slice/logbase/logsorted
+ * плодили файл на каждую версию): сколько бы ни было ключей/версий, файлов ровно
+ * FILE_SHARDS. Просроченные записи выметает GC. APCu не меняется (TTL+LRU сами).
  */
 final class Cache
 {
+    /** Шард-файлов файлового кэша: фиксированный потолок числа файлов. */
+    private const FILE_SHARDS = 16;
+    /** Срок жизни записи файлового кэша, секунд (как TTL APCu). */
+    private const ENTRY_TTL = 600;
+
     private static array $local = [];
     private static ?string $driver = null;
     private static ?string $prefix = null;
+
+    /** @var array<int, array<string, array{0:int,1:array}>> per-request карты шардов */
+    private static array $buckets = [];
 
     private static int $hits = 0;
     private static int $misses = 0;
@@ -66,8 +79,13 @@ final class Cache
         }
 
         $driver = self::driver();
-        $value = $driver === 'apcu' ? self::apcuGet($key)
-            : ($driver === 'php' ? self::phpGet($key) : self::fileGet($key));
+        if ($driver === 'apcu') {
+            $value = self::apcuGet($key);
+        } else {
+            $map = self::loadBucket(self::shardFor($key));
+            $entry = $map[$key] ?? null;
+            $value = (is_array($entry) && (int)$entry[0] > time()) ? $entry[1] : null;
+        }
 
         if ($value === null) {
             self::$misses++;
@@ -83,9 +101,14 @@ final class Cache
         if (!is_array($value)) return;
 
         $driver = self::driver();
-        if ($driver === 'apcu') { apcu_store($key, $value, 600); return; }
-        if ($driver === 'php') { self::phpSet($key, $value); return; }
-        self::fileSet($key, $value);
+        if ($driver === 'apcu') { apcu_store($key, $value, self::ENTRY_TTL); return; }
+
+        $shard = self::shardFor($key);
+        FileDB::withLock(self::bucketRel($shard), static function () use ($shard, $key, $value): void {
+            $map = self::loadBucket($shard, true);
+            $map[$key] = [time() + self::ENTRY_TTL, $value];
+            self::writeBucket($shard, $map);
+        });
     }
 
     public static function forget(string $key): void
@@ -94,11 +117,13 @@ final class Cache
 
         if (self::driver() === 'apcu') { apcu_delete($key); return; }
 
-        $file = self::cacheFile($key, self::driver() === 'php' ? 'php' : 'ser');
-        if (is_file($file)) {
-            @unlink($file);
-            if (function_exists('opcache_invalidate')) @opcache_invalidate($file, true);
-        }
+        $shard = self::shardFor($key);
+        FileDB::withLock(self::bucketRel($shard), static function () use ($shard, $key): void {
+            $map = self::loadBucket($shard, true);
+            if (!array_key_exists($key, $map)) return;
+            unset($map[$key]);
+            self::writeBucket($shard, $map);
+        });
     }
 
     public static function purgeLocal(string $prefix): void
@@ -124,17 +149,25 @@ final class Cache
     public static function gc(bool $force = false): void
     {
         if (!$force && random_int(1, 100) !== 1) return;
-        // Инкрементально (#1): per-file работа ограничена бюджетом вызова.
-        $done = FileDB::gcFlatIncremental(
-            'cache',
-            ['*.php', '*.ser', '*.tmp', 'g/*/*.php', 'g/*/*.ser', 'g/*/*.tmp'],
-            time() - 3600,
-            'cron/gc_cache_state'
-        );
-        if ($done) {
-            foreach (glob(STORAGE_PATH . '/cache/g/*', GLOB_ONLYDIR) ?: [] as $g) {
-                @rmdir($g); // пустые группы — убираем; непустые останутся
-            }
+
+        if (self::driver() === 'apcu') return; // TTL+LRU сами
+
+        $now = time();
+        for ($shard = 0; $shard < self::FILE_SHARDS; $shard++) {
+            FileDB::withLock(self::bucketRel($shard), static function () use ($shard, $now): void {
+                $map = self::loadBucket($shard, true);
+                $kept = [];
+                $changed = false;
+                foreach ($map as $k => $entry) {
+                    if (is_array($entry) && (int)$entry[0] > $now) $kept[$k] = $entry;
+                    else $changed = true;
+                }
+                if ($changed) self::writeBucket($shard, $kept);
+            });
+        }
+        // Восстановимый кэш рендера — отдельными файлами на тему; чистим по давности.
+        foreach (glob(STORAGE_PATH . '/cache/render_*.ser') ?: [] as $file) {
+            if ((int)@filemtime($file) < $now - 7 * 86400) @unlink($file);
         }
     }
 
@@ -147,51 +180,54 @@ final class Cache
         return $ok && is_array($value) ? $value : null;
     }
 
-    private static function phpGet(string $key): ?array
+    private static function shardFor(string $key): int
     {
-        $file = self::cacheFile($key, 'php');
-        if (!is_file($file)) return null;
-        $value = @include $file;
-        return is_array($value) ? $value : null;
+        return crc32($key) % self::FILE_SHARDS;
     }
 
-    private static function phpSet(string $key, array $value): void
+    private static function bucketRel(int $shard): string
     {
-        $file = self::cacheFile($key, 'php');
-        FileDB::atomicWrite($file, "<?php return " . var_export($value, true) . ";\n", false);
-        if (function_exists('opcache_invalidate')) @opcache_invalidate($file, true);
+        return 'cache/b/' . $shard . (self::driver() === 'php' ? '.php' : '.ser');
     }
 
-    private static function fileGet(string $key): ?array
+    /** @return array<string, array{0:int,1:array}> */
+    private static function loadBucket(int $shard, bool $fresh = false): array
     {
-        $file = self::cacheFile($key, 'ser');
-        if (!is_file($file)) return null;
-        $raw = @file_get_contents($file);
-        if ($raw === false) return null;
-        $value = @unserialize($raw, ['allowed_classes' => false]);
-        return is_array($value) ? $value : null;
-    }
+        if (!$fresh && isset(self::$buckets[$shard])) return self::$buckets[$shard];
 
-    private static function fileSet(string $key, array $value): void
-    {
-        $file = self::cacheFile($key, 'ser');
-        FileDB::atomicWrite($file, serialize($value), false);
-    }
-
-    private static function cacheFile(string $key, string $ext): string
-    {
-        $group = self::groupForKey($key);
-        if ($group !== '') {
-            return self::groupDir($group) . '/' . sha1($key) . '.' . $ext;
+        $file = STORAGE_PATH . '/' . self::bucketRel($shard);
+        $map = [];
+        if (is_file($file)) {
+            if (self::driver() === 'php') {
+                $value = @include $file;
+                if (is_array($value)) $map = $value;
+            } else {
+                $raw = @file_get_contents($file);
+                if ($raw !== false) {
+                    $value = @unserialize($raw, ['allowed_classes' => false]);
+                    if (is_array($value)) $map = $value;
+                }
+            }
         }
-        return STORAGE_PATH . '/cache/' . sha1($key) . '.' . $ext;
+        return self::$buckets[$shard] = $map;
+    }
+
+    private static function writeBucket(int $shard, array $map): void
+    {
+        self::$buckets[$shard] = $map;
+        $file = STORAGE_PATH . '/' . self::bucketRel($shard);
+        if (self::driver() === 'php') {
+            FileDB::atomicWrite($file, "<?php return " . var_export($map, true) . ";\n", false);
+            if (function_exists('opcache_invalidate')) @opcache_invalidate($file, true);
+        } else {
+            FileDB::atomicWrite($file, serialize($map), false);
+        }
     }
 
     /**
      * Группа производного кэша по структуре ключа (#8): версионные ключи
-     * журналов/агрегатов кладём в подкаталог группы, чтобы при записи владельца
-     * удалять весь мусор группы сразу (forgetGroup), а не копить до часового GC.
-     * Плоские ключи (json-записи, http, unread) остаются как были.
+     * журналов/агрегатов помечаются группой, чтобы при записи владельца
+     * удалять весь мусор группы сразу (forgetGroup), а не копить до GC.
      */
     private static function groupForKey(string $key): string
     {
@@ -211,24 +247,23 @@ final class Cache
         return '';
     }
 
-    private static function groupDir(string $group): string
-    {
-        return STORAGE_PATH . '/cache/g/' . sha1($group);
-    }
-
-    /** Удалить все кэш-файлы группы (при записи владельца). APCu: TTL+LRU сами. */
+    /** Удалить все записи группы (при записи владельца). APCu: TTL+LRU сами. */
     public static function forgetGroup(string $group): void
     {
-        if (self::driver() === 'apcu') return;
-        $dir = self::groupDir($group);
-        if (!is_dir($dir)) return;
-        foreach (glob($dir . '/*') ?: [] as $file) {
-            if (!is_file($file)) continue;
-            @unlink($file);
-            if (str_ends_with($file, '.php') && function_exists('opcache_invalidate')) {
-                @opcache_invalidate($file, true);
-            }
+        // per-request мемо группы тоже сбрасываем (иначе get вернёт устаревшее)
+        foreach (self::$local as $k => $_) {
+            if (self::groupForKey((string)$k) === $group) unset(self::$local[$k]);
         }
-        @rmdir($dir);
+        if (self::driver() === 'apcu') return;
+        for ($shard = 0; $shard < self::FILE_SHARDS; $shard++) {
+            FileDB::withLock(self::bucketRel($shard), static function () use ($shard, $group): void {
+                $map = self::loadBucket($shard, true);
+                $changed = false;
+                foreach ($map as $k => $_) {
+                    if (self::groupForKey((string)$k) === $group) { unset($map[$k]); $changed = true; }
+                }
+                if ($changed) self::writeBucket($shard, $map);
+            });
+        }
     }
 }

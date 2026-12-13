@@ -63,7 +63,11 @@ final class FileDB
      */
     private static function lockPathFor(string $file): string
     {
-        if (str_ends_with($file, '.md') || str_ends_with($file, '.html')) {
+        // Массовые leaf-файлы (.md/.html) и весь cache/ (шарды кэша, кэш рендера)
+        // блокируются из ограниченного пула (256), а не сайдкаром рядом с данными:
+        // иначе 2 inode на каждый файл и раздувание cache/ служебными .lock.
+        if (str_ends_with($file, '.md') || str_ends_with($file, '.html')
+            || str_starts_with($file, STORAGE_PATH . '/cache/')) {
             return STORAGE_PATH . '/locks/' . substr(sha1($file), 0, 2) . '.lock';
         }
         return $file . '.lock';
