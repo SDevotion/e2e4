@@ -108,6 +108,7 @@ final class UserController extends BaseController
      * личные данные обезличиваются, аккаунт блокируется). Опция purge —
      * каскадное удаление вместе с контентом (для спамеров); тела уезжают
      * в корзину на 7 дней (мягкое удаление), итог каскада пишет user.purge.
+     * Модалка шлёт fetch с XHR — formRedirect/formFail отдают JSON; без JS — редирект.
      */
     public function delete(string $id): void
     {
@@ -132,13 +133,12 @@ final class UserController extends BaseController
                 ['user_id' => (int)$user['id']]
             );
             Session::flash('success', 'Пользователь ' . $user['username'] . ' удалён вместе с темами и сообщениями (тела в корзине 7 дней).');
-            redirect('/admin/users');
+            $this->formRedirect('/admin/users');
         }
 
         // По умолчанию — анонимизация: контент сохраняется, данные обезличиваются.
         if (!User::anonymize((int)$user['id'])) {
-            Session::flash('error', 'Не удалось анонимизировать пользователя.');
-            redirect('/admin/users');
+            $this->formFail(['Не удалось анонимизировать пользователя.'], [], '/admin/users');
         }
         ModerationLog::add(
             'user.anonymize',
@@ -153,7 +153,7 @@ final class UserController extends BaseController
             ['user_id' => (int)$user['id']]
         );
         Session::flash('success', 'Пользователь ' . $user['username'] . ' анонимизирован: контент сохранён, данные обезличены.');
-        redirect('/admin/users');
+        $this->formRedirect('/admin/users');
     }
 
     private function findTarget(string $id): array
