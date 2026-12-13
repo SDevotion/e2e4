@@ -15,13 +15,12 @@ use App\Models\User;
 /**
  * Вход и регистрация.
  *
- * Основные формы живут в модальных окнах (partials/auth/modals.php, ui.js):
+ * Формы живут только в модальных окнах (partials/auth/modals.php, ui.js):
  * запрос уходит fetch'ем с X-Requested-With, ошибки возвращаются JSON'ом
  * и показываются в окне, успех — переход по адресу из ответа. Вход
- * неактивированного аккаунта и регистрация с почтовой активацией не
- * редиректят на /activate, а переключают на окно активации (switch).
- * Страницы /login и /register остались запасным путём без JS: обычная
- * отправка формы работает по-прежнему через flash + редирект.
+ * неактивированного аккаунта и регистрация с почтовой активацией
+ * переключают на окно активации (switch). Страницы /login и /register —
+ * точки входа: ui.js открывает на них окно сразу (JS обязателен).
  */
 final class AuthController extends Controller
 {
@@ -40,7 +39,7 @@ final class AuthController extends Controller
         $password = Request::input('password');
 
         if ($username === '' || $password === '') {
-            $this->formFail(['Заполните все поля.'], ['username' => $username], '/login');
+            $this->formFail(['Заполните все поля.'], ['username' => $username]);
         }
 
         // Лимит на конкретный аккаунт: IP-лимит обходится распределённым ботнетом,
@@ -50,20 +49,19 @@ final class AuthController extends Controller
 
         $user = User::findByName($username);
         if (!$user || !password_verify($password, $user['password_hash'])) {
-            $this->formFail(['Неверное имя пользователя или пароль.'], ['username' => $username], '/login');
+            $this->formFail(['Неверное имя пользователя или пароль.'], ['username' => $username]);
         }
 
         if (!empty($user['is_blocked'])) {
-            $this->formFail(['Аккаунт заблокирован администрацией.'], [], '/login');
+            $this->formFail(['Аккаунт заблокирован администрацией.']);
         }
 
         if (!User::isActivated($user)) {
             // Пароль верный — это владелец аккаунта, можно подсказать его e-mail.
-            // Модалка переключится на окно активации; без JS — редирект на /activate.
+            // Модалка переключится на окно активации.
             $this->formNotice(
                 'Аккаунт не активирован. Перейдите по ссылке из письма или запросите новое письмо активации.',
                 false,
-                '/activate',
                 ['email' => (string)$user['email']],
                 'activate'
             );
@@ -103,7 +101,7 @@ final class AuthController extends Controller
         if (!$errors && User::findByEmail($email))      $errors[] = 'Этот e-mail уже зарегистрирован.';
 
         if ($errors) {
-            $this->formFail($errors, ['username' => $username, 'email' => $email], '/register');
+            $this->formFail($errors, ['username' => $username, 'email' => $email]);
         }
 
         // Метод регистрации из настроек: полноценный требует активации по e-mail
@@ -131,9 +129,8 @@ final class AuthController extends Controller
             $message = 'Аккаунт создан, но письмо отправить не удалось. Запросите письмо активации повторно чуть позже или обратитесь к администрации.';
             $ok = false;
         }
-        // Модалка переключится на окно активации с подставленным e-mail;
-        // без JS — flash + редирект на /activate.
-        $this->formNotice($message, $ok, '/activate', ['email' => $email], 'activate');
+        // Модалка переключится на окно активации с подставленным e-mail.
+        $this->formNotice($message, $ok, ['email' => $email], 'activate');
     }
 
     public function logout(): void

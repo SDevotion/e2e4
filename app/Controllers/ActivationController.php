@@ -16,8 +16,8 @@ use App\Models\User;
 /**
  * Активация аккаунта по e-mail: после регистрации уходит письмо со ссылкой,
  * переход по ссылке активирует аккаунт и выполняет вход.
- * Повторная отправка письма — в модальном окне активации (или на /activate без JS):
- * запрос из модалки получает JSON-уведомление, без JS — flash + редирект.
+ * Повторная отправка письма — в модальном окне активации (страница /activate
+ * открывает его сразу): контроллер отвечает JSON-уведомлением, JS обязателен.
  *
  * v3.8: письмо ставится в очередь (Mailer::queue) — SMTP не блокирует запрос.
  */
@@ -36,12 +36,12 @@ final class ActivationController extends Controller
 
         $email = trim(Request::input('email'));
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            $this->formFail(['Некорректный e-mail.'], ['email' => $email], '/activate');
+            $this->formFail(['Некорректный e-mail.'], ['email' => $email]);
         }
 
         $settings = Settings::mail();
         if (!Settings::mailReady($settings)) {
-            $this->formFail(['Отправка писем временно недоступна: почтовый сервер не настроен администрацией.'], [], '/activate');
+            $this->formFail(['Отправка писем временно недоступна: почтовый сервер не настроен администрацией.']);
         }
 
         $user = User::findByEmail($email);
@@ -54,7 +54,7 @@ final class ActivationController extends Controller
         }
 
         // Одинаковый ответ в любом случае — без перебора зарегистрированных адресов
-        $this->formNotice('Если этот e-mail зарегистрирован и ждёт активации, мы отправили письмо со ссылкой. Ссылка действует 3 дня. Не забудьте проверить папку «Спам».', true, '/activate');
+        $this->formNotice('Если этот e-mail зарегистрирован и ждёт активации, мы отправили письмо со ссылкой. Ссылка действует 3 дня. Не забудьте проверить папку «Спам».', true);
     }
 
     public function activate(string $token): void

@@ -17,10 +17,11 @@ use App\Models\User;
  * Подача жалоб пользователями: на тему, на сообщение, на пользователя.
  * Доступна при праве report.create (кроме жалоб на себя).
  *
- * Форма живёт в модальном окне (partials/report/modal.php, ui.js): запрос
- * из модалки (X-Requested-With) получает JSON — ошибки показываются в окне,
- * успех — уведомление «Жалоба отправлена» прямо в окне. Без JS ссылки ведут
- * на запасные страницы /report/..., работающие через flash + редирект.
+ * Форма живёт только в модальном окне (partials/report/modal.php, ui.js):
+ * контроллер отвечает JSON — ошибки показываются в окне, успех —
+ * уведомление «Жалоба отправлена» прямо в окне. Страницы /report/... —
+ * точки входа: ui.js открывает на них окно сразу с готовой формой
+ * (JS обязателен).
  */
 final class ReportController extends Controller
 {
@@ -44,15 +45,10 @@ final class ReportController extends Controller
             redirect($target['back_url']);
         }
 
-        $actionUrl = $this->actionUrl($type, $targetId, $topicId);
         $this->view('report/form', [
-            'title'       => 'Жалоба',
-            'typeLabel'   => Report::TYPES[$type],
-            'targetTitle' => $target['title'],
-            'actionUrl'   => $actionUrl,
-            'backUrl'     => $target['back_url'],
-            // Для модального окна в каркасе (автооткрытие на запасной странице)
-            'reportAction'  => $actionUrl,
+            'title' => 'Жалоба',
+            // Окно в каркасе открывается сразу (data-report-page) с готовой формой
+            'reportAction'  => $this->actionUrl($type, $targetId, $topicId),
             'reportContext' => $type === 'post'
                 ? $target['title']
                 : Report::TYPES[$type] . ' — «' . $target['title'] . '»',
@@ -68,23 +64,22 @@ final class ReportController extends Controller
         if ($target === null) $this->abort(404, 'Объект жалобы не найден.');
 
         if ((int)$target['owner_id'] === Auth::id()) {
-            $this->formFail(['Нельзя пожаловаться на собственный контент.'], [], $target['back_url']);
+            $this->formFail(['Нельзя пожаловаться на собственный контент.']);
         }
 
         $reason = trim(Request::text('reason'));
-        $actionUrl = $this->actionUrl($type, $targetId, $topicId);
 
         // Раньше невалидный UTF-8 в причине приводил к молчаливой потере жалобы
         if (Request::invalidText() !== []) {
-            $this->formFail([self::ENCODING_ERROR], ['reason' => $reason], $actionUrl);
+            $this->formFail([self::ENCODING_ERROR], ['reason' => $reason]);
         }
 
         if (mb_strlen($reason) < 2 || mb_strlen($reason) > Report::MAX_REASON) {
-            $this->formFail(['Опишите причину жалобы: от 2 до ' . Report::MAX_REASON . ' символов.'], ['reason' => $reason], $actionUrl);
+            $this->formFail(['Опишите причину жалобы: от 2 до ' . Report::MAX_REASON . ' символов.'], ['reason' => $reason]);
         }
 
         if (Report::hasOpen(Auth::id(), $type, $targetId, $topicId)) {
-            $this->formFail(['Вы уже отправляли жалобу на этот объект — она ещё на рассмотрении.'], [], $target['back_url']);
+            $this->formFail(['Вы уже отправляли жалобу на этот объект — она ещё на рассмотрении.']);
         }
 
         $user = Auth::user();
@@ -106,8 +101,8 @@ final class ReportController extends Controller
             $topicId
         );
 
-        // Модалка покажет уведомление сама; без JS — flash + редирект назад
-        $this->formNotice('Жалоба отправлена. Модераторы рассмотрят её.', true, $target['back_url']);
+        // Модалка покажет уведомление сама
+        $this->formNotice('Жалоба отправлена. Модераторы рассмотрят её.', true);
     }
 
     /** Снапшот объекта жалобы: название, владелец, ссылка возврата; null если объект не найден */
