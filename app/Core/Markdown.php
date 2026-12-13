@@ -5,87 +5,36 @@ namespace App\Core;
 
 /**
  * Мини-Markdown. HTML экранируется ДО разбора — безопасно по построению.
- * renderFile() кэширует результат в .html рядом с .md.
  *
- * v3: сначала проверяем .html-кэш (по stat-версии .md), и только при промахе
- * читаем тело .md и рендерим. Тёплая страница не читает 15 тел сообщений.
- * Запись .html — без fsync (восстановимый кэш).
+ * Тела сообщений хранятся в журналах (Post), поэтому рендер идёт из строки
+ * в памяти: toHtml() — полный HTML, excerpt() — ограниченное по длине превью
+ * для ленты. Файловых кэшей .html/.prev больше нет: тела и так читаются одним
+ * журналом на тему, а гостей закрывает HttpCache/micro-cache.
  *
  * v4: улучшен парсинг цитат.
  * v5: списки получают Tailwind-классы маркеров.
- * v5 (perf): excerptFile() — ограниченное по длине HTML-превью для ленты (.prev).
  */
 final class Markdown
 {
-    public static function renderFile(string $relativeMd): string
-    {
-        $relativeHtml = preg_replace('/\.md$/', '.html', $relativeMd);
-        $mdFile = STORAGE_PATH . '/' . ltrim($relativeMd, '/');
-
-        $version = Cache::fileVersion($mdFile);
-        $marker = $version !== null ? '<!--src:' . $version . '-->' : null;
-
-        // Сначала кэш: .md НЕ читаем, если .html актуален.
-        if ($marker !== null) {
-            $cached = FileDB::get($relativeHtml);
-            if ($cached !== null && str_starts_with($cached, $marker)) {
-                return substr($cached, strlen($marker));
-            }
-        }
-
-        $source = FileDB::get($relativeMd);
-        if ($source === null) return '';
-
-        $html = self::toHtml($source);
-
-        if ($marker !== null && Cache::fileVersion($mdFile) === $version) {
-            FileDB::put($relativeHtml, $marker . $html, false);
-        }
-        return $html;
-    }
-
     /**
      * Превью сообщения для ленты: HTML с форматированием, но ограниченное по
-     * длине. Раньше карточка вставляла ПОЛНЫЙ HTML (до 20k символов, обрезка
-     * только CSS) — это раздувало страницу/кэш/трафик. Теперь длинные сообщения
-     * рендерятся из фрагмента исходника (~600 символов), короткие — целиком.
-     * Кэш .prev рядом с .md по stat-версии: тёплая лента не читает тела .md.
+     * длине. Длинные сообщения рендерятся из фрагмента исходника (~600 символов)
+     * на границе абзаца/строки/слова, короткие — целиком. Пустое тело — ''.
      */
-    public static function excerptFile(string $relativeMd, int $limit = 600): string
+    public static function excerpt(string $body, int $limit = 600): string
     {
-        $relativePrev = preg_replace('/\.md$/', '.prev', $relativeMd);
-        $mdFile = STORAGE_PATH . '/' . ltrim($relativeMd, '/');
+        if ($body === '') return '';
 
-        $version = Cache::fileVersion($mdFile);
-        $marker = $version !== null ? '<!--src:' . $version . '-->' : null;
-
-        if ($marker !== null) {
-            $cached = FileDB::get($relativePrev);
-            if ($cached !== null && str_starts_with($cached, $marker)) {
-                return substr($cached, strlen($marker));
-            }
-        }
-
-        $source = FileDB::get($relativeMd);
-        if ($source === null) return '';
-
-        // Длинное сообщение — берём фрагмент на границе абзаца/строки/слова,
-        // чтобы не резать синтаксис посередине; короткое — целиком.
-        if (mb_strlen($source) > $limit) {
-            $frag = mb_substr($source, 0, $limit);
+        if (mb_strlen($body) > $limit) {
+            $frag = mb_substr($body, 0, $limit);
             $cut = mb_strrpos($frag, "\n\n");
             if ($cut === false || $cut < $limit * 0.5) $cut = mb_strrpos($frag, "\n");
             if ($cut === false || $cut < $limit * 0.5) $cut = mb_strrpos($frag, ' ');
             if ($cut !== false && $cut > 0) $frag = mb_substr($frag, 0, $cut);
-            $source = $frag;
+            $body = $frag;
         }
 
-        $html = self::toHtml($source);
-
-        if ($marker !== null && Cache::fileVersion($mdFile) === $version) {
-            FileDB::put($relativePrev, $marker . $html, false);
-        }
-        return $html;
+        return self::toHtml($body);
     }
 
     public static function toHtml(string $text): string
