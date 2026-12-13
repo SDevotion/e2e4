@@ -6,28 +6,51 @@ namespace App\Models;
 use App\Core\FileDB;
 
 /**
- * Снапшоты перезаписываемого текста: storage/revisions/post_{topic}_{post}/….md.
- * Лежит вне trash/ — не вычищается GC и попадает в ежедневный бэкап.
+ * Снапшоты перезаписываемого текста: журнал revisions/post_{topic}_{post}.jsonl.
+ * Одна запись на версию ({id, file, body, editor_id, created_at}; tombstone
+ * {id, deleted:true}) — один файл на сообщение вместо отдельного .md на каждую
+ * версию. Лежит вне trash/ — не вычищается GC и попадает в ежедневный бэкап.
  * Сбой снапшота не должен ронять правку: error_log + null.
  *
  * v2: снапшот при ЛЮБОЙ правке (и своей, и чужой); история и откат.
- * Имя файла начинается с сортируемой отметки времени (секунды + микросекунды),
- * поэтому лексикографический порядок = хронологический даже в пределах секунды.
- * Храним не более MAX_PER_POST последних версий на сообщение.
+ * v3 (журнал): id — монотонная микросекундная отметка (уникальна, порядок =
+ * хронология); публичный токен версии file сохраняет прежний формат имени.
+ * Храним не более MAX_PER_POST последних версий на сообщение (prune + компакция).
  */
 final class ContentRevision
 {
     public const MAX_PER_POST = 20;
 
+    private const FILE_RE = '/^\d{8}_\d{6}_\d{6}_\d+_[0-9a-f]+\.md$/';
+
+    private static function log(int $topicId, int $postId): string
+    {
+        return 'revisions/post_' . $topicId . '_' . $postId;
+    }
+
     public static function savePostBody(int $topicId, int $postId, string $body, int $editorId): ?string
     {
-        $rel = 'revisions/post_' . $topicId . '_' . $postId . '/'
-            . self::stamp() . '_' . $editorId . '_' . bin2hex(random_bytes(3)) . '.md';
+        $log  = self::log($topicId, $postId);
+        $file = self::stamp() . '_' . $editorId . '_' . bin2hex(random_bytes(3)) . '.md';
 
         try {
-            FileDB::putNew($rel, $body);
-            self::prune($topicId, $postId);
-            return $rel;
+            return FileDB::withLock($log . '.jsonl', function () use ($log, $file, $body, $editorId): string {
+                // Монотонный уникальный id: микросекунды, но не меньше уже живых + 1
+                // (защита от двух снапшотов в одну микросекунду под блокировкой).
+                $id = (int) round(microtime(true) * 1e6);
+                foreach (FileDB::logRead($log) as $row) {
+                    if ((int)$row['id'] >= $id) $id = (int)$row['id'] + 1;
+                }
+                FileDB::logAppend($log, [
+                    'id'         => $id,
+                    'file'       => $file,
+                    'body'       => $body,
+                    'editor_id'  => $editorId,
+                    'created_at' => time(),
+                ]);
+                self::prune($log);
+                return $file;
+            });
         } catch (\Throwable $e) {
             error_log('[ContentRevision] снапшот не сохранён: ' . $e->getMessage());
             return null;
@@ -47,51 +70,58 @@ final class ContentRevision
      */
     public static function forPost(int $topicId, int $postId): array
     {
-        $dir = 'revisions/post_' . $topicId . '_' . $postId;
         $out = [];
-        foreach (glob(STORAGE_PATH . '/' . $dir . '/*.md') ?: [] as $path) {
-            $file = basename($path);
-            if (!preg_match('/^(\d{8}_\d{6})_\d{6}_(\d+)_([0-9a-f]+)\.md$/', $file, $m)) continue;
-            $dt = \DateTimeImmutable::createFromFormat('Ymd_His', $m[1]);
+        foreach (FileDB::logRead(self::log($topicId, $postId)) as $row) {
             $out[] = [
-                'file'       => $file,
-                'created_at' => $dt ? $dt->getTimestamp() : 0,
-                'editor_id'  => (int)$m[2],
-                'body'       => FileDB::get($dir . '/' . $file) ?? '',
+                'file'       => (string)($row['file'] ?? ''),
+                'created_at' => (int)($row['created_at'] ?? 0),
+                'editor_id'  => (int)($row['editor_id'] ?? 0),
+                'body'       => (string)($row['body'] ?? ''),
             ];
         }
-        // имя начинается с сортируемой отметки времени — strcmp desc = свежие сверху
+        // file начинается с сортируемой отметки времени — strcmp desc = свежие сверху
         usort($out, static fn (array $a, array $b): int => strcmp($b['file'], $a['file']));
         return $out;
     }
 
-    /** Тело конкретной версии; null — если имя некорректно или файла нет. */
+    /** Тело конкретной версии; null — если имя некорректно или версии нет. */
     public static function get(int $topicId, int $postId, string $file): ?string
     {
-        if (!preg_match('/^\d{8}_\d{6}_\d{6}_\d+_[0-9a-f]+\.md$/', $file)) return null;
-        return FileDB::get('revisions/post_' . $topicId . '_' . $postId . '/' . $file);
+        if (!preg_match(self::FILE_RE, $file)) return null;
+        foreach (FileDB::logRead(self::log($topicId, $postId)) as $row) {
+            if (($row['file'] ?? '') === $file) return (string)($row['body'] ?? '');
+        }
+        return null;
     }
 
     /**
      * Удалить конкретную версию (откат «съедает» восстановленную версию из
      * истории, чтобы она не дублировалась с текущим сообщением). Имя строго
-     * валидируется — путь ограничен каталогом ревизий этого сообщения.
+     * валидируется; удаление — tombstone в журнале этого сообщения.
      */
     public static function delete(int $topicId, int $postId, string $file): bool
     {
-        if (!preg_match('/^\d{8}_\d{6}_\d{6}_\d+_[0-9a-f]+\.md$/', $file)) return false;
-        return FileDB::deleteFile('revisions/post_' . $topicId . '_' . $postId . '/' . $file);
+        if (!preg_match(self::FILE_RE, $file)) return false;
+        $log = self::log($topicId, $postId);
+        foreach (FileDB::logRead($log) as $row) {
+            if (($row['file'] ?? '') === $file) {
+                FileDB::logAppend($log, ['id' => (int)$row['id'], 'deleted' => true]);
+                return true;
+            }
+        }
+        return false;
     }
 
-    /** Не более MAX_PER_POST версий: имя начинается с отметки времени, sort = хронология. */
-    private static function prune(int $topicId, int $postId): void
+    /** Не более MAX_PER_POST версий: id монотонен, старые — с наименьшим id. */
+    private static function prune(string $log): void
     {
-        $dir = STORAGE_PATH . '/revisions/post_' . $topicId . '_' . $postId;
-        $files = glob($dir . '/*.md') ?: [];
-        if (count($files) <= self::MAX_PER_POST) return;
-        sort($files);
-        foreach (array_slice($files, 0, count($files) - self::MAX_PER_POST) as $old) {
-            @unlink($old);
+        $rows = FileDB::logRead($log);
+        if (count($rows) <= self::MAX_PER_POST) return;
+
+        usort($rows, static fn (array $a, array $b): int => (int)$a['id'] <=> (int)$b['id']);
+        foreach (array_slice($rows, 0, count($rows) - self::MAX_PER_POST) as $old) {
+            FileDB::logAppend($log, ['id' => (int)$old['id'], 'deleted' => true]);
         }
+        FileDB::compactLog($log); // убираем tombstone — журнал остаётся ≤ MAX_PER_POST строк
     }
 }

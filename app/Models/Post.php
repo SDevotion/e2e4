@@ -10,11 +10,15 @@ use App\Core\Paginator;
 /**
  * Сообщения: append-only журнал метаданных + append-only журнал тел.
  *
- * Тела хранятся в журнале posts/bodies_{topicId}.jsonl ({id, body}; tombstone
- * {id, deleted:true}) — по одному файлу на тему вместо отдельного .md на каждое
- * сообщение. Это убирает раздувание ФС (каждый мелкий .md занимал целый блок)
- * и даёт тёплой странице одно чтение журнала вместо десятков файлов. Семантика
- * журнала (last-wins по id, tombstone, авто-компакция) — общая с метаданными.
+ * Тела хранятся в журналах posts/bodies_{topicId}_{chunk}.jsonl ({id, body};
+ * tombstone {id, deleted:true}) — чанк по BODY_CHUNK сообщений на файл. Это
+ * убирает раздувание ФС (каждый мелкий .md занимал целый блок) и ограничивает
+ * чтение: страница из PER_PAGE сообщений задевает максимум два чанка, а не
+ * весь журнал горячей темы. Семантика журнала (last-wins по id, tombstone,
+ * авто-компакция) — общая с метаданными.
+ *
+ * Legacy: единый журнал posts/bodies_{topicId}.jsonl (до чанкования)
+ * прозрачно разбивается на чанки при первом обращении (ensureChunked).
  *
  * v3: мемоизация отсортированных rows().
  * v6: удаление — мягкое: тело уезжает в trash/post_{topic}_{post}/ (7 дней),
@@ -25,6 +29,9 @@ final class Post
 {
     public const MAX_BODY = 20000;
 
+    /** Сообщений в одном чанке журнала тел. >= PER_PAGE: страница задевает ≤ 2 чанков. */
+    public const BODY_CHUNK = 256;
+
     public static function maxBody(): int
     {
         return Settings::posts()['max_length'];
@@ -33,12 +40,14 @@ final class Post
     /** @var array<int, array> отсортированные строки по topicId (на запрос) */
     private static array $sorted = [];
 
-    /** @var array<int, array<int, string>> карта тел postId => body по topicId (на запрос) */
+    /** @var array<int, array<int, array<int, string>>> тела: topicId => chunk => postId => body (на запрос) */
     private static array $bodyMap = [];
 
     private static function log(int $topicId): string { return 'posts/topic_' . $topicId; }
     private static function meta(int $topicId): string { return 'posts/meta_' . $topicId; }
-    private static function bodies(int $topicId): string { return 'posts/bodies_' . $topicId; }
+    private static function legacyBodies(int $topicId): string { return 'posts/bodies_' . $topicId; }
+    private static function chunkOf(int $postId): int { return intdiv(max(1, $postId) - 1, self::BODY_CHUNK); }
+    private static function bodiesChunk(int $topicId, int $chunk): string { return 'posts/bodies_' . $topicId . '_' . $chunk; }
     private static function trashDir(int $topicId, int $postId): string { return 'trash/post_' . $topicId . '_' . $postId; }
 
     /** Сброс per-request мемоизации темы (метаданные + тела). */
@@ -48,24 +57,47 @@ final class Post
     }
 
     /**
-     * Карта тел темы. logRead() сам кэширует инкрементальный разбор журнала
-     * (по inode+size) и мемоизирует результат на запрос; здесь строим id => body.
-     * @return array<int, string>
+     * Legacy-журнал тел (до чанкования) прозрачно разбивается на чанки при
+     * первом обращении. Идемпотентно: после переноса legacy-файла нет, и
+     * проверка сводится к одному is_file. Блокировка темы реентерабельна.
      */
-    private static function bodyMap(int $topicId): array
+    private static function ensureChunked(int $topicId): void
     {
-        if (isset(self::$bodyMap[$topicId])) return self::$bodyMap[$topicId];
-        $map = [];
-        foreach (FileDB::logRead(self::bodies($topicId)) as $row) {
-            $map[(int)$row['id']] = (string)($row['body'] ?? '');
-        }
-        return self::$bodyMap[$topicId] = $map;
+        $legacy = STORAGE_PATH . '/posts/bodies_' . $topicId . '.jsonl';
+        if (!is_file($legacy)) return;
+
+        FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $legacy): void {
+            if (!is_file($legacy)) return; // уже разбит другим запросом
+            $byChunk = [];
+            foreach (FileDB::logRead(self::legacyBodies($topicId)) as $row) {
+                $byChunk[self::chunkOf((int)$row['id'])][] = $row;
+            }
+            foreach ($byChunk as $chunk => $rows) {
+                foreach ($rows as $row) {
+                    FileDB::logAppend(self::bodiesChunk($topicId, $chunk), $row);
+                }
+            }
+            FileDB::logDelete(self::legacyBodies($topicId));
+            unset(self::$bodyMap[$topicId]);
+        });
     }
 
-    /** Тело сообщения из журнала; null — если сообщения нет (tombstone/не создано). */
+    /**
+     * Тело сообщения из журнала; null — если сообщения нет (tombstone/не создано).
+     * Читается только чанк, содержащий postId (мемоизация на запрос).
+     */
     public static function bodyGet(int $topicId, int $postId): ?string
     {
-        return self::bodyMap($topicId)[$postId] ?? null;
+        self::ensureChunked($topicId);
+        $chunk = self::chunkOf($postId);
+        if (!isset(self::$bodyMap[$topicId][$chunk])) {
+            $map = [];
+            foreach (FileDB::logRead(self::bodiesChunk($topicId, $chunk)) as $row) {
+                $map[(int)$row['id']] = (string)($row['body'] ?? '');
+            }
+            self::$bodyMap[$topicId][$chunk] = $map;
+        }
+        return self::$bodyMap[$topicId][$chunk][$postId] ?? null;
     }
 
     public static function rows(int $topicId): array
@@ -115,6 +147,7 @@ final class Post
     public static function create(int $topicId, int $authorId, string $body): array
     {
         return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $authorId, $body): array {
+            self::ensureChunked($topicId);
             if (Topic::find($topicId) === null) {
                 throw new \RuntimeException('Тема не найдена: ' . $topicId);
             }
@@ -126,7 +159,7 @@ final class Post
 
             $post = ['id' => $id, 'topic_id' => $topicId, 'author_id' => $authorId, 'created_at' => time()];
 
-            FileDB::logAppend(self::bodies($topicId), ['id' => $id, 'body' => $body]);
+            FileDB::logAppend(self::bodiesChunk($topicId, self::chunkOf($id)), ['id' => $id, 'body' => $body]);
             FileDB::logAppend(self::log($topicId), $post);
             self::forget($topicId);
 
@@ -180,6 +213,7 @@ final class Post
     public static function updateBody(int $topicId, int $postId, int $editorId, string $body): ?array
     {
         return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $postId, $editorId, $body): ?array {
+            self::ensureChunked($topicId);
             $post = self::find($topicId, $postId);
             if (!$post) return null;
 
@@ -187,7 +221,7 @@ final class Post
             $post['updated_at'] = time();
             $post['updated_by'] = $editorId;
 
-            FileDB::logAppend(self::bodies($topicId), ['id' => $postId, 'body' => $body]);
+            FileDB::logAppend(self::bodiesChunk($topicId, self::chunkOf($postId)), ['id' => $postId, 'body' => $body]);
             FileDB::logAppend(self::log($topicId), $post);
             self::forget($topicId);
             // Превью в списке раздела/ленты берётся из тела — обновляем индекс.
@@ -204,6 +238,7 @@ final class Post
     public static function delete(int $topicId, int $postId, ?array &$forgottenReports = null): bool
     {
         return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $postId, &$forgottenReports): bool {
+            self::ensureChunked($topicId);
             $row = null;
             foreach (self::rows($topicId) as $r) {
                 if ((int)$r['id'] === $postId) { $row = $r; break; }
@@ -211,7 +246,7 @@ final class Post
             if ($row === null) return false;
 
             self::moveToTrash($topicId, $postId, $row);
-            FileDB::logAppend(self::bodies($topicId), ['id' => $postId, 'deleted' => true]);
+            FileDB::logAppend(self::bodiesChunk($topicId, self::chunkOf($postId)), ['id' => $postId, 'deleted' => true]);
             FileDB::logAppend(self::log($topicId), ['id' => $postId, 'deleted' => true]);
             self::forget($topicId);
             $forgottenReports = Report::forgetForPost($topicId, $postId);
@@ -226,6 +261,7 @@ final class Post
         if ($set === []) return 0;
 
         return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $set, $authorId, &$forgottenReports): int {
+            self::ensureChunked($topicId);
             $existing = [];
             foreach (self::rows($topicId) as $row) {
                 $id = (int)$row['id'];
@@ -237,7 +273,7 @@ final class Post
 
             foreach ($existing as $id => $row) {
                 self::moveToTrash($topicId, $id, $row);
-                FileDB::logAppend(self::bodies($topicId), ['id' => $id, 'deleted' => true]);
+                FileDB::logAppend(self::bodiesChunk($topicId, self::chunkOf($id)), ['id' => $id, 'deleted' => true]);
                 FileDB::logAppend(self::log($topicId), ['id' => $id, 'deleted' => true]);
             }
             self::forget($topicId);
@@ -256,6 +292,7 @@ final class Post
     public static function restore(int $topicId, int $postId): ?array
     {
         return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $postId): ?array {
+            self::ensureChunked($topicId);
             if (Topic::find($topicId) === null) return null;
             foreach (self::rows($topicId) as $r) {
                 if ((int)$r['id'] === $postId) return null; // уже живо
@@ -270,7 +307,7 @@ final class Post
             $body = FileDB::get($rel . '/body.md');
             if ($body === null) return null;
 
-            FileDB::logAppend(self::bodies($topicId), ['id' => $postId, 'body' => $body]);
+            FileDB::logAppend(self::bodiesChunk($topicId, self::chunkOf($postId)), ['id' => $postId, 'body' => $body]);
             FileDB::logAppend(self::log($topicId), $row); // повторная запись снимает tombstone
             FileDB::deleteDir($rel);
             self::forget($topicId);
