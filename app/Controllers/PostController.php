@@ -169,10 +169,14 @@ final class PostController extends Controller
         $actor   = Auth::user();
         $actorId = (int)$actor['id'];
         $oldBody = (string)($post['body'] ?? '');
+        // Снапшот текущего текста — чтобы откат был обратим (предыдущий текст остаётся в истории)
         if ($body !== $oldBody) {
             ContentRevision::savePostBody((int)$topicId, (int)$postId, $oldBody, $actorId);
         }
         Post::updateBody((int)$topicId, (int)$postId, $actorId, $body);
+        // Восстановленная версия «съедается»: иначе она дублировалась бы с текущим
+        // сообщением и её можно было бы восстанавливать бесконечно.
+        ContentRevision::delete((int)$topicId, (int)$postId, $file);
 
         ModerationLog::add(
             'post.rollback',
