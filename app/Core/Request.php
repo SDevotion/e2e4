@@ -34,8 +34,8 @@ final class Request
 
     /**
      * Запрос из модального окна (fetch с X-Requested-With: XMLHttpRequest).
-     * Контроллер отвечает JSON'ом вместо редиректа с flash-сообщением;
-     * обычная отправка формы (без JS) идёт прежним путём flash + редирект.
+     * throttle() отвечает такому запросу JSON 429 вместо редиректа с flash.
+     * Формы модалок всегда шлют этот заголовок и всегда получают JSON.
      */
     public static function wantsJson(): bool
     {
