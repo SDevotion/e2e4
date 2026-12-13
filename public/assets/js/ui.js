@@ -2,7 +2,7 @@
  * UI каркаса: dropdown-меню, сворачивание категорий, посадка на непрочитанное,
  * подсветка целевого сообщения, модальные окна авторизации, жалобы и смены роли.
  *
- * Разметка работает и без JS (<details>, :target). Скрипт добавляет:
+ * JS обязателен для работы интерфейса. Скрипт обеспечивает:
  *  - одновременно открыто одно меню, закрытие по клику вне и по Esc;
  *  - состояние категорий в localStorage, категория текущего раздела раскрыта;
  *  - лендинг: адрес корректируется history.replaceState, сообщение подсвечивается
@@ -11,13 +11,14 @@
  *  - фейд у обрезанных по высоте превью сообщений в ленте;
  *  - вход/регистрация/восстановление/активация/сброс в <dialog>: ссылки
  *    data-auth-open открывают модалку, форма уходит fetch'ем, ошибки и
- *    уведомления показываются в окне (без JS ссылки ведут на запасные страницы).
- *    Запасная страница (data-auth-page) открывает своё окно сразу и переносит
- *    в него flash-сообщения страницы;
+ *    уведомления показываются в окне. Страницы /login, /register и т.п.
+ *    (data-auth-page) — точки входа: окно открывается сразу, flash-сообщения
+ *    страницы переезжают в окно;
  *  - жалоба в <dialog>: ссылки data-report-open открывают общее окно жалобы,
  *    адрес и подпись объекта берутся из ссылки, ответ показывается в окне;
- *  - смена роли в <dialog> (админка): кнопки data-role-open открывают общее окно,
- *    адрес/имя/текущая роль берутся из кнопки; без JS работает запасная select+OK.
+ *  - смена роли и удаление пользователя в <dialog> (админка): кнопки
+ *    data-role-open/data-delete-open открывают общее окно, адрес/имя/текущая
+ *    роль берутся из кнопки.
  */
 (function () {
     'use strict';
@@ -62,12 +63,10 @@
     /**
      * Модальные окна авторизации (partials/auth/modals.php, только гости).
      *
-     * Клик по data-auth-open="login|register|forgot|activate" открывает <dialog>;
-     * без JS ссылка остаётся обычной и ведёт на запасную страницу. Отправка
-     * формы — fetch с X-Requested-With: сервер отвечает JSON'ом, ошибки и
-     * уведомления рендерятся в окне, успех — переход по адресу из ответа либо
-     * переключение на другое окно (switch). Не-JSON ответ (страница ошибки) —
-     * запасная обычная отправка формы.
+     * Клик по data-auth-open="login|register|forgot|activate" открывает <dialog>.
+     * Отправка формы — fetch с X-Requested-With: сервер отвечает JSON'ом,
+     * ошибки и уведомления рендерятся в окне, успех — переход по адресу из
+     * ответа либо переключение на другое окно (switch).
      *
      * CSRF-токен запрашивается лениво при первом открытии (GET /auth/csrf):
      * гостевые страницы кэшируются без сессии, csrf_field() в разметке модалок
@@ -83,8 +82,9 @@
             modals[dialog.getAttribute('data-auth-modal')] = dialog;
         });
 
-        // Запасная страница помечена data-auth-page: с JS её окно открывается
-        // сразу, а flash-сообщения страницы переезжают в окно.
+        // Страницы /login, /register, /forgot-password, /activate, /reset-password
+        // помечены data-auth-page: окно открывается сразу, а flash-сообщения
+        // страницы переезжают в окно.
         var pageMarker = document.querySelector('[data-auth-page]');
 
         var token = '';
@@ -165,7 +165,7 @@
             var first = dialog.querySelector('input:not([type="hidden"])');
             if (first) first.focus();
             ensureToken().catch(function () {
-                showErrors(dialog, ['Не удалось загрузить форму. Обновите страницу или откройте страницу входа по ссылке.']);
+                showErrors(dialog, ['Не удалось загрузить форму. Обновите страницу и попробуйте ещё раз.']);
             });
         }
 
@@ -177,7 +177,7 @@
             var trigger = event.target.closest ? event.target.closest('[data-auth-open]') : null;
             if (!trigger) return;
             var name = trigger.getAttribute('data-auth-open');
-            if (!modals[name]) return; // модалки нет — ссылка работает как обычная
+            if (!modals[name]) return; // окна нет — клик не перехватываем
             event.preventDefault();
             open(name);
         });
@@ -217,8 +217,9 @@
 
                 ensureToken().then(function () {
                     var body = new FormData(form);
-                    // На запасных страницах return не шлём: после входа уходим на
-                    // intended или главную, а не обратно на /reset-password/{token}
+                    // На страницах входа (data-auth-page) return не шлём: после
+                    // входа уходим на intended или главную, а не обратно на
+                    // /reset-password/{token}
                     if (!pageMarker) {
                         body.set('return', window.location.pathname + window.location.search + window.location.hash);
                     }
@@ -241,8 +242,9 @@
                     }
                     var type = response.headers.get('Content-Type') || '';
                     if (type.indexOf('application/json') === -1) {
-                        // Не JSON (страница ошибки и т.п.) — обычная отправка формы
-                        form.submit();
+                        // Не JSON (страница ошибки и т.п.) — показываем ошибку в окне
+                        setBusy(false);
+                        showErrors(dialog, ['Сервер вернул неожиданный ответ. Обновите страницу и попробуйте ещё раз.']);
                         return null;
                     }
                     return response.json();
@@ -275,7 +277,7 @@
             });
         });
 
-        // Автооткрытие на запасной странице + перенос flash-сообщений в окно
+        // Автооткрытие на странице входа + перенос flash-сообщений в окно
         if (pageMarker) {
             var pageName = pageMarker.getAttribute('data-auth-page');
             if (modals[pageName]) {
@@ -297,8 +299,8 @@
      * Одно общее окно на все типы жалоб: клик по data-report-open подставляет
      * адрес отправки (href ссылки) и подпись объекта (data-report-label).
      * Отправка — fetch с X-Requested-With: ошибки и уведомление об успехе
-     * показываются в окне. Без JS ссылка ведёт на запасную страницу /report/...
-     * Запасная страница (data-report-page) открывает окно сразу с готовой формой.
+     * показываются в окне. Страница /report/... (data-report-page) — точка
+     * входа: открывает окно сразу с готовой формой.
      * CSRF-токен вшит в форму (страницы вошедших не кэшируются гостевым кэшем).
      */
     function initReportModal() {
@@ -398,7 +400,9 @@
                 }
                 var type = response.headers.get('Content-Type') || '';
                 if (type.indexOf('application/json') === -1) {
-                    form.submit(); // страница ошибки и т.п. — обычная отправка
+                    // Не JSON (страница ошибки и т.п.) — показываем ошибку в окне
+                    setBusy(false);
+                    showErrors(['Сервер вернул неожиданный ответ. Обновите страницу и попробуйте ещё раз.']);
                     return null;
                 }
                 return response.json();
@@ -422,7 +426,7 @@
             });
         });
 
-        // Автооткрытие на запасной странице жалобы + перенос flash-сообщений
+        // Автооткрытие на странице жалобы + перенос flash-сообщений
         if (pageMarker) {
             open(null, null);
             if (box) {
@@ -439,8 +443,6 @@
      *
      * Кнопки data-role-open в строках таблицы открывают общее окно: адрес
      * отправки, имя пользователя и текущая роль берутся из data-атрибутов.
-     * С JS запасная форма select+«OK» (data-role-fallback) прячется, вместо неё
-     * показывается кнопка «Роль»; без JS работает запасная форма.
      * Отправка — fetch с X-Requested-With: успех перезагружает список (роль в
      * таблице обновится), ошибки показываются в окне. CSRF вшит в форму.
      */
@@ -456,14 +458,6 @@
         var submit = form.querySelector('button[type="submit"]');
         var submitLabel = submit ? submit.textContent : '';
         var busy = false;
-
-        // С JS показываем кнопку «Роль» и прячем запасную форму select+«OK»
-        document.querySelectorAll('[data-role-open]').forEach(function (button) {
-            button.hidden = false;
-            var wrap = button.parentElement;
-            var fallback = wrap ? wrap.querySelector('[data-role-fallback]') : null;
-            if (fallback) fallback.hidden = true;
-        });
 
         function clearMessages() {
             if (box) { box.innerHTML = ''; box.hidden = true; }
@@ -548,7 +542,8 @@
                 }
                 var type = response.headers.get('Content-Type') || '';
                 if (type.indexOf('application/json') === -1) {
-                    form.submit();
+                    setBusy(false);
+                    showErrors(['Сервер вернул неожиданный ответ. Обновите страницу и попробуйте ещё раз.']);
                     return null;
                 }
                 return response.json();
@@ -574,9 +569,8 @@
     /**
      * Модальное окно удаления пользователя (partials/admin/delete-modal.php).
      * Кнопки data-delete-open открывают общее окно: адрес, имя и счётчики — из
-     * data-атрибутов. С JS запасная форма select+«OK» (data-delete-fallback)
-     * прячется, вместо неё показывается кнопка «Удалить»; без JS — запасная форма.
-     * Режим по умолчанию — анонимизация; предупреждение обновляется при смене.
+     * data-атрибутов. Режим по умолчанию — анонимизация; предупреждение
+     * обновляется при смене.
      */
     function initDeleteModal() {
         var dialog = document.querySelector('[data-delete-modal]');
@@ -591,13 +585,6 @@
         var submit = form.querySelector('button[type="submit"]');
         var submitLabel = submit ? submit.textContent : '';
         var busy = false;
-
-        document.querySelectorAll('[data-delete-open]').forEach(function (button) {
-            button.hidden = false;
-            var wrap = button.parentElement;
-            var fallback = wrap ? wrap.querySelector('[data-delete-fallback]') : null;
-            if (fallback) fallback.hidden = true;
-        });
 
         function clearMessages() { if (box) { box.innerHTML = ''; box.hidden = true; } }
         function appendAlert(text, kind) {
@@ -681,7 +668,11 @@
                     });
                 }
                 var type = response.headers.get('Content-Type') || '';
-                if (type.indexOf('application/json') === -1) { form.submit(); return null; }
+                if (type.indexOf('application/json') === -1) {
+                    setBusy(false);
+                    showErrors(['Сервер вернул неожиданный ответ. Обновите страницу и попробуйте ещё раз.']);
+                    return null;
+                }
                 return response.json();
             }).then(function (data) {
                 if (!data) return;

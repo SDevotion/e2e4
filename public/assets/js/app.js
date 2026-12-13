@@ -23,7 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     '|',
                     { name: 'ul',            action: EasyMDE.toggleUnorderedList,    className: 'fa-solid fa-list-ul',       title: 'Список' },
                     { name: 'ol',            action: EasyMDE.toggleOrderedList,      className: 'fa-solid fa-list-ol',       title: 'Нумерованный список' },
-                    { name: 'link',          action: EasyMDE.drawLink,               className: 'fa-solid fa-link',          title: 'Ссылка' },
+                    { name: 'link',         action: EasyMDE.drawLink,               className: 'fa-solid fa-link',          title: 'Ссылка' },
                     { name: 'image',         action: EasyMDE.drawImage,              className: 'fa-solid fa-image',         title: 'Картинка' },
                     '|',
                     { name: 'preview',       action: EasyMDE.togglePreview,          className: 'fa-solid fa-eye no-disable', title: 'Предпросмотр' },
@@ -38,7 +38,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // раскрывает остальные поля; отправка свёрнутой формы (клик по «Опубликовать»,
     // Enter, Ctrl+Enter) тоже раскрывает её и ведёт к тексту сообщения.
     // Сворачивание — клик вне формы или Esc (как у формы ответа), текст сохраняется.
-    // Без JS поля видны всегда — форма работает как обычная.
+    // Форма отдаётся свёрнутой (JS обязателен), раскрытием управляет этот код.
     document.querySelectorAll('[data-composer]').forEach((box) => {
         const fields = box.querySelector('[data-composer-fields]');
         const title  = box.querySelector('[data-composer-title]');
@@ -86,7 +86,8 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // Липкая форма ответа: свёрнута в строку «Ответ...», клик раскрывает редактор.
-    // Клик вне формы сворачивает её, НЕ удаляя набранный текст. Без JS форма видна целиком.
+    // Клик вне формы сворачивает её, НЕ удаляя набранный текст.
+    // Форма отдаётся свёрнутой (JS обязателен), раскрытием управляет этот код.
     document.querySelectorAll('[data-reply]').forEach((box) => {
         const trigger = box.querySelector('[data-reply-trigger]');
         const body    = box.querySelector('[data-reply-body]');
@@ -228,7 +229,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const question = modal.querySelector('[data-poll-question]');
         if (!open || !fields || !enabled || !save || !question) return;
 
-        open.hidden = false; // без JS кнопки нет: опрос не создать, тема публикуется как обычно
         let saved = false;
 
         const optionValues = () => Array.from(modal.querySelectorAll('[data-poll-option]'))
@@ -323,7 +323,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const remove  = modal.querySelector('[data-schedule-remove]');
         if (!open || !fields || !enabled || !input || !save) return;
 
-        open.hidden = false; // без JS кнопки нет: расписание не создать, тема публикуется как обычно
         const loadedAt = Date.now();
         const minBase  = modal.getAttribute('data-min-base') || '';
         const maxBase  = modal.getAttribute('data-max-base') || '';
