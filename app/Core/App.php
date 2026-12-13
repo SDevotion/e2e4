@@ -7,8 +7,6 @@ final class App
 {
     public static function run(): void
     {
-        Profiler::start();
-
         $router = new Router();
         require APP_PATH . '/routes.php';
 
@@ -19,10 +17,25 @@ final class App
         // сессию, шаблонизатор и чтение хранилища.
         $route = $router->resolve($method, $path);
         if ($route === null) {
+            Profiler::start();
             self::light404($method);
             return;
         }
 
+        // Лёгкий бикон просмотра (#13): только rate-limit + инкремент счётчика,
+        // без тяжёлого boot (Installer/Cron/Profiler/micro-cache). Псевдо-cron
+        // триггерится просмотрами страниц; бикон не должен случайно тащить cron.
+        if ($method === 'GET' && preg_match('#^/topic/\d+/view$#', $path) === 1) {
+            try {
+                $router->invoke($method, $route);
+            } catch (\Throwable $e) {
+                error_log('[forum] beacon: ' . $e->getMessage());
+                if (!headers_sent()) http_response_code(500);
+            }
+            return;
+        }
+
+        Profiler::start();
         Installer::run();
 
         // Псевдо-cron: очередь, отложенные публикации и обслуживание хранилища

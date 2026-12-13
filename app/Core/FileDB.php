@@ -250,6 +250,22 @@ final class FileDB
         $key = Cache::fileKey($file, $prefix);
         if ($key !== null) Cache::forget($key);
         Cache::purgeLocal($prefix);
+
+        // Адресная инвалидация групп производных кэшей (#8): мусор версионных
+        // ключей убираем сразу при записи владельца, а не копим до часового GC.
+        $root = STORAGE_PATH . '/';
+        if (str_starts_with($file, $root)) {
+            $rel = substr($file, strlen($root));
+            if (str_ends_with($rel, '.jsonl')) {
+                $name = substr($rel, 0, -6);
+                Cache::forgetGroup('log:' . $name);          // base/sorted/slice журнала
+                if (str_starts_with($name, 'topics/section_')) {
+                    Cache::forgetGroup('agg');               // liveIndex + лента
+                }
+            } elseif ($rel === 'stats/authors.json') {
+                Cache::forgetGroup('authors');               // топ авторов
+            }
+        }
     }
 
     private static function forgetLocalJson(string $name): void

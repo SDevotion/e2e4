@@ -127,7 +127,11 @@ final class Cache
         $dir = STORAGE_PATH . '/cache';
         if (!is_dir($dir)) return;
         $cutoff = time() - 3600;
-        foreach ([glob($dir . '/*.php') ?: [], glob($dir . '/*.ser') ?: [], glob($dir . '/*.tmp') ?: []] as $files) {
+        $sets = [
+            glob($dir . '/*.php') ?: [], glob($dir . '/*.ser') ?: [], glob($dir . '/*.tmp') ?: [],
+            glob($dir . '/g/*/*.php') ?: [], glob($dir . '/g/*/*.ser') ?: [], glob($dir . '/g/*/*.tmp') ?: [],
+        ];
+        foreach ($sets as $files) {
             foreach ($files as $file) {
                 if ((int)@filemtime($file) < $cutoff) {
                     @unlink($file);
@@ -136,6 +140,9 @@ final class Cache
                     }
                 }
             }
+        }
+        foreach (glob($dir . '/g/*', GLOB_ONLYDIR) ?: [] as $g) {
+            @rmdir($g); // пустые группы — убираем; непустые останутся
         }
     }
 
@@ -181,6 +188,55 @@ final class Cache
 
     private static function cacheFile(string $key, string $ext): string
     {
+        $group = self::groupForKey($key);
+        if ($group !== '') {
+            return self::groupDir($group) . '/' . sha1($key) . '.' . $ext;
+        }
         return STORAGE_PATH . '/cache/' . sha1($key) . '.' . $ext;
+    }
+
+    /**
+     * Группа производного кэша по структуре ключа (#8): версионные ключи
+     * журналов/агрегатов кладём в подкаталог группы, чтобы при записи владельца
+     * удалять весь мусор группы сразу (forgetGroup), а не копить до часового GC.
+     * Плоские ключи (json-записи, http, unread) остаются как были.
+     */
+    private static function groupForKey(string $key): string
+    {
+        $p = self::prefix() . ':';
+        if (!str_starts_with($key, $p)) return '';
+        $rest = substr($key, strlen($p));
+
+        if (str_starts_with($rest, 'logbase:')
+            || str_starts_with($rest, 'logsorted:')
+            || str_starts_with($rest, 'slice:')) {
+            $parts = explode(':', $rest, 3);
+            return isset($parts[1]) && $parts[1] !== '' ? 'log:' . $parts[1] : '';
+        }
+        if (str_starts_with($rest, 'queue:pending:')) return 'log:queue';
+        if (str_starts_with($rest, 'authors:top:'))   return 'authors';
+        if (str_starts_with($rest, 'live:') || str_starts_with($rest, 'feed:')) return 'agg';
+        return '';
+    }
+
+    private static function groupDir(string $group): string
+    {
+        return STORAGE_PATH . '/cache/g/' . sha1($group);
+    }
+
+    /** Удалить все кэш-файлы группы (при записи владельца). APCu: TTL+LRU сами. */
+    public static function forgetGroup(string $group): void
+    {
+        if (self::driver() === 'apcu') return;
+        $dir = self::groupDir($group);
+        if (!is_dir($dir)) return;
+        foreach (glob($dir . '/*') ?: [] as $file) {
+            if (!is_file($file)) continue;
+            @unlink($file);
+            if (str_ends_with($file, '.php') && function_exists('opcache_invalidate')) {
+                @opcache_invalidate($file, true);
+            }
+        }
+        @rmdir($dir);
     }
 }
