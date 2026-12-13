@@ -45,18 +45,7 @@
                                 <button class="flex rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 hover:no-underline" type="submit">Активировать</button>
                             </form>
                         <?php endif; ?>
-                        <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/role') ?>" class="flex gap-2 items-center" data-role-fallback>
-                            <?= csrf_field() ?>
-                            <select class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" name="role">
-                                <?php foreach ($roles as $r): ?>
-                                    <option value="<?= e($r['name']) ?>" <?= ($u['role'] ?? 'user') === $r['name'] ? 'selected' : '' ?>>
-                                        <?= e($r['label']) ?>
-                                    </option>
-                                <?php endforeach; ?>
-                            </select>
-                            <button class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" type="submit">OK</button>
-                        </form>
-                        <button type="button" hidden
+                        <button type="button"
                                 class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500"
                                 data-role-open
                                 data-role-action="<?= url('/admin/users/' . $u['id'] . '/role') ?>"
@@ -68,16 +57,7 @@
                                 <?= empty($u['is_blocked']) ? 'Заблокировать' : 'Разблокировать' ?>
                             </button>
                         </form>
-                        <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/delete') ?>" class="flex gap-2 items-center" data-delete-fallback
-                              onsubmit="return confirm('Применить действие к пользователю <?= e($u['username']) ?>? Режим выбирается в списке.')">
-                            <?= csrf_field() ?>
-                            <select name="mode" class="bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
-                                <option value="anonymize">Анонимизировать</option>
-                                <option value="purge">Удалить с контентом</option>
-                            </select>
-                            <button class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" type="submit">OK</button>
-                        </form>
-                        <button type="button" hidden
+                        <button type="button"
                                 class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500"
                                 data-delete-open
                                 data-delete-action="<?= url('/admin/users/' . $u['id'] . '/delete') ?>"
