@@ -3,10 +3,8 @@
  * Кнопка «Отложенная публикация» и модальное окно выбора даты/времени.
  * Вставляется ВНУТРЬ формы создания темы (composer и полная форма) и формы
  * правки отложенной публикации: <dialog> — потомок формы, поэтому publish_at
- * уезжает на сервер вместе с темой — без скрытых копий.
- *
- * Кнопка скрыта без JS (как «Опрос»): без скрипта расписание не создать,
- * но обычная публикация темы работает.
+ * уезжает на сервер вместе с темой — без скрытых копий. Открытием окна
+ * управляет app.js — JS обязателен.
  *
  * Прикреплённость расписания задаёт скрытый schedule_enabled; само поле
  * лежит в <fieldset disabled>, пока время не выбрано кнопкой «Готово» —
@@ -15,9 +13,8 @@
  * Режим required (форма правки отложенной публикации): время — обязательная
  * часть записи, поэтому кнопка показывается и без права scheduled.create
  * (достаточно scheduled.edit), расписание всегда прикреплено (fieldset
- * не отключается — publish_at уезжает с формой и без JS: без скрипта время
- * сохраняется, но изменить его нельзя), кнопки «Убрать расписание» нет,
- * а «Отмена» возвращает последнее подтверждённое время (app.js).
+ * не отключается), кнопки «Убрать расписание» нет, а «Отмена» возвращает
+ * последнее подтверждённое время (app.js).
  * В этом режиме min/max не рендерятся на поле: границы ставит app.js только
  * на время открытой модалки — иначе закрытое поле с просроченным временем
  * молча блокировало бы отправку формы нативной валидацией (окончательное
@@ -43,7 +40,7 @@ $value   = old('publish_at', \App\Models\ScheduledTopic::inputTime($publishAt ??
 $minBase = \App\Models\ScheduledTopic::inputTime(time() + \App\Models\ScheduledTopic::MIN_LEAD);
 $max     = \App\Models\ScheduledTopic::inputTime(time() + \App\Models\ScheduledTopic::MAX_HORIZON);
 ?>
-<button type="button" hidden data-schedule-open
+<button type="button" data-schedule-open
         class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500">
     <i class="fa-regular fa-clock" aria-hidden="true"></i>
     <span data-schedule-label>Отложенная публикация</span>
