@@ -15,7 +15,7 @@ $previous = 0;
     <?php endif; ?>
 
     <?php foreach ($numbers as $number): ?>
-        <?php if ($previous && $number - $previous > 1): ?><span class="pagination__gap">…</span><?php endif; ?>
+        <?php if ($previous && $number - $previous > 1): ?><span class="px-4 py-2 text-xs/5 text-black/75">...</span><?php endif; ?>
         <?php if ($number === $current): ?>
             <span class="px-4 py-2 rounded-xl bg-yellow-400 text-xs/5 text-black/75"><?= $number ?></span>
         <?php else: ?>
