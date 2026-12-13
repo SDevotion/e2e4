@@ -78,13 +78,22 @@ final class Settings
         });
     }
 
-    /** Можно ли реально отправлять письма */
+    /** Можно ли реально отправлять письма (site_url обязателен для безопасных ссылок) */
     public static function mailReady(?array $settings = null): bool
     {
         $s = $settings ?? self::mail();
         return !empty($s['enabled'])
             && (string)($s['host'] ?? '') !== ''
-            && filter_var((string)($s['from_email'] ?? ''), FILTER_VALIDATE_EMAIL) !== false;
+            && filter_var((string)($s['from_email'] ?? ''), FILTER_VALIDATE_EMAIL) !== false
+            && self::validSiteUrl((string)($s['site_url'] ?? ''));
+    }
+
+    /** Корректный базовый адрес форума для ссылок в письмах: http(s)://host. */
+    public static function validSiteUrl(string $url): bool
+    {
+        if ($url === '' || mb_strlen($url) > 300) return false;
+        if (!preg_match('~^https?://~i', $url)) return false;
+        return filter_var($url, FILTER_VALIDATE_URL) !== false;
     }
 
     /**
