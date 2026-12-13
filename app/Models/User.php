@@ -260,11 +260,21 @@ final class User
     {
         if (!self::find($id)) return null;
 
-        return FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($password): array {
+        $hadInitial = false;
+        $updated = FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($password, &$hadInitial): array {
+            $hadInitial = !empty($data['must_change_password']);
+            unset($data['must_change_password']);
             $data['password_hash'] = password_hash($password, PASSWORD_DEFAULT);
             $data['password_changed_at'] = time();
             return $data;
         });
+
+        // Первичный пароль администратора сменён — файл с реквизитами больше
+        // не нужен (пароль в нём уже недействителен). Удаляем только когда
+        // сменил именно владелец флага, чтобы не стереть файл раньше времени.
+        if ($hadInitial) FileDB::deleteFile('initial-admin.txt');
+
+        return $updated;
     }
 
     /**
