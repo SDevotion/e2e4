@@ -34,6 +34,7 @@ final class Breadcrumbs
         '/moderation'           => [['Модерация', null]],
         '/moderation/log'       => [['Модерация', '/moderation'], ['Лог', null]],
         '/moderation/scheduled' => [['Модерация', '/moderation'], ['Отложенные публикации', null]],
+        '/moderation/trash'     => [['Модерация', '/moderation'], ['Корзина', null]],
         '/admin/users'          => [['Пользователи', null]],
         '/admin/registration'   => [['Регистрация', null]],
         '/admin/registration/domains' => [['Регистрация', '/admin/registration'], ['Запрещённые домены', null]],
@@ -41,13 +42,13 @@ final class Breadcrumbs
         '/admin/posts'          => [['Сообщения', null]],
         '/admin/mail'           => [['Почтовый сервер', null]],
         '/admin/cron'           => [['Диспетчер задач', null]],
+        '/admin/backup'         => [['Резервное копирование', null]],
         '/admin/roles'          => [['Роли и права', null]],
         '/admin/roles/new'      => [['Роли и права', '/admin/roles'], ['Новая роль', null]],
         '/admin/categories'     => [['Категории', null]],
         '/admin/categories/new' => [['Категории', '/admin/categories'], ['Новая категория', null]],
         '/admin/sections'       => [['Разделы', null]],
         '/admin/sections/new'   => [['Разделы', '/admin/sections'], ['Новый раздел', null]],
-        '/admin/backup'         => [['Резервное копирование', null]],
     ];
 
     /** Списки админки: сегмент адреса => название для цепочки «список → форма». */
@@ -103,6 +104,10 @@ final class Breadcrumbs
         // Правка сообщения и жалобы: продолжают цепочку темы
         if (preg_match('#^/topic/(\d+)/post/\d+/edit$#', $path, $m) === 1) {
             return self::append(self::topic((int)$m[1]), 'Редактирование сообщения');
+        }
+        // История правок сообщения: продолжает цепочку темы
+        if (preg_match('#^/topic/(\d+)/post/\d+/history$#', $path, $m) === 1) {
+            return self::append(self::topic((int)$m[1]), 'История правок');
         }
         // Опрос темы: добавление и правка продолжают цепочку темы
         if (preg_match('#^/topic/(\d+)/poll/(new|edit)$#', $path, $m) === 1) {
