@@ -240,6 +240,10 @@ final class Topic
                 return $data;
             });
 
+            // Заголовок виден в списке раздела/ленты — обновляем строку индекса,
+            // чтобы их кэш инвалидировался сразу (а не ждал TTL).
+            FileDB::logAppend(self::indexName((int)$topic['section_id']), self::indexRow($topic));
+            self::forgetLive();
             Stats::onTopicChanged($topic);
             return $topic;
         });
@@ -351,6 +355,18 @@ final class Topic
                 );
             }
         }
+    }
+
+    /**
+     * Пере-записать строку индекса раздела без изменения счётчиков — инвалидация
+     * кэша раздела/ленты после правки тела сообщения (превью) или заголовка.
+     */
+    public static function touchIndex(int $topicId): void
+    {
+        $topic = self::find($topicId);
+        if (!$topic) return;
+        FileDB::logAppend(self::indexName((int)$topic['section_id']), self::indexRow($topic));
+        self::forgetLive();
     }
 
     public static function countBySection(int $sectionId): int

@@ -27,6 +27,10 @@ final class User
     private const DIR = 'users';
     private const INDEX = 'users/index';
 
+    /** Каскад удаления: лимит тем за вызов и бюджет времени (возобновляемые батчи). */
+    private const PURGE_BATCH = 25;
+    private const PURGE_BUDGET = 0.25;
+
     private static function index(): array
     {
         $index = FileDB::jsonRead(self::INDEX);
@@ -211,7 +215,12 @@ final class User
         return true;
     }
 
-    /** Фоновый каскад (bin/worker.php). Идемпотентен. */
+    /**
+     * Фоновый каскад (bin/worker.php). Идемпотентен и возобновляем: за вызов
+     * обрабатывается не более PURGE_BATCH тем и не дольше PURGE_BUDGET секунд;
+     * прогресс (cursor + счётчики) переносится в payload следующей задачи.
+     * Так одна задача не занимает весь проход псевдо-cron на большом форуме.
+     */
     public static function purge(array $payload): void
     {
         $id = (int)($payload['id'] ?? 0);
@@ -219,43 +228,56 @@ final class User
         $username = (string)($payload['username'] ?? '');
         $email    = (string)($payload['email'] ?? '');
         $role     = (string)($payload['role'] ?? 'user');
-
         $actorId   = (int)($payload['actor_id'] ?? 0);
         $actorName = (string)($payload['actor_name'] ?? '');
 
-        $topicsDeleted  = 0;
-        $postsDeleted   = 0;
-        $reportsRemoved = [];
+        $cursor            = (int)($payload['cursor'] ?? 0);
+        $scheduledDone     = !empty($payload['scheduled_done']);
+        $topicsDeleted     = (int)($payload['topics_deleted'] ?? 0);
+        $postsDeleted      = (int)($payload['posts_deleted'] ?? 0);
+        $reportsRemovedCnt = (int)($payload['reports_removed'] ?? 0);
+        $scheduledDeleted  = (int)($payload['scheduled_deleted'] ?? 0);
 
-        // Отложенные публикации автора убираем ДО каскада по темам:
+        // Отложенные публикации автора — один раз, ДО каскада по темам:
         // созревший черновик не должен опубликоваться посреди уборки.
-        // Опубликованные записи — история; их темы уберёт каскад ниже.
-        $scheduledDeleted = 0;
-        foreach (ScheduledTopic::forgetForUser($id) as $item) {
-            $scheduledDeleted++;
-            ModerationLog::recordAs(
-                $payload,
-                'scheduled.delete',
-                'Отложенная публикация #' . (int)$item['id'] . ' «' . $item['title'] . '» (статус: '
-                    . ScheduledTopic::statusLabel((string)$item['status'])
-                    . ', планировалась на ' . format_date((int)$item['publish_at'])
-                    . ') — каскад удаления аккаунта ' . $username,
-                0,
-                ['scheduled_id' => (int)$item['id'], 'user_id' => $id, 'cascade' => 'user.purge']
-            );
+        if (!$scheduledDone) {
+            foreach (ScheduledTopic::forgetForUser($id) as $item) {
+                $scheduledDeleted++;
+                ModerationLog::recordAs(
+                    $payload,
+                    'scheduled.delete',
+                    'Отложенная публикация #' . (int)$item['id'] . ' «' . $item['title'] . '» (статус: '
+                        . ScheduledTopic::statusLabel((string)$item['status'])
+                        . ', планировалась на ' . format_date((int)$item['publish_at'])
+                        . ') — каскад удаления аккаунта ' . $username,
+                    0,
+                    ['scheduled_id' => (int)$item['id'], 'user_id' => $id, 'cascade' => 'user.purge']
+                );
+            }
         }
 
-        // Каскад по живым темам батчами
+        // Каскад по живым темам: курсор — id последней обработанной темы.
         $live = Topic::liveIndex();
-        foreach ($live as $topicId => $row) {
-            $topic = Topic::find((int)$topicId);
-            if (!$topic) continue;
+        $ids = array_keys($live);
+        sort($ids);
+        $processed = 0;
+        $started = microtime(true);
+        $remaining = false;
+
+        foreach ($ids as $topicId) {
+            if ($topicId <= $cursor) continue;
+            if ($processed >= self::PURGE_BATCH || microtime(true) - $started > self::PURGE_BUDGET) {
+                $remaining = true;
+                break;
+            }
+            $topic = Topic::find($topicId);
+            if (!$topic) { $cursor = $topicId; continue; }
 
             if ((int)$topic['author_id'] === $id) {
                 $title = (string)$topic['title'];
                 $count = (int)$topic['posts_count'];
 
-                Topic::delete((int)$topicId, $actorId, $actorName); // сам поставит topic.purge
+                Topic::delete($topicId, $actorId, $actorName); // сам поставит topic.purge
                 $topicsDeleted++;
                 $postsDeleted += $count;
 
@@ -264,46 +286,59 @@ final class User
                     'topic.delete',
                     'Тема «' . $title . '» (сообщений: ' . $count . ') — каскад удаления аккаунта ' . $username,
                     0,
-                    ['topic_id' => (int)$topicId, 'user_id' => $id, 'cascade' => 'user.purge']
+                    ['topic_id' => $topicId, 'user_id' => $id, 'cascade' => 'user.purge']
                 );
-                continue;
-            }
-
-            $victim = [];
-            foreach (Post::rows((int)$topicId) as $postRow) {
-                if ((int)$postRow['author_id'] === $id) $victim[] = (int)$postRow['id'];
-            }
-            if ($victim !== []) {
-                $forgotten = [];
-                $removed = Post::deleteMany((int)$topicId, $victim, $id, $forgotten);
-                Topic::refreshAfterDelete((int)$topicId);
-                $postsDeleted += $removed;
-
-                if ($removed > 0) {
-                    ModerationLog::recordAs(
-                        $payload,
-                        'post.delete',
-                        'В теме «' . $topic['title'] . '» удалено сообщений: ' . $removed
-                            . ' (автор: ' . $username . ') — каскад удаления аккаунта',
-                        (int)$topicId,
-                        ['post_ids' => $victim, 'user_id' => $id, 'cascade' => 'user.purge']
-                    );
+            } else {
+                $victim = [];
+                foreach (Post::rows($topicId) as $postRow) {
+                    if ((int)$postRow['author_id'] === $id) $victim[] = (int)$postRow['id'];
                 }
-                if ($forgotten !== []) {
-                    $reportsRemoved = array_merge($reportsRemoved, $forgotten);
-                    ModerationLog::recordAs(
-                        $payload,
-                        'report.purge',
-                        'Снято жалоб: ' . count($forgotten) . ' (' . ModerationLog::idList($forgotten)
-                            . ') — удалены сообщения автора ' . $username,
-                        (int)$topicId,
-                        ['report_ids' => $forgotten, 'user_id' => $id]
-                    );
+                if ($victim !== []) {
+                    $forgotten = [];
+                    $removed = Post::deleteMany($topicId, $victim, $id, $forgotten);
+                    Topic::refreshAfterDelete($topicId);
+                    $postsDeleted += $removed;
+
+                    if ($removed > 0) {
+                        ModerationLog::recordAs(
+                            $payload,
+                            'post.delete',
+                            'В теме «' . $topic['title'] . '» удалено сообщений: ' . $removed
+                                . ' (автор: ' . $username . ') — каскад удаления аккаунта',
+                            $topicId,
+                            ['post_ids' => $victim, 'user_id' => $id, 'cascade' => 'user.purge']
+                        );
+                    }
+                    if ($forgotten !== []) {
+                        $reportsRemovedCnt += count($forgotten);
+                        ModerationLog::recordAs(
+                            $payload,
+                            'report.purge',
+                            'Снято жалоб: ' . count($forgotten) . ' (' . ModerationLog::idList($forgotten)
+                                . ') — удалены сообщения автора ' . $username,
+                            $topicId,
+                            ['report_ids' => $forgotten, 'user_id' => $id]
+                        );
+                    }
                 }
             }
+            $cursor = $topicId;
+            $processed++;
         }
 
-        // Личные файлы / жалобы / токены
+        if ($remaining) {
+            // Продолжение: новая задача с курсором и накопленными счётчиками.
+            Queue::enqueue('user.purge', [
+                'id' => $id, 'username' => $username, 'email' => $email, 'role' => $role,
+                'actor_id' => $actorId, 'actor_name' => $actorName,
+                'cursor' => $cursor, 'scheduled_done' => true,
+                'topics_deleted' => $topicsDeleted, 'posts_deleted' => $postsDeleted,
+                'reports_removed' => $reportsRemovedCnt, 'scheduled_deleted' => $scheduledDeleted,
+            ]);
+            return;
+        }
+
+        // Финал: личные файлы / жалобы / токены / индекс / запись / сводка.
         Reads::forgetForUser($id);
         Authors::forget($id);
         PasswordReset::forgetForUser($id);
@@ -311,7 +346,7 @@ final class User
 
         $ownReports = Report::forgetForUser($id);
         if ($ownReports !== []) {
-            $reportsRemoved = array_merge($reportsRemoved, $ownReports);
+            $reportsRemovedCnt += count($ownReports);
             ModerationLog::recordAs(
                 $payload,
                 'report.purge',
@@ -326,7 +361,6 @@ final class User
             RateLimiter::clear($action, (string)$id);
         }
 
-        // Индекс/запись — на случай сбоя между enqueue и синхронной уборкой
         self::removeFromIndex($id, $username, $email, $role);
         FileDB::recordDelete(self::DIR, $id);
 
@@ -334,14 +368,14 @@ final class User
             $payload,
             'user.purge',
             'Каскад удаления аккаунта ' . $username . ' завершён: тем — ' . $topicsDeleted
-                . ', сообщений — ' . $postsDeleted . ', жалоб снято — ' . count($reportsRemoved)
+                . ', сообщений — ' . $postsDeleted . ', жалоб снято — ' . $reportsRemovedCnt
                 . ', отложенных публикаций — ' . $scheduledDeleted,
             0,
             [
                 'user_id'   => $id,
                 'topics'    => $topicsDeleted,
                 'posts'     => $postsDeleted,
-                'reports'   => count($reportsRemoved),
+                'reports'   => $reportsRemovedCnt,
                 'scheduled' => $scheduledDeleted,
             ]
         );

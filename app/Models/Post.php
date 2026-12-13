@@ -146,6 +146,8 @@ final class Post
             FileDB::logAppend(self::log($topicId), $post);
             FileDB::deleteFile(self::html($topicId, $postId));
             unset(self::$sorted[$topicId]);
+            // Превью в списке раздела/ленты берётся из тела — обновляем индекс.
+            Topic::touchIndex($topicId);
             return $post;
         });
     }
