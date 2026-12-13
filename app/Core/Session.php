@@ -14,6 +14,7 @@ namespace App\Core;
  * стартуют сессию нигде.
  * v6.1: verifyCsrf() больше не требует PHP_SESSION_ACTIVE — read_and_close
  * сразу закрывает сессию (статус NONE), прежняя проверка отклоняла любой POST.
+ * v6.2: cookie_secure по HTTPS (прямой TLS или X-Forwarded-Proto).
  */
 final class Session
 {
@@ -23,6 +24,7 @@ final class Session
             $opts = [
                 'cookie_httponly' => true,
                 'cookie_samesite' => 'Lax',
+                'cookie_secure'   => self::isHttps(),
                 'use_strict_mode' => true,
             ];
             // read_and_close: читаем снапшот и сразу отпускаем lock сессии —
@@ -30,6 +32,20 @@ final class Session
             if ($readClose) $opts['read_and_close'] = true;
             session_start($opts);
         }
+    }
+
+    /**
+     * HTTPS ли запрос — для флага Secure у session-cookie. Учитываем прямой
+     * TLS и обратный прокси (X-Forwarded-Proto). Подделка XFP на plain-HTTP
+     * лишь добавит Secure (cookie перестанет слаться по HTTP) — даунгрейд
+     * настоящего HTTPS невозможен, поэтому доверие заголовку безопасно.
+     */
+    public static function isHttps(): bool
+    {
+        if (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off') return true;
+        if (($_SERVER['REQUEST_SCHEME'] ?? '') === 'https') return true;
+        if (strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https') return true;
+        return false;
     }
 
     public static function close(): void

@@ -365,8 +365,26 @@ final class Installer
         $news = FileDB::insert('sections', ['category_id' => $life['id'], 'title' => 'Новости форума', 'description' => 'Объявления администрации', 'position' => 1]);
         FileDB::insert('sections', ['category_id' => $life['id'], 'title' => 'Общение', 'description' => 'Свободные разговоры', 'position' => 2]);
 
-        $admin = User::create('admin', 'admin@example.com', 'admin123');
+        // Первичный пароль администратора — случайный и одноразовый. Публично
+        // известный дефолт (admin/admin123) позволял захватить админку любого
+        // свежего деплоя. Пароль выдаётся владельцу сервера файлом в storage/
+        // (закрыт .htaccess) и обязан быть сменён при первом входе.
+        $initialPassword = bin2hex(random_bytes(8));
+        $admin = User::create('admin', 'admin@example.com', $initialPassword);
         User::setRole((int)$admin['id'], 'admin');
+        FileDB::mutate('users/' . (int)$admin['id'], function (array &$data): void {
+            $data['must_change_password'] = true;
+        });
+        FileDB::putNew('initial-admin.txt',
+            "Первоначальные реквизиты администратора форума\n"
+            . "=============================================\n"
+            . "Логин:  admin\n"
+            . "Пароль: " . $initialPassword . "\n\n"
+            . "При первом входе форум потребует сменить пароль.\n"
+            . "После смены этот файл удаляется автоматически; если он остался —\n"
+            . "удалите его вручную. Никому не передавайте содержимое файла.\n"
+        );
+        error_log('[Installer] Создан администратор admin; первоначальный пароль записан в storage/initial-admin.txt (смените его при первом входе).');
 
         $topic = Topic::create((int)$news['id'], (int)$admin['id'], 'Добро пожаловать на форум!');
         $post = Post::create((int)$topic['id'], (int)$admin['id'], self::welcomeBody());

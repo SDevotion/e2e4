@@ -9,6 +9,18 @@ namespace App\Core;
  */
 final class Router
 {
+    /**
+     * Маршруты, доступные пользователю с несменённым первичным паролем:
+     * страница профиля с формой смены пароля, сама смена, выход и csrf-токен.
+     * Всё остальное ведёт на /profile, пока пароль не сменён.
+     */
+    private const MUST_CHANGE_ALLOWED = [
+        'ProfileController@edit',
+        'ProfileController@password',
+        'AuthController@logout',
+        'AuthController@csrf',
+    ];
+
     private array $routes = [];
 
     public function get(string $pattern, string $handler): void  { $this->add('GET', $pattern, $handler); }
@@ -44,6 +56,20 @@ final class Router
                 'message' => 'Сессия формы устарела. Обновите страницу и попробуйте снова.',
             ]);
             return;
+        }
+
+        // Первичный пароль администратора обязан быть сменён до любых действий.
+        $user = Auth::user();
+        if ($user !== null && !empty($user['must_change_password'])
+            && !in_array($route['handler'], self::MUST_CHANGE_ALLOWED, true)) {
+            if (Request::wantsJson()) {
+                http_response_code(403);
+                if (!headers_sent()) header('Content-Type: application/json; charset=utf-8');
+                echo json_encode(['ok' => false, 'error' => 'Смените первоначальный пароль в профиле.', 'redirect' => url('/profile')], JSON_UNESCAPED_UNICODE);
+                return;
+            }
+            Session::flash('error', 'Смените первоначальный пароль администратора в профиле.');
+            redirect('/profile');
         }
 
         [$controller, $action] = explode('@', $route['handler']);
