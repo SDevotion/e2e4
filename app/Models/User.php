@@ -278,6 +278,50 @@ final class User
     }
 
     /**
+     * Анонимизация аккаунта (удаление по умолчанию): контент и счётчики
+     * остаются, личные данные обезличиваются, аккаунт блокируется.
+     * Имя/почта заменяются нейтральными уникальными заглушками, которые
+     * невозможно зарегистрировать (имя с пробелами/#/длиной >20, почта без @),
+     * поэтому коллизий в индексе не бывает. Идемпотентно.
+     */
+    public static function anonymize(int $id): bool
+    {
+        $user = self::find($id);
+        if (!$user) return false;
+        if (!empty($user['anonymized'])) return true;
+
+        $oldNameKey  = mb_strtolower((string)$user['username']);
+        $oldEmailKey = mb_strtolower((string)$user['email']);
+        $newName  = 'Удалённый пользователь #' . $id;
+        $newEmail = 'anonymized-' . $id;
+        $nameKey  = mb_strtolower($newName);
+        $emailKey = mb_strtolower($newEmail);
+
+        self::shardForget(self::nameShardFile($oldNameKey), $oldNameKey, $id);
+        self::shardForget(self::emailShardFile($oldEmailKey), $oldEmailKey, $id);
+        self::shardPut(self::nameShardFile($nameKey), $nameKey, $id);
+        self::shardPut(self::emailShardFile($emailKey), $emailKey, $id);
+
+        FileDB::mutate(self::DIR . '/' . $id, function (array &$data) use ($newName, $newEmail): void {
+            $data['username'] = $newName;
+            $data['email'] = $newEmail;
+            $data['about'] = '';
+            $data['location'] = '';
+            $data['website'] = '';
+            $data['password_hash'] = password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT);
+            $data['password_changed_at'] = time();
+            $data['is_blocked'] = true;
+            $data['anonymized'] = true;
+        });
+
+        Reads::forgetForUser($id);
+        PasswordReset::forgetForUser($id);
+        EmailVerification::forgetForUser($id);
+        Authors::forget($id);
+        return true;
+    }
+
+    /**
      * Удаление аккаунта: O(1) в запросе.
      * Аккаунт блокируется и исчезает из индекса/записи сразу; каскад по контенту
      * и личные файлы (жалобы/токены) доубираются фоновой задачей user.purge.

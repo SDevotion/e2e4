@@ -49,6 +49,7 @@ final class ModerationLog
         'user.unblock'    => 'Разблокировка пользователя',
         'user.activate'   => 'Активация аккаунта',
         'user.delete'     => 'Удаление пользователя',
+        'user.anonymize'  => 'Анонимизация пользователя',
         'user.purge'      => 'Очистка данных пользователя',
         // Жалобы
         'report.create'   => 'Новая жалоба',
