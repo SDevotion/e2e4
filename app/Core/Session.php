@@ -12,6 +12,8 @@ namespace App\Core;
  * параллельные запросы пользователя не сериализуются); записи (put/flash/
  * csrfToken/pullFlash/clearOld) открывают write-сессию. Гости без cookie не
  * стартуют сессию нигде.
+ * v6.1: verifyCsrf() больше не требует PHP_SESSION_ACTIVE — read_and_close
+ * сразу закрывает сессию (статус NONE), прежняя проверка отклоняла любой POST.
  */
 final class Session
 {
@@ -79,7 +81,10 @@ final class Session
     public static function verifyCsrf(mixed $token): bool
     {
         self::boot(false);
-        if (session_status() !== PHP_SESSION_ACTIVE) return false;
+        // read_and_close сразу закрывает сессию: статус после boot — NONE,
+        // но $_SESSION загружен. Проверяем наличие данных, а не статус сессии:
+        // прежняя проверка статуса отклоняла ЛЮБОЙ POST (вечный 419).
+        if (!isset($_SESSION) || !is_array($_SESSION)) return false;
         $stored = $_SESSION['_token'] ?? '';
         return is_string($token) && $token !== '' && is_string($stored) && $stored !== ''
             && hash_equals($stored, $token);
