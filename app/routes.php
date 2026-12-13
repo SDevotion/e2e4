@@ -146,3 +146,8 @@ $router->post('/admin/mail/test', 'Admin/MailController@test');
 // ---- Админка: диспетчер задач (очередь, псевдо-cron, ручной запуск групп) ----
 $router->get('/admin/cron',            'Admin/CronController@index');
 $router->post('/admin/cron/{job}/run', 'Admin/CronController@run');
+
+// ---- Админка: резервное копирование ----
+$router->get('/admin/backup',      'Admin/BackupController@index');
+$router->post('/admin/backup',     'Admin/BackupController@update');
+$router->post('/admin/backup/run', 'Admin/BackupController@run');
