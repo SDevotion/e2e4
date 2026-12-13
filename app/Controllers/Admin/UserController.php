@@ -104,31 +104,55 @@ final class UserController extends BaseController
     }
 
     /**
-     * Удаление аккаунта каскадно убирает его темы, сообщения и связанные данные.
-     * Сам каскад асинхронный: его итог пишет лог User::purge (user.purge).
+     * Удаление аккаунта. Режим по умолчанию — анонимизация (контент остаётся,
+     * личные данные обезличиваются, аккаунт блокируется). Опция purge —
+     * каскадное удаление вместе с контентом (для спамеров); тела уезжают
+     * в корзину на 7 дней (мягкое удаление), итог каскада пишет user.purge.
      */
     public function delete(string $id): void
     {
         $this->requirePermission('admin.users');
         $user = $this->findTarget($id);
+        $mode = Request::input('mode', 'anonymize');
 
         [$actorId, $actorName] = ModerationLog::actor();
-        User::delete((int)$user['id'], $actorId, $actorName);
 
+        if ($mode === 'purge') {
+            User::delete((int)$user['id'], $actorId, $actorName);
+            ModerationLog::add(
+                'user.delete',
+                $actorId,
+                $actorName,
+                'Пользователь ' . $user['username']
+                    . ' (роль: ' . Gate::roleLabel((string)($user['role'] ?? 'user'))
+                    . ', тем: ' . (int)($user['topics_count'] ?? 0)
+                    . ', сообщений: ' . (int)($user['posts_count'] ?? 0)
+                    . '); каскад удаления поставлен в очередь',
+                0,
+                ['user_id' => (int)$user['id']]
+            );
+            Session::flash('success', 'Пользователь ' . $user['username'] . ' удалён вместе с темами и сообщениями (тела в корзине 7 дней).');
+            redirect('/admin/users');
+        }
+
+        // По умолчанию — анонимизация: контент сохраняется, данные обезличиваются.
+        if (!User::anonymize((int)$user['id'])) {
+            Session::flash('error', 'Не удалось анонимизировать пользователя.');
+            redirect('/admin/users');
+        }
         ModerationLog::add(
-            'user.delete',
+            'user.anonymize',
             $actorId,
             $actorName,
             'Пользователь ' . $user['username']
                 . ' (роль: ' . Gate::roleLabel((string)($user['role'] ?? 'user'))
                 . ', тем: ' . (int)($user['topics_count'] ?? 0)
                 . ', сообщений: ' . (int)($user['posts_count'] ?? 0)
-                . '); каскад удаления поставлен в очередь',
+                . ') анонимизирован: контент сохранён, личные данные обезличены, аккаунт заблокирован',
             0,
             ['user_id' => (int)$user['id']]
         );
-
-        Session::flash('success', 'Пользователь ' . $user['username'] . ' удалён вместе со всеми темами и сообщениями.');
+        Session::flash('success', 'Пользователь ' . $user['username'] . ' анонимизирован: контент сохранён, данные обезличены.');
         redirect('/admin/users');
     }
 
