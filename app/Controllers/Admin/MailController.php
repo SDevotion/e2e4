@@ -82,6 +82,9 @@ final class MailController extends BaseController
             if (!filter_var($fields['from_email'], FILTER_VALIDATE_EMAIL)) {
                 $errors[] = 'Для включения почты укажите корректный адрес отправителя.';
             }
+            if (!Settings::validSiteUrl($fields['site_url'])) {
+                $errors[] = 'Для включения почты укажите адрес форума вида https://example.com — из него строятся ссылки в письмах.';
+            }
         }
 
         if ($errors) {
