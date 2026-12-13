@@ -167,7 +167,7 @@ test('первичный админ: гейт Router — 403 JSON для нес�
 
 // ---------- Secure-cookie ----------
 
-test('secure-cookie: isHttps распознаёт TLS и прокси, не доверяет http', function () {
+test('secure-cookie: isHttps доверяет серверным индикаторам, а не X-Forwarded-Proto', function () {
     iaSessionReset();
     try {
         assertFalse(Session::isHttps(), 'plain HTTP — не HTTPS');
@@ -182,8 +182,11 @@ test('secure-cookie: isHttps распознаёт TLS и прокси, не до
         assertTrue(Session::isHttps(), 'REQUEST_SCHEME=https');
         unset($_SERVER['REQUEST_SCHEME']);
 
+        // XFP ставит прокси/CDN и он подделываем: доверять ему нельзя — иначе
+        // за прокси с XFP=https клиент по HTTP получит Secure-cookie, не вернёт
+        // её и словит 419 на логине. Регрессия того самого бага.
         $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'https';
-        assertTrue(Session::isHttps(), 'X-Forwarded-Proto=https');
+        assertFalse(Session::isHttps(), 'X-Forwarded-Proto=https сам по себе НЕ включает Secure');
         $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'http';
         assertFalse(Session::isHttps(), 'X-Forwarded-Proto=http — не HTTPS');
     } finally {
