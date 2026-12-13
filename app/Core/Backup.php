@@ -8,7 +8,7 @@ namespace App\Core;
  *
  * v3.5: проверка phar.readonly; если phar недоступен/readonly — зависимост-free
  * fallback: чистый PHP tar (USTAR) + gzopen (без phar и без exec). Исключаем
- * cache/ и trash/ (восстановимые/удалённые данные), *.tmp/*.lock.
+ * cache/ (восстановимый кэш), *.tmp/*.lock. Корзина trash/ ВКЛЮЧЕНА в бэкап.
  * Бэкап — best effort: при сбое error_log, форум продолжает работать.
  */
 final class Backup
@@ -178,7 +178,6 @@ final class Backup
             static function (\SplFileInfo $current): bool {
                 $path = $current->getPathname();
                 if (str_contains($path, STORAGE_PATH . '/cache/')) return false;
-                if (str_contains($path, STORAGE_PATH . '/trash/')) return false;
                 if (str_ends_with($path, '.tmp') || str_ends_with($path, '.lock')) return false;
                 return $current->isFile();
             }
