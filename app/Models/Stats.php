@@ -90,7 +90,8 @@ final class Stats
         }, false);
     }
 
-    public static function refreshSection(int $sectionId): void
+    /** Чистый пересчёт агрегата раздела по индексу (без записи). */
+    private static function sectionData(int $sectionId): array
     {
         $rows = FileDB::logRead('topics/section_' . $sectionId);
         $topics = count($rows);
@@ -105,36 +106,55 @@ final class Stats
             $topic = FileDB::recordGet('topics', (int)$lastRow['id']);
             if ($topic) $last = self::lastRow($topic);
         }
+        return ['topics' => $topics, 'posts' => $posts, 'last' => $last];
+    }
 
-        FileDB::mutate(self::FILE, function (array &$data) use ($sectionId, $topics, $posts, $last): void {
-            $data['sections'][$sectionId] = ['topics' => $topics, 'posts' => $posts, 'last' => $last];
+    public static function refreshSection(int $sectionId): void
+    {
+        $sec = self::sectionData($sectionId);
+        FileDB::mutate(self::FILE, function (array &$data) use ($sectionId, $sec): void {
+            $data['sections'][$sectionId] = $sec;
             self::recalcTotals($data);
         }, false);
     }
 
     public static function onTopicChanged(array $topic): void
     {
-        self::refreshSection((int)$topic['section_id']);
-        FileDB::mutate(self::FILE, function (array &$data) use ($topic): void {
+        // Одна мутация stats.json вместо двух (refreshSection + touchRecent).
+        $sid = (int)$topic['section_id'];
+        $sec = self::sectionData($sid);
+        FileDB::mutate(self::FILE, function (array &$data) use ($sid, $sec, $topic): void {
+            $data['sections'][$sid] = $sec;
             self::touchRecent($data, $topic);
+            self::recalcTotals($data);
         }, false);
     }
 
     public static function onTopicDeleted(array $topic): void
     {
-        self::refreshSection((int)$topic['section_id']);
-        FileDB::mutate(self::FILE, function (array &$data) use ($topic): void {
+        $sid = (int)$topic['section_id'];
+        $sec = self::sectionData($sid);
+        FileDB::mutate(self::FILE, function (array &$data) use ($sid, $sec, $topic): void {
+            $data['sections'][$sid] = $sec;
             $data['recent'] = array_values(array_filter(
                 $data['recent'] ?? [],
                 fn (array $row): bool => (int)$row['id'] !== (int)$topic['id']
             ));
+            self::recalcTotals($data);
         }, false);
     }
 
     public static function onTopicMoved(array $topic, int $fromSection): void
     {
-        self::refreshSection($fromSection);
-        self::refreshSection((int)$topic['section_id']);
+        // Оба раздела — в одной мутации stats.json.
+        $toSection = (int)$topic['section_id'];
+        $from = self::sectionData($fromSection);
+        $to   = self::sectionData($toSection);
+        FileDB::mutate(self::FILE, function (array &$data) use ($fromSection, $toSection, $from, $to): void {
+            $data['sections'][$fromSection] = $from;
+            $data['sections'][$toSection]   = $to;
+            self::recalcTotals($data);
+        }, false);
     }
 
     public static function rebuildAll(): void

@@ -31,16 +31,86 @@ final class User
     private const PURGE_BATCH = 25;
     private const PURGE_BUDGET = 0.25;
 
+    /** Шарды индекса name/email (#4): карты разнесены по бакетам, мета компактна. */
+    private const SHARDS = 64;
+
     private static function index(): array
     {
+        self::ensureSharded();
         $index = FileDB::jsonRead(self::INDEX);
         return [
             'next_id'     => (int)($index['next_id'] ?? 0),
             'ids'         => array_map('intval', $index['ids'] ?? []),
-            'by_name'     => $index['by_name'] ?? [],
-            'by_email'    => $index['by_email'] ?? [],
             'role_counts' => $index['role_counts'] ?? [],
         ];
+    }
+
+    private static function bucket(string $key): int
+    {
+        return crc32($key) % self::SHARDS;
+    }
+
+    private static function nameShardFile(string $key): string
+    {
+        return self::DIR . '/name_' . self::bucket($key);
+    }
+
+    private static function emailShardFile(string $key): string
+    {
+        return self::DIR . '/email_' . self::bucket($key);
+    }
+
+    private static function nameShard(string $key): array
+    {
+        return FileDB::jsonRead(self::nameShardFile($key));
+    }
+
+    private static function emailShard(string $key): array
+    {
+        return FileDB::jsonRead(self::emailShardFile($key));
+    }
+
+    /** Занять ключ в шарде под его блокировкой; повторная занятость — исключение. */
+    private static function shardPut(string $file, string $key, int $id): void
+    {
+        FileDB::mutate($file, function (array &$map) use ($key, $id): void {
+            if (isset($map[$key])) {
+                throw new \RuntimeException('Имя или e-mail уже заняты');
+            }
+            $map[$key] = $id;
+        });
+    }
+
+    private static function shardForget(string $file, string $key, int $id): void
+    {
+        FileDB::mutate($file, function (array &$map) use ($key, $id): void {
+            if ((int)($map[$key] ?? 0) === $id) unset($map[$key]);
+        });
+    }
+
+    /**
+     * Ленивая миграция (#4): старый индекс хранил by_name/by_email целиком в
+     * users/index — каждая регистрация перезаписывала все карты. Разносим их
+     * по шардам один раз; мета остаётся компактной (next_id/ids/role_counts).
+     */
+    private static function ensureSharded(): void
+    {
+        $probe = FileDB::jsonRead(self::INDEX);
+        if (!isset($probe['by_name']) && !isset($probe['by_email'])) return;
+
+        FileDB::mutate(self::INDEX, function (array &$idx): void {
+            $names  = $idx['by_name'] ?? [];
+            $emails = $idx['by_email'] ?? [];
+            unset($idx['by_name'], $idx['by_email']);
+            foreach ($names as $k => $id) {
+                $f = self::DIR . '/name_' . (crc32((string)$k) % self::SHARDS);
+                FileDB::mutate($f, function (array &$m) use ($k, $id): void { $m[(string)$k] = (int)$id; });
+            }
+            foreach ($emails as $k => $id) {
+                $f = self::DIR . '/email_' . (crc32((string)$k) % self::SHARDS);
+                FileDB::mutate($f, function (array &$m) use ($k, $id): void { $m[(string)$k] = (int)$id; });
+            }
+        });
     }
 
     public static function find(int $id): ?array
@@ -50,13 +120,17 @@ final class User
 
     public static function findByName(string $name): ?array
     {
-        $id = self::index()['by_name'][mb_strtolower($name)] ?? null;
+        self::ensureSharded();
+        $key = mb_strtolower($name);
+        $id = self::nameShard($key)[$key] ?? null;
         return $id === null ? null : self::find((int)$id);
     }
 
     public static function findByEmail(string $email): ?array
     {
-        $id = self::index()['by_email'][mb_strtolower($email)] ?? null;
+        self::ensureSharded();
+        $key = mb_strtolower($email);
+        $id = self::emailShard($key)[$key] ?? null;
         return $id === null ? null : self::find((int)$id);
     }
 
@@ -65,15 +139,18 @@ final class User
         $nameKey = mb_strtolower($username);
         $emailKey = mb_strtolower($email);
 
-        $id = FileDB::mutate(self::INDEX, function (array &$index) use ($username, $email, $nameKey, $emailKey): int {
-            if (isset($index['by_name'][$nameKey]) || isset($index['by_email'][$emailKey])) {
-                throw new \RuntimeException('Имя или e-mail уже заняты');
-            }
+        self::ensureSharded();
+
+        // Быстрая проверка занятости; под блокировкой шарда перепроверим.
+        if (isset(self::nameShard($nameKey)[$nameKey]) || isset(self::emailShard($emailKey)[$emailKey])) {
+            throw new \RuntimeException('Имя или e-mail уже заняты');
+        }
+
+        // Резервируем id и счётчики в компактной мете (без карт name/email).
+        $id = FileDB::mutate(self::INDEX, function (array &$index): int {
             $id = (int)($index['next_id'] ?? 0) + 1;
             $index['next_id'] = $id;
             $index['ids'][] = $id;
-            $index['by_name'][$nameKey] = $id;
-            $index['by_email'][$emailKey] = $id;
             $index['role_counts']['user'] = (int)($index['role_counts']['user'] ?? 0) + 1;
             return $id;
         });
@@ -96,15 +173,18 @@ final class User
         ];
 
         try {
+            // Уникальность — под блокировкой соответствующего шарда.
+            self::shardPut(self::nameShardFile($nameKey), $nameKey, $id);
+            self::shardPut(self::emailShardFile($emailKey), $emailKey, $id);
             FileDB::recordCreate(self::DIR, $id, $user);
         } catch (\Throwable $e) {
-            FileDB::mutate(self::INDEX, function (array &$index) use ($id, $nameKey, $emailKey): void {
+            self::shardForget(self::nameShardFile($nameKey), $nameKey, $id);
+            self::shardForget(self::emailShardFile($emailKey), $emailKey, $id);
+            FileDB::mutate(self::INDEX, function (array &$index) use ($id): void {
                 $index['ids'] = array_values(array_filter(
                     array_map('intval', $index['ids'] ?? []),
                     static fn (int $existing): bool => $existing !== $id
                 ));
-                if ((int)($index['by_name'][$nameKey] ?? 0) === $id) unset($index['by_name'][$nameKey]);
-                if ((int)($index['by_email'][$emailKey] ?? 0) === $id) unset($index['by_email'][$emailKey]);
                 $index['role_counts']['user'] = max(0, (int)($index['role_counts']['user'] ?? 0) - 1);
             });
             throw $e;
@@ -383,17 +463,17 @@ final class User
 
     private static function removeFromIndex(int $id, string $username, string $email, string $role): void
     {
-        FileDB::mutate(self::INDEX, function (array &$index) use ($id, $username, $email, $role): void {
+        $nameKey = mb_strtolower($username);
+        $emailKey = mb_strtolower($email);
+        FileDB::mutate(self::INDEX, function (array &$index) use ($id, $role): void {
             $index['ids'] = array_values(array_filter(
                 array_map('intval', $index['ids'] ?? []),
                 fn (int $existing): bool => $existing !== $id
             ));
-            $nameKey = mb_strtolower($username);
-            $emailKey = mb_strtolower($email);
-            if ((int)($index['by_name'][$nameKey] ?? 0) === $id) unset($index['by_name'][$nameKey]);
-            if ((int)($index['by_email'][$emailKey] ?? 0) === $id) unset($index['by_email'][$emailKey]);
             $index['role_counts'][$role] = max(0, (int)($index['role_counts'][$role] ?? 0) - 1);
         });
+        self::shardForget(self::nameShardFile($nameKey), $nameKey, $id);
+        self::shardForget(self::emailShardFile($emailKey), $emailKey, $id);
     }
 
     public static function adjustCounters(int $id, int $topicsDelta = 0, int $postsDelta = 0): void
