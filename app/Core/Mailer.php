@@ -245,7 +245,10 @@ final class Mailer
 
     private static function ehloName(): string
     {
-        $host = preg_replace('/[^a-z0-9.\-]/i', '', (string)($_SERVER['HTTP_HOST'] ?? 'localhost'));
+        // Имя для EHLO/Message-ID берём из настроенного адреса форума, а не из
+        // Host запроса (подделываем). Нет настройки — нейтральный localhost.
+        $host = (string)parse_url((string)(Settings::mail()['site_url'] ?? ''), PHP_URL_HOST);
+        $host = preg_replace('/[^a-z0-9.\-]/i', '', $host);
         return $host !== '' ? $host : 'localhost';
     }
 

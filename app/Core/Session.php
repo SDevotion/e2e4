@@ -14,7 +14,8 @@ namespace App\Core;
  * стартуют сессию нигде.
  * v6.1: verifyCsrf() больше не требует PHP_SESSION_ACTIVE — read_and_close
  * сразу закрывает сессию (статус NONE), прежняя проверка отклоняла любой POST.
- * v6.2: cookie_secure по HTTPS (прямой TLS или X-Forwarded-Proto).
+ * v6.2: cookie_secure по HTTPS (серверные HTTPS/REQUEST_SCHEME, без XFP).
+ * v6.3: isHttps не доверяет X-Forwarded-Proto — чинит 419 логина за прокси.
  */
 final class Session
 {
@@ -35,17 +36,19 @@ final class Session
     }
 
     /**
-     * HTTPS ли запрос — для флага Secure у session-cookie. Учитываем прямой
-     * TLS и обратный прокси (X-Forwarded-Proto). Подделка XFP на plain-HTTP
-     * лишь добавит Secure (cookie перестанет слаться по HTTP) — даунгрейд
-     * настоящего HTTPS невозможен, поэтому доверие заголовку безопасно.
+     * HTTPS ли запрос — для флага Secure у session-cookie. Доверяем ТОЛЬКО
+     * серверным индикаторам (HTTPS / REQUEST_SCHEME), а не X-Forwarded-Proto.
+     *
+     * XFP ставит прокси/CDN и он подделываем. Если прокси шлёт XFP=https, а
+     * клиент заходит по HTTP, cookie получит Secure и браузер не вернёт её по
+     * HTTP — сессия потеряется, любой POST даст 419 (реальный баг логина).
+     * За TLS-терминирующим прокси сервер должен сам выставлять HTTPS=on
+     * (nginx: fastcgi_param HTTPS on; Apache: SetEnvIf/RequestHeader).
      */
     public static function isHttps(): bool
     {
         if (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off') return true;
-        if (($_SERVER['REQUEST_SCHEME'] ?? '') === 'https') return true;
-        if (strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https') return true;
-        return false;
+        return ($_SERVER['REQUEST_SCHEME'] ?? '') === 'https';
     }
 
     public static function close(): void

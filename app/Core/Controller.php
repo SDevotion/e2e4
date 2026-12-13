@@ -121,15 +121,16 @@ abstract class Controller
         redirect($redirectTo);
     }
 
-    /** Абсолютная ссылка для письма: site_url из настроек почты либо автоопределение */
-    protected static function absoluteUrl(string $path, array $settings): string
+    /**
+     * Абсолютная ссылка для письма — ТОЛЬКО из настроенного site_url.
+     * Host запроса не используем: он подделываем (password-reset poisoning —
+     * жертва получает ссылку на домен атакующего и отдаёт ему токен).
+     * Без настроенного site_url ссылку не строим (null) — письмо не отправляем.
+     */
+    protected static function absoluteUrl(string $path, array $settings): ?string
     {
         $base = trim((string)($settings['site_url'] ?? ''));
-        if ($base !== '') return rtrim($base, '/') . '/' . ltrim($path, '/');
-
-        $https = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off')
-            || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
-        $host = (string)($_SERVER['HTTP_HOST'] ?? 'localhost');
-        return ($https ? 'https://' : 'http://') . $host . url($path);
+        if ($base === '') return null;
+        return rtrim($base, '/') . '/' . ltrim($path, '/');
     }
 }
