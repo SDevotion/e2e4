@@ -3,14 +3,14 @@ $statusBadge = ['open' => 'badge--unread', 'accepted' => 'badge--ok', 'rejected'
 $tabs = ['open' => 'Открытые', 'accepted' => 'Принятые', 'rejected' => 'Отклонённые', 'all' => 'Все'];
 ?>
 
-<div class="page-head">
-    <h1 class="page-title">Жалобы</h1>
-    <div class="row-actions">
+<div class="flex items-center px-4 pb-4 justify-between">
+    <h1 class="font-medium text-sm/5 text-black/75">Жалобы</h1>
+    <div class="flex gap-2 items-center">
         <?php if (can('scheduled.edit') || can('scheduled.publish') || can('scheduled.delete')): ?>
-            <a class="btn btn--ghost" href="<?= url('/moderation/scheduled') ?>">⏰ Отложенные публикации</a>
+            <a class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" href="<?= url('/moderation/scheduled') ?>">Отложенные публикации</a>
         <?php endif; ?>
-        <a class="btn btn--ghost" href="<?= url('/moderation/log') ?>">📜 Лог модерации</a>
-        <a class="btn btn--ghost" href="<?= url('/moderation/trash') ?>">🗑 Корзина</a>
+        <a class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" href="<?= url('/moderation/log') ?>">Лог модерации</a>
+        <a class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" href="<?= url('/moderation/trash') ?>">Корзина</a>
     </div>
 </div>
 
@@ -26,16 +26,24 @@ $tabs = ['open' => 'Открытые', 'accepted' => 'Принятые', 'reject
 <?php if ($reports === []): ?>
     <div class="card empty">Жалоб в этой категории нет.</div>
 <?php else: ?>
-    <div class="card">
-        <table class="admin-table">
-            <thead>
-            <tr><th>#</th><th>Объект жалобы</th><th>Причина</th><th>Автор</th><th>Дата</th><th>Статус</th><th>Решение</th></tr>
-            </thead>
-            <tbody>
-            <?php foreach ($reports as $r): ?>
+    <div class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden">
+        <table class="w-full table-auto border-collapse text-xs/5">
+            <thead class="bg-zinc-50 border-b border-zinc-200">
                 <tr>
-                    <td><?= (int)$r['id'] ?></td>
-                    <td>
+                    <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">#</th>
+                    <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Объект жалобы</th>
+                    <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Причина</th>
+                    <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Автор</th>
+                    <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Дата</th>
+                    <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Статус</th>
+                    <th class="border-b border-zinc-200 p-4 text-left font-medium text-black/50">Решение</th>
+                </tr>
+            </thead>
+            <tbody class="bg-white">
+            <?php foreach ($reports as $r): ?>
+                <tr class="not-last:border-b not-last:border-zinc-200">
+                    <td class="p-4 text-left text-black/75"><?= (int)$r['id'] ?></td>
+                    <td class="p-4 text-left text-black/75">
                         <span class="badge badge--role"><?= e(\App\Models\Report::TYPES[$r['type']] ?? $r['type']) ?></span>
                         <?php if (!empty($r['target_url'])): ?>
                             <a href="<?= url($r['target_url']) ?>"><?= e($r['target_title']) ?></a>
@@ -43,21 +51,21 @@ $tabs = ['open' => 'Открытые', 'accepted' => 'Принятые', 'reject
                             <span class="muted"><?= e($r['target_title']) ?> (удалён)</span>
                         <?php endif; ?>
                     </td>
-                    <td><?= nl2br(e($r['reason'])) ?></td>
-                    <td><?= e($r['author_name']) ?></td>
-                    <td class="muted"><?= format_date((int)$r['created_at']) ?></td>
-                    <td><span class="badge <?= e($statusBadge[$r['status']] ?? 'badge--role') ?>"><?= e(\App\Models\Report::STATUSES[$r['status']] ?? $r['status']) ?></span></td>
-                    <td>
+                    <td class="p-4 text-left text-black/75"><?= nl2br(e($r['reason'])) ?></td>
+                    <td class="p-4 text-left text-black/75"><?= e($r['author_name']) ?></td>
+                    <td class="p-4 text-left text-black/75" class="muted"><?= format_date((int)$r['created_at']) ?></td>
+                    <td class="p-4 text-left text-black/75"><span class="badge <?= e($statusBadge[$r['status']] ?? 'badge--role') ?>"><?= e(\App\Models\Report::STATUSES[$r['status']] ?? $r['status']) ?></span></td>
+                    <td class="p-4 text-left text-black/75">
                         <?php if (($r['status'] ?? 'open') === 'open'): ?>
                             <?php if ($canResolve): ?>
-                                <div class="row-actions">
-                                    <form method="post" action="<?= url('/moderation/report/' . $r['id'] . '/accept') ?>" class="inline-form">
+                                <div class="flex gap-2 items-center">
+                                    <form method="post" action="<?= url('/moderation/report/' . $r['id'] . '/accept') ?>" class="flex gap-2 items-center">
                                         <?= csrf_field() ?>
-                                        <button class="btn btn--sm btn--primary" type="submit">Принять</button>
+                                        <button class="flex items-center gap-2 rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 hover:no-underline" type="submit">Принять</button>
                                     </form>
-                                    <form method="post" action="<?= url('/moderation/report/' . $r['id'] . '/reject') ?>" class="inline-form">
+                                    <form method="post" action="<?= url('/moderation/report/' . $r['id'] . '/reject') ?>" class="flex gap-2 items-center">
                                         <?= csrf_field() ?>
-                                        <button class="btn btn--sm btn--ghost" type="submit">Отклонить</button>
+                                        <button class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" type="submit">Отклонить</button>
                                     </form>
                                 </div>
                             <?php else: ?>
@@ -75,4 +83,4 @@ $tabs = ['open' => 'Открытые', 'accepted' => 'Принятые', 'reject
     <?= paginate_links($pagination) ?>
 <?php endif; ?>
 
-<p class="muted">Принятие жалобы фиксирует нарушение, но не удаляет контент автоматически — используйте инструменты модерации (удаление темы/сообщения, блокировка пользователя).</p>
+<p class="p-4 text-xs/5 text-black/50">Принятие жалобы фиксирует нарушение, но не удаляет контент автоматически — используйте инструменты модерации (удаление темы/сообщения, блокировка пользователя).</p>
