@@ -129,8 +129,6 @@ h1, h2, h3 { line-height: 1.25; }
 .form-card { padding: 24px; max-width: 420px; }
 .form-card--wide { max-width: none; }
 .form-card h1 { margin: 0 0 16px; font-size: 22px; }
-.auth-wrap { display: flex; justify-content: center; padding-top: 24px; }
-.auth-alt { text-align: center; margin: 14px 0 0; }
 .field { margin-bottom: 14px; }
 .field label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 5px; }
 .field small { display: block; margin-top: 4px; }
