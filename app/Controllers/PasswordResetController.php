@@ -51,13 +51,17 @@ final class PasswordResetController extends Controller
             if ($limit['allowed']) {
                 $token = PasswordReset::issue((int)$user['id']);
                 $link = self::absoluteUrl('/reset-password/' . $token, $settings);
-                $result = Mailer::queue(
-                    $settings,
-                    (string)$user['email'],
-                    'Восстановление пароля — Форум',
-                    $this->letter((string)$user['username'], $link, $settings)
-                );
-                if (!$result['ok']) error_log('[password-reset] mail queue: ' . $result['error']);
+                if ($link === null) {
+                    error_log('[password-reset] site_url не настроен — письмо со ссылкой не отправлено (защита от подмены Host).');
+                } else {
+                    $result = Mailer::queue(
+                        $settings,
+                        (string)$user['email'],
+                        'Восстановление пароля — Форум',
+                        $this->letter((string)$user['username'], $link, $settings)
+                    );
+                    if (!$result['ok']) error_log('[password-reset] mail queue: ' . $result['error']);
+                }
             }
         }
 

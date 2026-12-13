@@ -95,6 +95,10 @@ final class ActivationController extends Controller
     {
         $token = EmailVerification::issue((int)$user['id']);
         $link = self::absoluteUrl('/activate/' . $token, $settings);
+        if ($link === null) {
+            error_log('[activation] site_url не настроен — письмо активации не отправлено (защита от подмены Host).');
+            return ['ok' => false, 'error' => 'site_url не настроен'];
+        }
         $result = Mailer::queue(
             $settings,
             (string)$user['email'],

@@ -43,6 +43,11 @@ final class AuthController extends Controller
             $this->formFail(['Заполните все поля.'], ['username' => $username], '/login');
         }
 
+        // Лимит на конкретный аккаунт: IP-лимит обходится распределённым ботнетом,
+        // а этот — нет. Считаем по имени ДО проверки пароля и для несуществующих
+        // имён тоже, чтобы лимит нельзя было обойти перебором имён.
+        $this->throttle('login.account', 10, 900, '/login', mb_strtolower($username));
+
         $user = User::findByName($username);
         if (!$user || !password_verify($password, $user['password_hash'])) {
             $this->formFail(['Неверное имя пользователя или пароль.'], ['username' => $username], '/login');
@@ -65,6 +70,7 @@ final class AuthController extends Controller
         }
 
         RateLimiter::clear('login');
+        RateLimiter::clear('login.account', mb_strtolower($username));
         Auth::login($user);
         Session::flash('success', 'С возвращением, ' . $user['username'] . '!');
         $this->formRedirect($this->successTarget());
