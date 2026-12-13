@@ -6,6 +6,7 @@ namespace App\Models;
 use App\Core\FileDB;
 use App\Core\Markdown;
 use App\Core\Paginator;
+use App\Core\RenderCache;
 
 /**
  * Сообщения: append-only журнал метаданных + append-only журнал тел.
@@ -122,9 +123,10 @@ final class Post
         );
 
         foreach ($result['items'] as &$row) {
-            $row['html'] = Markdown::toHtml(self::bodyGet($topicId, (int)$row['id']) ?? '');
+            $row['html'] = RenderCache::render($topicId, (int)$row['id'], self::bodyGet($topicId, (int)$row['id']) ?? '');
         }
         unset($row);
+        RenderCache::flush($topicId);
 
         return $result;
     }
@@ -182,7 +184,9 @@ final class Post
 
     public static function rendered(int $topicId, int $postId): string
     {
-        return Markdown::toHtml(self::bodyGet($topicId, $postId) ?? '');
+        $html = RenderCache::render($topicId, $postId, self::bodyGet($topicId, $postId) ?? '');
+        RenderCache::flush($topicId);
+        return $html;
     }
 
     /** Превью сообщения для ленты: ограниченный по длине HTML с форматированием. */
@@ -199,7 +203,8 @@ final class Post
         $row = $rows[0];
         $id  = (int)$row['id'];
         $row['body'] = self::bodyGet($topicId, $id) ?? '';
-        $row['html'] = Markdown::toHtml($row['body']);
+        $row['html'] = RenderCache::render($topicId, $id, $row['body']);
+        RenderCache::flush($topicId);
 
         return $row;
     }
