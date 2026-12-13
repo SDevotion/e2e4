@@ -49,10 +49,29 @@ final class Settings
     public const POST_DEFAULT_EDIT_WINDOW = 0;
     public const POST_MAX_EDIT_WINDOW     = 525600; // год в минутах
 
+    /** Резервное копирование: границы формы админки. */
+    public const BACKUP_KEEP_MIN     = 1;
+    public const BACKUP_KEEP_MAX     = 30;
+    public const BACKUP_PERIOD_MIN_H = 1;
+    public const BACKUP_PERIOD_MAX_H = 168;
+
+    /** Категории данных для состава копии: подпись и значение по умолчанию. */
+    public const BACKUP_CATEGORIES = [
+        'content'    => ['label' => 'Темы, сообщения, опросы', 'default' => true],
+        'users'      => ['label' => 'Пользователи и роли', 'default' => true],
+        'settings'   => ['label' => 'Настройки форума', 'default' => true],
+        'revisions'  => ['label' => 'Ревизии правок и снапшоты опросов', 'default' => true],
+        'trash'      => ['label' => 'Корзина (удалённые данные)', 'default' => true],
+        'moderation' => ['label' => 'Лог модерации', 'default' => true],
+        'reports'    => ['label' => 'Жалобы', 'default' => true],
+        'service'    => ['label' => 'Служебные (прочитанное, просмотры, счётчики)', 'default' => false],
+    ];
+
     private const FILE              = 'settings/mail';
     private const CONTENT_FILE      = 'settings/content';
     private const REGISTRATION_FILE = 'settings/registration';
     private const POSTS_FILE        = 'settings/posts';
+    private const BACKUP_FILE       = 'settings/backup';
 
     public static function mail(): array
     {
@@ -271,5 +290,33 @@ final class Settings
         // Меню правок и формы ответа на страницах тем зависят от этих настроек —
         // сбрасываем гостевой micro-cache (как и другие настройки контента).
         ContentVersion::bump();
+    }
+
+    /**
+     * Раздел «Резервное копирование». Отсутствующий файл = бэкапы включены,
+     * 7 копий, раз в сутки, все основные категории (служебные — нет).
+     * @return array{enabled: bool, keep: int, period_hours: int, include: array<string, bool>}
+     */
+    public static function backup(): array
+    {
+        $data = FileDB::jsonRead(self::BACKUP_FILE);
+        $raw  = (array)($data['include'] ?? []);
+        $include = [];
+        foreach (self::BACKUP_CATEGORIES as $key => $meta) {
+            $include[$key] = array_key_exists($key, $raw) ? !empty($raw[$key]) : (bool)$meta['default'];
+        }
+        return [
+            'enabled'      => array_key_exists('enabled', $data) ? !empty($data['enabled']) : true,
+            'keep'         => self::clamp((int)($data['keep'] ?? 7), self::BACKUP_KEEP_MIN, self::BACKUP_KEEP_MAX),
+            'period_hours' => self::clamp((int)($data['period_hours'] ?? 24), self::BACKUP_PERIOD_MIN_H, self::BACKUP_PERIOD_MAX_H),
+            'include'      => $include,
+        ];
+    }
+
+    public static function saveBackup(array $fields): void
+    {
+        FileDB::mutate(self::BACKUP_FILE, function (array &$data) use ($fields): void {
+            $data = $fields;
+        });
     }
 }
