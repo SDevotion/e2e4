@@ -10,16 +10,12 @@ use App\Core\Paginator;
 /**
  * Сообщения: append-only журнал метаданных + тела .md (+ кэш .html).
  * v3: мемоизация отсортированных rows().
- * v3.1: deleteMany() — батч-удаление сообщений одного автора в теме:
- * один проход tombstone + один батч жалоб + один сдвиг счётчиков.
- * v3.9: delete()/deleteMany() отдают снятые жалобы через out-параметр —
- * вызывающий код пишет их в лог модерации.
+ * v5 (perf): page() не делает usort по журналу — он уже упорядочен по id.
  */
 final class Post
 {
     public const MAX_BODY = 20000;
 
-    /** Настраиваемый лимит длины сообщения (символов) из раздела «Сообщения». */
     public static function maxBody(): int
     {
         return Settings::posts()['max_length'];
@@ -43,11 +39,14 @@ final class Post
 
     public static function page(int $topicId, int $page): array
     {
+        // Журнал posts/topic_{id} уже упорядочен по id (монотонный next_id под
+        // блокировкой темы, tombstone-удаления сохраняют порядок). null-компаратор:
+        // logSlice не делает usort по всему журналу на каждую страницу.
         $result = FileDB::logSlice(
             self::log($topicId),
             $page,
             Paginator::PER_PAGE,
-            fn (array $a, array $b): int => (int)$a['id'] <=> (int)$b['id'],
+            null,
             'post'
         );
 
@@ -109,16 +108,11 @@ final class Post
         return null;
     }
 
-    /** Готовый HTML сообщения: рендер Markdown с кэшем .html рядом с .md. */
     public static function rendered(int $topicId, int $postId): string
     {
         return Markdown::renderFile(self::body($topicId, $postId));
     }
 
-    /**
-     * Первое сообщение темы с телом и отрендеренным HTML.
-     * Нужно на каждой странице темы: карточка-лид видна всегда.
-     */
     public static function first(int $topicId): ?array
     {
         $rows = self::rows($topicId);
@@ -156,9 +150,6 @@ final class Post
         });
     }
 
-    /**
-     * @param array|null $forgottenReports сюда попадают id жалоб, снятых вместе с сообщением
-     */
     public static function delete(int $topicId, int $postId, ?array &$forgottenReports = null): bool
     {
         return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $postId, &$forgottenReports): bool {
@@ -183,14 +174,6 @@ final class Post
         });
     }
 
-    /**
-     * Батч-удаление сообщений одного автора в теме (для фонового каскада).
-     * Идемпотентен: повторный вызов с уже удалёнными id не меняет счётчики
-     * (считаем только реально присутствующие в журнале строки).
-     * Возвращает число удалённых сообщений.
-     *
-     * @param array|null $forgottenReports сюда попадают id снятых жалоб
-     */
     public static function deleteMany(int $topicId, array $postIds, int $authorId, ?array &$forgottenReports = null): int
     {
         $set = array_flip(array_map('intval', $postIds));

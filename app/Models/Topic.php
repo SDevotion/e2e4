@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Core\Cache;
 use App\Core\FileDB;
 use App\Core\Paginator;
 use App\Core\Queue;
@@ -10,32 +11,15 @@ use App\Core\Queue;
 /**
  * Темы: запись на файл + append-only индекс раздела.
  *
- * v3.1: delete() — O(1) в запросе: тела перемещаются в trash одним rename,
- * запись темы и индекс скрываются сразу; тяжёлая очистка trash и жалоб —
- * фоновая задача purgeTrash(). Счётчики/статистика обновляются синхронно.
- * liveIndex() — агрегат живых тем для ленты главной, Reads и User::purge.
- *
- * v3.9: инициатор удаления едет в payload очереди, purgeTrash() пишет
- * в лог модерации окончательное удаление файлов и снятые жалобы.
- *
- * v4: горячие темы (HotTopics). В записи темы живут recent_posts (кольцо
- * меток времени окна подсчёта) и hot_until; hot_until дублируется в строке
- * индекса, чтобы списки сортировали без чтения сообщений.
- *
- * Порядок блокировок: topics/{id}.json → topics/section_*.jsonl → posts/* →
- * views/* → reports → users/* → reads/* → stats.json.
+ * v5 (perf): в запись темы и строку индекса денормализованы поля последнего
+ * сообщения (last_post_author_id/created_at/page) — лента строит карточку без
+ * чтения журнала posts/topic_{id}. liveIndex() кэшируется между запросами по
+ * структурной версии индексов (liveVersion).
  */
 final class Topic
 {
     private const DIR = 'topics';
     private const META = 'topics/meta';
-
-    /**
-     * «Горячесть» зависит от времени, а кэш logSlice версионируется файлом
-     * индекса. Добавляем в ключ сортировки минутный бакет: угасание темы
-     * без новых записей подхватывается максимум за минуту. Включение
-     * «горячести» мгновенно — новое сообщение меняет версию индекса.
-     */
     private const HOT_SORT_BUCKET = 60;
 
     /** @var array<int, array>|null */
@@ -55,6 +39,10 @@ final class Topic
             'posts_count'  => (int)$topic['posts_count'],
             'last_post_id' => (int)($topic['last_post_id'] ?? 0),
             'hot_until'    => (int)($topic['hot_until'] ?? 0),
+            // Денормализация: лента строит карточку без чтения журнала постов.
+            'last_post_author_id'  => (int)($topic['last_post_author_id'] ?? 0),
+            'last_post_created_at' => (int)($topic['last_post_created_at'] ?? 0),
+            'last_post_page'       => (int)($topic['last_post_page'] ?? 0),
         ];
     }
 
@@ -63,10 +51,33 @@ final class Topic
         self::$live = null;
     }
 
-    /** @return array<int, array> id => {id, section_id, last_post_id, last_post_at, is_pinned, hot_until} */
+    /**
+     * Структурная версия агрегата живых тем: mtime:size:inode каждого индекса
+     * раздела. Меняется на каждую запись (append/мутация), даже внутри одного
+     * процесса — в отличие от ContentVersion (дедуплицируется per-process).
+     * Кэш liveIndex/ленты/непрочитанного ключуется ею.
+     */
+    public static function liveVersion(): string
+    {
+        $parts = [];
+        foreach (Section::all() as $section) {
+            $sid = (int)$section['id'];
+            $parts[] = $sid . '=' . (Cache::fileVersion(STORAGE_PATH . '/' . self::indexName($sid) . '.jsonl') ?? '0');
+        }
+        return md5(implode('|', $parts));
+    }
+
+    /** @return array<int, array> id => строка живого индекса */
     public static function liveIndex(): array
     {
         if (self::$live !== null) return self::$live;
+
+        // Агрегат живых тем кэшируется между запросами: любая запись контента
+        // меняет версию индексов → пересчёт; между записями шапка/лента/
+        // непрочитанные не сканируют индексы всех разделов заново.
+        $key = Cache::prefix() . ':live:' . self::liveVersion();
+        $cached = Cache::get($key);
+        if (is_array($cached)) return self::$live = $cached;
 
         $rows = [];
         foreach (Section::all() as $section) {
@@ -80,9 +91,13 @@ final class Topic
                     'last_post_at' => (int)$row['last_post_at'],
                     'is_pinned'    => !empty($row['is_pinned']),
                     'hot_until'    => (int)($row['hot_until'] ?? 0),
+                    'last_post_author_id'  => (int)($row['last_post_author_id'] ?? 0),
+                    'last_post_created_at' => (int)($row['last_post_created_at'] ?? 0),
+                    'last_post_page'       => (int)($row['last_post_page'] ?? 0),
                 ];
             }
         }
+        Cache::set($key, $rows);
         return self::$live = $rows;
     }
 
@@ -95,8 +110,6 @@ final class Topic
     {
         $now   = time();
         $rules = HotTopics::rules();
-        // Окно подсчёта в ключе сортировки: смена настройки в админке
-        // пересортировывает раздел сразу, не дожидаясь смены версии индекса.
         $sortTag = $rules['enabled']
             ? 'topic:hot' . $rules['window'] . ':' . intdiv($now, self::HOT_SORT_BUCKET)
             : 'topic';
@@ -143,6 +156,9 @@ final class Topic
                 'is_closed'         => false,
                 'recent_posts'      => [],
                 'hot_until'         => 0,
+                'last_post_author_id'  => 0,
+                'last_post_created_at' => 0,
+                'last_post_page'       => 0,
             ];
             FileDB::recordCreate(self::DIR, $id, $topic);
             FileDB::logAppend(self::indexName($sectionId), self::indexRow($topic));
@@ -164,6 +180,9 @@ final class Topic
                 $data['last_post_at'] = $now;
                 $data['last_post_user_id'] = $userId;
                 $data['last_post_id'] = max((int)($data['last_post_id'] ?? 0), $postId);
+                $data['last_post_author_id']  = $userId;
+                $data['last_post_created_at'] = $now;
+                $data['last_post_page']       = intdiv(max(0, (int)$data['posts_count'] - 1), Paginator::PER_PAGE) + 1;
                 HotTopics::track($data, $now);
                 return $data;
             });
@@ -240,6 +259,9 @@ final class Topic
                 $data['last_post_at'] = $last ? (int)$last['created_at'] : (int)$data['created_at'];
                 $data['last_post_user_id'] = $last ? (int)$last['author_id'] : (int)$data['author_id'];
                 $data['last_post_id'] = $last ? (int)$last['id'] : 0;
+                $data['last_post_author_id']  = $last ? (int)$last['author_id'] : 0;
+                $data['last_post_created_at'] = $last ? (int)$last['created_at'] : 0;
+                $data['last_post_page']       = $last ? intdiv(max(0, count($rows) - 1), Paginator::PER_PAGE) + 1 : 0;
                 HotTopics::rebuild($data, $rows, time());
                 return $data;
             });
@@ -250,14 +272,6 @@ final class Topic
         });
     }
 
-    /**
-     * Удаление темы: O(1) в запросе.
-     * Контент тел перемещается в trash (rename), журнал/мета/просмотры удаляются,
-     * тема скрывается из индекса и записи. Очистка trash и жалоб — фоновая задача.
-     *
-     * Актор необязателен: если не передан (веб-запрос), берётся из сессии.
-     * В фоне (CLI) без явного актора будет «Система».
-     */
     public static function delete(int $id, int $actorId = 0, string $actorName = ''): bool
     {
         if ($actorId === 0 && $actorName === '') {
@@ -274,21 +288,17 @@ final class Topic
                 $postsByAuthor[$authorId] = ($postsByAuthor[$authorId] ?? 0) + 1;
             }
 
-            // Скрываем из списка сразу
             FileDB::logAppend(self::indexName((int)$topic['section_id']), ['id' => $id, 'deleted' => true]);
             self::forgetLive();
 
-            // Журнал/мета/просмотры — O(1)
             FileDB::logDelete('posts/topic_' . $id);
             FileDB::jsonDelete('posts/meta_' . $id);
             FileDB::jsonDelete('views/topic_' . $id);
-            Poll::forget($id); // опрос темы и его голоса
+            Poll::forget($id);
 
-            // Тела — в trash одним rename (рекурсивное удаление — в фоне)
             $trashRel = 'trash/topic_' . $id . '_' . bin2hex(random_bytes(4));
             FileDB::rename('posts/topic_' . $id, $trashRel);
 
-            // Фоновая очистка trash + жалоб (идемпотентно)
             Queue::enqueue('topic.purge', [
                 'topic_id'   => $id,
                 'trash'      => $trashRel,
@@ -297,20 +307,17 @@ final class Topic
                 'actor_name' => $actorName,
             ]);
 
-            // Счётчики и статистика — синхронно (точность UI)
             User::adjustCounters((int)$topic['author_id'], -1, 0);
             foreach ($postsByAuthor as $authorId => $count) {
                 User::adjustCounters((int)$authorId, 0, -$count);
             }
             Stats::onTopicDeleted($topic);
 
-            // Запись темы — последней
             FileDB::recordDelete(self::DIR, $id);
             return true;
         });
     }
 
-    /** Фоновая задача: удалить trash-каталог и жалобы темы. Идемпотентно. */
     public static function purgeTrash(array $payload): void
     {
         $trash   = (string)($payload['trash'] ?? '');

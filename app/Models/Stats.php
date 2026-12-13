@@ -8,6 +8,9 @@ use App\Core\FileDB;
 /**
  * Агрегаты для главной и админки: считаются инкрементально,
  * полный пересчёт — только при удалении/переносе тем.
+ *
+ * v5 (perf): stats.json — восстановимый агрегат (есть rebuildAll), поэтому все
+ * мутации пишутся без fsync; mutate() пропускает запись, если дельт нет.
  */
 final class Stats
 {
@@ -71,7 +74,7 @@ final class Stats
             $section['topics'] = (int)$section['topics'] + 1;
             $data['sections'][$sid] = $section;
             self::recalcTotals($data);
-        });
+        }, false);
     }
 
     public static function onNewPost(array $topic): void
@@ -84,7 +87,7 @@ final class Stats
             $data['sections'][$sid] = $section;
             self::touchRecent($data, $topic);
             self::recalcTotals($data);
-        });
+        }, false);
     }
 
     public static function refreshSection(int $sectionId): void
@@ -106,7 +109,7 @@ final class Stats
         FileDB::mutate(self::FILE, function (array &$data) use ($sectionId, $topics, $posts, $last): void {
             $data['sections'][$sectionId] = ['topics' => $topics, 'posts' => $posts, 'last' => $last];
             self::recalcTotals($data);
-        });
+        }, false);
     }
 
     public static function onTopicChanged(array $topic): void
@@ -114,7 +117,7 @@ final class Stats
         self::refreshSection((int)$topic['section_id']);
         FileDB::mutate(self::FILE, function (array &$data) use ($topic): void {
             self::touchRecent($data, $topic);
-        });
+        }, false);
     }
 
     public static function onTopicDeleted(array $topic): void
@@ -125,7 +128,7 @@ final class Stats
                 $data['recent'] ?? [],
                 fn (array $row): bool => (int)$row['id'] !== (int)$topic['id']
             ));
-        });
+        }, false);
     }
 
     public static function onTopicMoved(array $topic, int $fromSection): void
@@ -138,7 +141,7 @@ final class Stats
     {
         FileDB::mutate(self::FILE, function (array &$data): void {
             $data = ['sections' => [], 'totals' => ['topics' => 0, 'posts' => 0], 'recent' => []];
-        });
+        }, false);
 
         foreach (Section::all() as $section) {
             self::refreshSection((int)$section['id']);
@@ -151,8 +154,8 @@ final class Stats
             }
             usort($recent, fn (array $a, array $b): int => (int)$b['last_post_at'] <=> (int)$a['last_post_at']);
             $data['recent'] = array_slice($recent, 0, 10);
-        });
-        
+        }, false);
+
         Authors::rebuild();
     }
 }

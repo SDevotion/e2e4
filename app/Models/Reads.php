@@ -3,26 +3,17 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Core\Cache;
 use App\Core\FileDB;
 use App\Core\Paginator;
 
 /**
  * Непрочитанное: «водяная метка» на пользователя — storage/reads/user_{id}.json.
  *
- * v4: BASELINE вместо материализации всех меток.
- *   Файл: { "0": <baseline timestamp>, "<topicId>": <lastReadPostId>, ... }
- *   Тема считается прочитанной, если last_post_at <= baseline ИЛИ
- *   last_post_id <= метка темы.
- *
- *   Это убирает O(N)-запись на каждую регистрацию и на «отметить всё прочитанным»:
- *   раньше markAll писал карту по ВСЕМ темам форума каждому пользователю
- *   (20k тем × 5k юзеров = 100M записей). Теперь это одна запись {0: ts}.
- *
- *   Обратная совместимость: старые файлы без ключа 0 → baseline=0 → поведение
- *   прежнее (метки уже материализованы). Избыточные метки (темы старше baseline)
- *   убираются лениво в unreadPage().
- *
- * Запись меток — без fsync (восстановимые данные).
+ * v4: BASELINE вместо материализации всех меток (markAll — O(1)).
+ * v5 (perf): countUnread() кэшируется между запросами (ключ = структурная версия
+ * индексов + версия файла меток), чтобы шапка не сканировала все темы на каждый
+ * pageview авторизованного.
  */
 final class Reads
 {
@@ -46,7 +37,6 @@ final class Reads
         return $map;
     }
 
-    /** Всё, что было на форуме до этого момента, считается прочитанным. */
     public static function baseline(int $userId): int
     {
         if ($userId <= 0) return 0;
@@ -58,7 +48,6 @@ final class Reads
         return self::map($userId)[$topicId] ?? 0;
     }
 
-    /** Признак непрочитанного для строки темы (используется в списках). */
     public static function isUnread(array $topic, array $map, int $baseline): bool
     {
         if ((int)($topic['last_post_at'] ?? 0) <= $baseline) return false;
@@ -66,7 +55,6 @@ final class Reads
         return (int)($topic['last_post_id'] ?? 0) > (int)($map[$id] ?? 0);
     }
 
-    /** Отметить прочитанным до post_id включительно; назад не откатывается */
     public static function mark(int $userId, int $topicId, int $postId): void
     {
         if ($userId <= 0 || $topicId <= 0 || $postId <= 0) return;
@@ -79,10 +67,6 @@ final class Reads
         }, false);
     }
 
-    /**
-     * Отметить прочитанными все текущие темы — O(1): сдвигаем baseline и чистим карту.
-     * Возвращает число тем, где реально было непрочитанное (для сообщения в UI).
-     */
     public static function markAll(int $userId): int
     {
         if ($userId <= 0) return 0;
@@ -107,12 +91,20 @@ final class Reads
     }
 
     /**
-     * Количество непрочитанных тем для шапки. O(индекса), без записи и без
-     * загрузки записей тем — в отличие от unreadPage().
+     * Количество непрочитанных тем для шапки. Кэшируется между запросами:
+     * ключ = структурная версия индексов (новая запись контента) + версия файла
+     * меток пользователя (mark). Раньше каждый pageview авторизованного
+     * сканировал все темы форума.
      */
     public static function countUnread(int $userId): int
     {
         if ($userId <= 0) return 0;
+
+        $readsFile = STORAGE_PATH . '/reads/user_' . $userId . '.json';
+        $key = Cache::prefix() . ':unread:' . $userId . ':' . Topic::liveVersion()
+            . ':' . (Cache::fileVersion($readsFile) ?? '0');
+        $cached = Cache::get($key);
+        if (is_array($cached) && isset($cached['n'])) return (int)$cached['n'];
 
         $baseline = self::baseline($userId);
         $map = self::map($userId);
@@ -124,20 +116,16 @@ final class Reads
             if ($row['last_post_id'] > ($map[$topicId] ?? 0)) $count++;
         }
 
+        Cache::set($key, ['n' => $count]);
         return $count;
     }
 
-    /** Удаление всех меток пользователя (при удалении аккаунта) */
     public static function forgetForUser(int $userId): void
     {
         if ($userId <= 0) return;
         FileDB::jsonDelete(self::file($userId));
     }
 
-    /**
-     * Страница непрочитанных тем, свежие сверху.
-     * Скан — по индексу живых тем; полные записи — только для текущей страницы.
-     */
     public static function unreadPage(int $userId, int $page): array
     {
         if ($userId <= 0) return Paginator::paginate([], $page);
@@ -146,7 +134,6 @@ final class Reads
         $map = self::map($userId);
         $live = Topic::liveIndex();
 
-        // Ленивая уборка: метки удалённых тем и метки, избыточные при baseline
         $stale = [];
         foreach ($map as $topicId => $postId) {
             if (!isset($live[$topicId])) { $stale[] = $topicId; continue; }

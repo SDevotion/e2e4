@@ -3,47 +3,54 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Core\Cache;
+use App\Core\Markdown;
 use App\Core\Paginator;
 use App\Core\ViewCounter;
 
 /**
- * Карточка темы — единый источник данных для всех списков:
- * главная, раздел, непрочитанные. Разметка одна: partials/feed/item.php.
+ * Карточка темы — единый источник данных для всех списков (главная, раздел,
+ * непрочитанные). Разметка одна: partials/feed/item.php.
  *
- * Главная строит список по агрегированному индексу живых тем
- * (Topic::liveIndex(): закреплённые → горячие → остальные по последнему сообщению).
- * Раздел и непрочитанные отдают уже готовые записи тем — forTopics()
- * превращает их в те же карточки без повторного чтения тем.
- *
- * Стоимость: превью — готовый HTML из кэша .html (тела .md не читаются);
- * авторы, разделы и счётчики просмотров — только для текущей страницы
- * (15 записей); индекс живёт в кэше FileDB.
+ * v5 (perf): карточка последнего сообщения строится по денормализованным полям
+ * записи темы (last_post_author_id/created_at/page) — БЕЗ чтения журнала
+ * posts/topic_{id}. Превью — ограниченный по длине HTML (Markdown::excerptFile,
+ * кэш .prev), а не полный HTML сообщения. Список главной кэшируется между
+ * запросами по структурной версии индексов + минутный бакет горячести. Темы до
+ * денормализации обслуживаются запасным путём (чтение журнала) — без миграции.
  */
 final class Feed
 {
-    /**
-     * Страница ленты главной: items — карточки, остальное как у Paginator.
-     * Закреплённые темы — сверху, за ними горячие (между собой по свежести),
-     * затем обычные — тот же порядок, что в разделе.
-     */
+    private const HOT_SORT_BUCKET = 60;
+
+    /** Страница ленты главной: закреплённые → горячие → остальные по свежести. */
     public static function page(int $page): array
     {
         $now   = time();
         $rules = HotTopics::rules();
-        $ids   = [];
-        $times = [];
-        $ranks = [];
 
-        foreach (Topic::liveIndex() as $topicId => $row) {
-            if ((int)$row['last_post_id'] <= 0) continue; // пустые темы в ленте не показываем
-            $ids[]   = (int)$topicId;
-            $times[] = (int)$row['last_post_at'];
-            $ranks[] = HotTopics::rank($row, $now, $rules);
-        }
+        // Отсортированный список id кэшируется между запросами: запись контента
+        // меняет версию индексов → пересчёт; угасание горячести — за минуту.
+        // Раньше array_multisort по ВСЕМ живым темам шёл на каждый запрос.
+        $key = Cache::prefix() . ':feed:' . Topic::liveVersion()
+            . ':' . intdiv($now, self::HOT_SORT_BUCKET)
+            . ':' . md5(serialize($rules));
 
-        if ($ids !== []) {
-            // Тот же порядок, что в Topic::forSection: закрепление/горячесть → свежесть → id
-            array_multisort($ranks, SORT_DESC, $times, SORT_DESC, $ids, SORT_DESC);
+        $ids = Cache::get($key);
+        if (!is_array($ids)) {
+            $ids = [];
+            $times = [];
+            $ranks = [];
+            foreach (Topic::liveIndex() as $topicId => $row) {
+                if ((int)$row['last_post_id'] <= 0) continue;
+                $ids[]   = (int)$topicId;
+                $times[] = (int)$row['last_post_at'];
+                $ranks[] = HotTopics::rank($row, $now, $rules);
+            }
+            if ($ids !== []) {
+                array_multisort($ranks, SORT_DESC, $times, SORT_DESC, $ids, SORT_DESC);
+            }
+            Cache::set($key, $ids);
         }
 
         $result = Paginator::paginate($ids, $page);
@@ -60,9 +67,6 @@ final class Feed
 
     /**
      * Записи тем (Topic::forSection / Reads::unreadPage) → карточки.
-     * $landing = true — ссылка без ?page и #anchor: сервер сам посадит
-     * на первое непрочитанное (используется на /unread).
-     *
      * @param array[] $topics
      * @return array[]
      */
@@ -82,43 +86,62 @@ final class Feed
         return $topic === null ? null : self::forTopic($topic);
     }
 
-    /**
-     * Карточка по записи темы. Тема без сообщений не исчезает из списка:
-     * показываем автора темы, дату создания и пустое превью.
-     */
+    /** Карточка по записи темы. Тема без сообщений показывает автора темы и пустое превью. */
     public static function forTopic(array $topic, bool $landing = false): ?array
     {
         $topicId = (int)($topic['id'] ?? 0);
         if ($topicId <= 0) return null;
 
         $postId = (int)($topic['last_post_id'] ?? 0);
-        $post   = null;
+
+        $authorId  = (int)$topic['author_id'];
+        $createdAt = (int)$topic['created_at'];
+        $lastPage  = 1;
+        $hasLast   = false;
+
         if ($postId > 0) {
-            // Метаданные последнего сообщения без чтения тела .md (превью — из кэша .html)
-            foreach (Post::rows($topicId) as $row) {
-                if ((int)$row['id'] === $postId) { $post = $row; break; }
+            if (!empty($topic['last_post_author_id'])) {
+                // Быстрый путь: денормализованные поля записи темы.
+                $authorId  = (int)$topic['last_post_author_id'];
+                $createdAt = (int)($topic['last_post_created_at'] ?? $topic['created_at']);
+                $lastPage  = max(1, (int)($topic['last_post_page'] ?? 1));
+                $hasLast   = true;
+            } else {
+                // Запасной путь для тем до денормализации.
+                foreach (Post::rows($topicId) as $row) {
+                    if ((int)$row['id'] === $postId) {
+                        $authorId  = (int)$row['author_id'];
+                        $createdAt = (int)$row['created_at'];
+                        $lastPage  = Post::pageOf($topicId, $postId);
+                        $hasLast   = true;
+                        break;
+                    }
+                }
             }
         }
 
-        $authorId  = $post !== null ? (int)$post['author_id'] : (int)$topic['author_id'];
-        $createdAt = $post !== null ? (int)$post['created_at'] : (int)$topic['created_at'];
-        $author    = User::find($authorId);
-        $section   = Section::find((int)$topic['section_id']);
+        $author  = User::find($authorId);
+        $section = Section::find((int)$topic['section_id']);
 
         $url = '/topic/' . $topicId;
-        if (!$landing && $post !== null) {
-            $url = topic_url($topicId, Post::pageOf($topicId, $postId), 'post-' . $postId);
+        if (!$landing && $hasLast) {
+            $url = topic_url($topicId, $lastPage, 'post-' . $postId);
         }
 
+        // Превью — ограниченный HTML с форматированием; toHtml экранирует ввод сам.
+        $excerpt = $hasLast
+            ? Markdown::excerptFile('posts/topic_' . $topicId . '/' . $postId . '.md')
+            : '';
+
         return [
-            'topic'         => $topic, // для Reads::isUnread в шаблоне
+            'topic'         => $topic,
             'topic_id'      => $topicId,
-            'post_id'       => $post !== null ? $postId : 0,
+            'post_id'       => $postId,
             'title'         => (string)$topic['title'],
             'author_id'     => $authorId,
             'author_name'   => (string)($author['username'] ?? '—'),
             'created_at'    => $createdAt,
-            'excerpt'       => $post !== null ? Post::rendered($topicId, $postId) : '', // HTML-превью
+            'excerpt'       => $excerpt,
             'views'         => ViewCounter::get($topicId),
             'replies'       => max(0, (int)$topic['posts_count'] - 1),
             'section_id'    => (int)$topic['section_id'],
