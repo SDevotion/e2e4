@@ -10,6 +10,7 @@ $tabs = ['open' => 'Открытые', 'accepted' => 'Принятые', 'reject
             <a class="btn btn--ghost" href="<?= url('/moderation/scheduled') ?>">⏰ Отложенные публикации</a>
         <?php endif; ?>
         <a class="btn btn--ghost" href="<?= url('/moderation/log') ?>">📜 Лог модерации</a>
+        <a class="btn btn--ghost" href="<?= url('/moderation/trash') ?>">🗑 Корзина</a>
     </div>
 </div>
 
