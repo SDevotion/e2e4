@@ -44,3 +44,12 @@ test('ревизии: хранится не более MAX_PER_POST версий
 test('ревизии: forPost пуст для сообщения без правок', function () {
     assertSame([], ContentRevision::forPost(99, 99));
 });
+
+test('ревизии: delete удаляет версию и валидирует имя', function () {
+    ContentRevision::savePostBody(7, 8, 'версия', 1);
+    $list = ContentRevision::forPost(7, 8);
+    $file = $list[0]['file'];
+    assertFalse(ContentRevision::delete(7, 8, '../../users/1'), 'traversal отклонён');
+    assertTrue(ContentRevision::delete(7, 8, $file), 'версия удалена');
+    assertSame([], ContentRevision::forPost(7, 8), 'история пуста');
+});
