@@ -72,6 +72,17 @@ final class ContentRevision
         return FileDB::get('revisions/post_' . $topicId . '_' . $postId . '/' . $file);
     }
 
+    /**
+     * Удалить конкретную версию (откат «съедает» восстановленную версию из
+     * истории, чтобы она не дублировалась с текущим сообщением). Имя строго
+     * валидируется — путь ограничен каталогом ревизий этого сообщения.
+     */
+    public static function delete(int $topicId, int $postId, string $file): bool
+    {
+        if (!preg_match('/^\d{8}_\d{6}_\d{6}_\d+_[0-9a-f]+\.md$/', $file)) return false;
+        return FileDB::deleteFile('revisions/post_' . $topicId . '_' . $postId . '/' . $file);
+    }
+
     /** Не более MAX_PER_POST версий: имя начинается с отметки времени, sort = хронология. */
     private static function prune(int $topicId, int $postId): void
     {
