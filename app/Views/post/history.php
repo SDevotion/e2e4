@@ -4,38 +4,40 @@
  * @var array $editors @var bool $canRollback @var int $page
  */
 ?>
-<div class="page-head">
-    <h1 class="page-title">История правок сообщения #<?= (int)$post['id'] ?></h1>
-    <div class="row-actions">
-        <a class="btn btn--ghost" href="<?= url(topic_url((int)$topic['id'], $page, 'post-' . (int)$post['id'])) ?>">← К сообщению</a>
+<div class="flex items-center px-4 pb-4 justify-between">
+    <h1 class="font-medium text-sm/5 text-black/75">История правок сообщения #<?= (int)$post['id'] ?></h1>
+    <div class="flex gap-2 items-center">
+        <a class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" href="<?= url(topic_url((int)$topic['id'], $page, 'post-' . (int)$post['id'])) ?>">Вернуться к сообщению</a>
         <?php if ($canRollback): ?>
-            <a class="btn btn--ghost" href="<?= url('/topic/' . $topic['id'] . '/post/' . $post['id'] . '/edit') ?>">Изменить</a>
+            <a class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" href="<?= url('/topic/' . $topic['id'] . '/post/' . $post['id'] . '/edit') ?>">Изменить</a>
         <?php endif; ?>
     </div>
 </div>
 
-<p class="muted">Тема «<?= e($topic['title']) ?>». Хранится до <?= (int)\App\Models\ContentRevision::MAX_PER_POST ?> последних версий; снапшот делается при каждой правке и попадает в бэкап. Версии показаны с применённой Markdown-разметкой.</p>
-
 <?php if ($revisions === []): ?>
-    <div class="card empty">Сохранённых версий пока нет — они появляются после правок сообщения.</div>
+    <div class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden not-last:mb-4">
+        <span class="p-4 text-xs/5 text-black/75 text-center">Сохранённых версий пока нет — они появляются после правок сообщения.</span>
+    </div>
 <?php else: ?>
     <?php foreach ($revisions as $rev): ?>
-        <section class="card" style="margin-bottom:12px">
-            <div class="row-actions" style="justify-content:space-between">
-                <div class="muted">
-                    <?= format_date((int)$rev['created_at']) ?> ·
-                    редактор: <?= e($editors[(int)$rev['editor_id']]['username'] ?? ('#' . (int)$rev['editor_id'])) ?>
+        <section class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden not-last:mb-4">
+            <div class="flex gap-2 items-center justify-between p-4 border-b border-zinc-200">
+                <div class="flex flex-col">
+                    <span class="text-xs/5 text-black/75">Эту версию сообщения отредактировал: <span class="font-medium"><?= e($editors[(int)$rev['editor_id']]['username'] ?? ('#' . (int)$rev['editor_id'])) ?></span></span>
+                    <span class="text-xs/5 text-black/50"><?= format_date((int)$rev['created_at']) ?></span>
                 </div>
                 <?php if ($canRollback): ?>
-                    <form method="post" action="<?= url('/topic/' . $topic['id'] . '/post/' . $post['id'] . '/rollback') ?>" class="inline-form"
+                    <form method="post" action="<?= url('/topic/' . $topic['id'] . '/post/' . $post['id'] . '/rollback') ?>" class="flex gap-2 items-center"
                           onsubmit="return confirm('Откатить сообщение к этой версии? Текущий текст сохранится в истории, а восстановленная версия будет убрана из списка.')">
                         <?= csrf_field() ?>
                         <input type="hidden" name="file" value="<?= e($rev['file']) ?>">
-                        <button class="btn btn--sm btn--primary" type="submit">Откатить к этой версии</button>
+                        <button class="flex items-center gap-2 rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 hover:no-underline" type="submit">Откатить к этой версии</button>
                     </form>
                 <?php endif; ?>
             </div>
-            <div class="post-body"><?= markdown($rev['body']) ?></div>
+            <div class="relative p-4 text-xs/5 text-black/75 overflow-hidden markdown"><?= markdown($rev['body']) ?></div>
         </section>
     <?php endforeach; ?>
 <?php endif; ?>
+
+<p class="px-4 pb-4 text-xs/5 text-black/50">История хранит до <?= (int)\App\Models\ContentRevision::MAX_PER_POST ?> последних версий.</p>
