@@ -571,6 +571,131 @@
         });
     }
 
+    /**
+     * Модальное окно удаления пользователя (partials/admin/delete-modal.php).
+     * Кнопки data-delete-open открывают общее окно: адрес, имя и счётчики — из
+     * data-атрибутов. С JS запасная форма select+«OK» (data-delete-fallback)
+     * прячется, вместо неё показывается кнопка «Удалить»; без JS — запасная форма.
+     * Режим по умолчанию — анонимизация; предупреждение обновляется при смене.
+     */
+    function initDeleteModal() {
+        var dialog = document.querySelector('[data-delete-modal]');
+        if (!dialog) return;
+
+        var form = dialog.querySelector('[data-delete-form]');
+        if (!form) return;
+        var select = form.elements['mode'];
+        var context = dialog.querySelector('[data-delete-context]');
+        var warning = dialog.querySelector('[data-delete-warning]');
+        var box = dialog.querySelector('[data-delete-messages]');
+        var submit = form.querySelector('button[type="submit"]');
+        var submitLabel = submit ? submit.textContent : '';
+        var busy = false;
+
+        document.querySelectorAll('[data-delete-open]').forEach(function (button) {
+            button.hidden = false;
+            var wrap = button.parentElement;
+            var fallback = wrap ? wrap.querySelector('[data-delete-fallback]') : null;
+            if (fallback) fallback.hidden = true;
+        });
+
+        function clearMessages() { if (box) { box.innerHTML = ''; box.hidden = true; } }
+        function appendAlert(text, kind) {
+            if (!box) return;
+            var p = document.createElement('p');
+            p.className = 'alert alert--' + kind;
+            p.textContent = String(text);
+            box.appendChild(p);
+            box.hidden = false;
+        }
+        function showErrors(messages) {
+            if (!messages || !messages.length) messages = ['Не удалось выполнить действие. Попробуйте ещё раз.'];
+            messages.forEach(function (message) { appendAlert(message, 'error'); });
+        }
+        function setBusy(on) {
+            busy = on;
+            if (submit) { submit.disabled = on; submit.textContent = on ? 'Подождите…' : submitLabel; }
+        }
+        function updateWarning() {
+            if (!warning || !select) return;
+            warning.textContent = select.value === 'purge'
+                ? 'Режим «Удалить с контентом»: темы и сообщения пользователя будут удалены; тела попадут в корзину на 7 дней.'
+                : 'Режим «Анонимизировать»: контент останется, имя и личные данные обезличатся, аккаунт будет заблокирован.';
+        }
+        if (select) select.addEventListener('change', updateWarning);
+
+        function open(actionUrl, username, topics, posts) {
+            if (actionUrl) form.action = actionUrl;
+            if (context) {
+                context.textContent = 'Пользователь: ' + username + ' · тем: ' + topics + ' · сообщений: ' + posts;
+                context.hidden = false;
+            }
+            if (select) select.value = 'anonymize';
+            updateWarning();
+            clearMessages();
+            dialog.showModal();
+            if (select) select.focus();
+        }
+
+        document.addEventListener('click', function (event) {
+            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            var trigger = event.target.closest ? event.target.closest('[data-delete-open]') : null;
+            if (!trigger) return;
+            event.preventDefault();
+            open(
+                trigger.getAttribute('data-delete-action'),
+                trigger.getAttribute('data-delete-user') || '',
+                trigger.getAttribute('data-delete-topics') || '0',
+                trigger.getAttribute('data-delete-posts') || '0'
+            );
+        });
+
+        dialog.querySelectorAll('[data-delete-close]').forEach(function (button) {
+            button.addEventListener('click', function () { dialog.close(); });
+        });
+        dialog.addEventListener('click', function (event) {
+            if (event.target === dialog) dialog.close();
+        });
+
+        form.addEventListener('submit', function (event) {
+            event.preventDefault();
+            if (busy) return;
+            clearMessages();
+            setBusy(true);
+
+            fetch(form.action, {
+                method: 'POST',
+                body: new FormData(form),
+                credentials: 'same-origin',
+                headers: {'X-Requested-With': 'XMLHttpRequest'}
+            }).then(function (response) {
+                if (response.status === 419) {
+                    return fetch(dialog.getAttribute('data-csrf-url') || '', {
+                        credentials: 'same-origin',
+                        headers: {'X-Requested-With': 'XMLHttpRequest'}
+                    }).then(function (r) { return r.ok ? r.json() : null; }).then(function (t) {
+                        if (t && t.token && form.elements['_token']) form.elements['_token'].value = String(t.token);
+                        setBusy(false);
+                        showErrors(['Сессия формы устарела. Попробуйте ещё раз.']);
+                        return null;
+                    });
+                }
+                var type = response.headers.get('Content-Type') || '';
+                if (type.indexOf('application/json') === -1) { form.submit(); return null; }
+                return response.json();
+            }).then(function (data) {
+                if (!data) return;
+                if (data.redirect) { window.location.assign(String(data.redirect)); return; }
+                setBusy(false);
+                if (data.message) { appendAlert(data.message, data.ok !== false ? 'success' : 'error'); return; }
+                showErrors(data.errors);
+            }).catch(function () {
+                setBusy(false);
+                showErrors(['Ошибка сети. Проверьте соединение и попробуйте ещё раз.']);
+            });
+        });
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
         var menus = document.querySelectorAll('[data-dropdown]');
 
@@ -641,5 +766,6 @@
         initAuthModals();
         initReportModal();
         initRoleModal();
+        initDeleteModal();
     });
 })();
