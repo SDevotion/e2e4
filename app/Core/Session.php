@@ -6,20 +6,27 @@ namespace App\Core;
 /**
  * Сессия с ленивым стартом.
  *
- * v3: чтения (get/old/pullFlash/verifyCsrf) НЕ стартуют сессию, если у клиента
- * нет session-cookie — гостевые GET-страницы остаются без Set-Cookie и без
- * сессионного файла/lock. Записи (put/flash/csrfToken/regenerate) стартуют всегда.
+ * v3: чтения (get/old/verifyCsrf) НЕ стартуют сессию, если у клиента нет
+ * session-cookie — гостевые GET остаются без Set-Cookie и без сессионного lock.
+ * v6 (#18): чтения открывают сессию в read_and_close (lock отпускается сразу,
+ * параллельные запросы пользователя не сериализуются); записи (put/flash/
+ * csrfToken/pullFlash/clearOld) открывают write-сессию. Гости без cookie не
+ * стартуют сессию нигде.
  */
 final class Session
 {
-    public static function start(): void
+    public static function start(bool $readClose = false): void
     {
         if (session_status() !== PHP_SESSION_ACTIVE) {
-            session_start([
+            $opts = [
                 'cookie_httponly' => true,
                 'cookie_samesite' => 'Lax',
                 'use_strict_mode' => true,
-            ]);
+            ];
+            // read_and_close: читаем снапшот и сразу отпускаем lock сессии —
+            // параллельные запросы того же пользователя не сериализуются на чтении.
+            if ($readClose) $opts['read_and_close'] = true;
+            session_start($opts);
         }
     }
 
@@ -32,7 +39,8 @@ final class Session
     {
         if (session_status() === PHP_SESSION_ACTIVE) return;
         if (!$write && !isset($_COOKIE[session_name()])) return;
-        self::start();
+        // Чтения — read_and_close (lock отпускается сразу); записи — обычный старт.
+        self::start(!$write);
     }
 
     public static function get(string $key, mixed $default = null): mixed
@@ -60,6 +68,7 @@ final class Session
     }
 
     // ---- CSRF ----
+
     public static function csrfToken(): string
     {
         self::boot(true);
@@ -77,6 +86,7 @@ final class Session
     }
 
     // ---- Flash ----
+
     public static function flash(string $type, string $message): void
     {
         self::boot(true);
@@ -85,7 +95,9 @@ final class Session
 
     public static function pullFlash(): array
     {
-        self::boot(false);
+        // Гость без сессии и без cookie — flash нет, сессию НЕ стартуем.
+        if (session_status() !== PHP_SESSION_ACTIVE && !isset($_COOKIE[session_name()])) return [];
+        self::boot(true); // снимает flash — это запись, нужен write-lock
         if (session_status() !== PHP_SESSION_ACTIVE) return [];
         $flash = $_SESSION['_flash'] ?? [];
         unset($_SESSION['_flash']);
@@ -93,6 +105,7 @@ final class Session
     }
 
     // ---- Старые значения форм ----
+
     public static function flashOld(array $data): void
     {
         self::boot(true);
@@ -115,6 +128,8 @@ final class Session
 
     public static function clearOld(): void
     {
-        if (session_status() === PHP_SESSION_ACTIVE) unset($_SESSION['_old']);
+        if (session_status() !== PHP_SESSION_ACTIVE && !isset($_COOKIE[session_name()])) return;
+        self::boot(true);
+        unset($_SESSION['_old']);
     }
 }
