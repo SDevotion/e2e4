@@ -46,6 +46,8 @@ $router->get('/moderation/log',                'ModerationController@log');
 $router->get('/moderation/scheduled',          'ModerationController@scheduled');
 $router->post('/moderation/report/{id}/accept','ModerationController@accept');
 $router->post('/moderation/report/{id}/reject','ModerationController@reject');
+$router->get('/moderation/trash',            'ModerationController@trash');
+$router->post('/moderation/trash/restore',   'ModerationController@restorePost');
 
 // ---- Непрочитанное ----
 $router->get('/unread',           'UnreadController@index');
