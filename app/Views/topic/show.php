@@ -114,8 +114,8 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
         <div class="reply-box<?= $replyOpen ? ' is-open' : '' ?>" id="reply" data-reply>
             <form method="post" action="<?= url('/topic/' . $topic['id'] . '/reply') ?>" data-editor-form>
                 <?= csrf_field() ?>
-                <button type="button" class="reply-box__trigger" data-reply-trigger hidden>Ответ...</button>
-                <div class="reply-box__body" data-reply-body>
+                <button type="button" class="reply-box__trigger" data-reply-trigger<?= $replyOpen ? ' hidden' : '' ?>>Ответ...</button>
+                <div class="reply-box__body" data-reply-body<?= $replyOpen ? '' : ' hidden' ?>>
                     <div class="field">
                         <textarea id="body" name="body" data-easymde placeholder="Ваш ответ в формате Markdown…"><?= old('body') ?></textarea>
                         <small class="muted">Максимум <?= (int)\App\Models\Post::maxBody() ?> символов.</small>
