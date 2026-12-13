@@ -1,20 +1,13 @@
 <?php
 declare(strict_types=1);
 
-use App\Core\FileDB;
 use App\Core\Markdown;
 
-test('Markdown: рендер кэшируется в .html и инвалидируется правкой .md', function () {
-    FileDB::putNew('posts/topic_1/1.md', '**привет**');
-    $h1 = Markdown::renderFile('posts/topic_1/1.md');
-    assertTrue(str_contains($h1, '<strong>привет</strong>'));
-    assertTrue(is_file(STORAGE_PATH . '/posts/topic_1/1.html'));
-
-    FileDB::put('posts/topic_1/1.md', 'новый текст');
-    resetLocalSnapshots();
-    $h2 = Markdown::renderFile('posts/topic_1/1.md');
-    assertTrue(str_contains($h2, 'новый текст'));
-    assertFalse(str_contains($h2, '<strong>привет</strong>'));
+test('Markdown: toHtml рендерит форматирование', function () {
+    $html = Markdown::toHtml("**привет** и *мир*\n\n- пункт");
+    assertTrue(str_contains($html, '<strong>привет</strong>'));
+    assertTrue(str_contains($html, '<em>мир</em>'));
+    assertTrue(str_contains($html, '<li>пункт</li>'));
 });
 
 test('Markdown: XSS экранируется, javascript: отклоняется', function () {
@@ -23,6 +16,17 @@ test('Markdown: XSS экранируется, javascript: отклоняется
     assertFalse(str_contains($html, 'javascript:'));
 });
 
-test('Markdown: отсутствующий .md даёт пустую строку', function () {
-    assertSame('', Markdown::renderFile('posts/topic_404/1.md'));
+test('Markdown: excerpt обрезает длинное тело на границе, короткое отдаёт целиком', function () {
+    $short = '**коротко**';
+    assertSame(Markdown::toHtml($short), Markdown::excerpt($short));
+
+    $long = str_repeat("строка текста\n", 200); // заведомо больше 600 символов
+    $excerpt = Markdown::excerpt($long, 600);
+    assertTrue(mb_strlen(strip_tags($excerpt)) <= 600, 'превью не длиннее лимита');
+    assertTrue(str_contains($excerpt, '<p>'), 'превью — HTML с форматированием');
+    assertTrue(mb_strlen($excerpt) < mb_strlen(Markdown::toHtml($long)), 'длинное тело обрезано');
+});
+
+test('Markdown: excerpt пустого тела — пустая строка', function () {
+    assertSame('', Markdown::excerpt(''));
 });

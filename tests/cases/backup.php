@@ -45,6 +45,8 @@ test('бэкап: saveBackup + clamp', function () {
 
 test('бэкап: categoryOf относит данные к категориям и отсекает операционные', function () {
     assertSame('content', bkCategory('posts/topic_1/1.md'));
+    assertSame('content', bkCategory('posts/bodies_1.jsonl'));
+    assertSame('content', bkCategory('posts/topic_1.jsonl'));
     assertSame('content', bkCategory('topics/1.json'));
     assertSame('content', bkCategory('polls/topic_1.json'));
     assertSame('users', bkCategory('users/1.json'));

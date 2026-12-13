@@ -26,7 +26,8 @@ test('корзина: удаление уезжает в trash, тело и ме
     $pid = (int)$p['id'];
     $forgotten = [];
     assertTrue(Post::delete($tid, $pid, $forgotten));
-    assertFalse(is_file(STORAGE_PATH . '/posts/topic_' . $tid . '/' . $pid . '.md'), 'тело ушло из живых');
+    assertFalse(is_file(STORAGE_PATH . '/posts/topic_' . $tid . '/' . $pid . '.md'), 'отдельных .md больше нет');
+    assertTrue(Post::bodyGet($tid, $pid) === null, 'тело ушло из живого журнала');
     assertTrue(is_file(STORAGE_PATH . '/trash/post_' . $tid . '_' . $pid . '/body.md'), 'тело в корзине');
     assertTrue(is_file(STORAGE_PATH . '/trash/post_' . $tid . '_' . $pid . '/meta.json'), 'метаданные в корзине');
     assertTrue(Post::find($tid, $pid) === null, 'tombstone');
