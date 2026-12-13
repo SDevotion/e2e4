@@ -22,7 +22,7 @@
             <td class="p-4 text-left text-black/75">
                 <span class="font-medium"><?= e($u['username']) ?></span>
                 <?= $self ? ' <span class="text-xs/5 text-black/50">(вы)</span>' : '' ?></td>
-            <td class="p-4 text-left text-black/75"><?= e($u['email']) ?></td>
+            <td class="p-4 text-left text-black/75"><?= !empty($u['anonymized']) ? '—' : e($u['email']) ?></td>
             <td class="p-4 text-left text-black/75"><?= format_date((int)$u['created_at']) ?></td>
             <td class="p-4 text-left text-black/75"><span class="font-medium"><?= e(role_label($u['role'] ?? 'user')) ?></span></td>
             <td class="p-4 text-left text-black/75">
@@ -69,9 +69,15 @@
                             </button>
                         </form>
                         <form method="post" action="<?= url('/admin/users/' . $u['id'] . '/delete') ?>" class="flex gap-2 items-center"
-                              onsubmit="return confirm('Удалить пользователя <?= e($u['username']) ?>? Вместе с ним безвозвратно удалятся его темы (<?= (int)($u['topics_count'] ?? 0) ?> шт.), сообщения (<?= (int)($u['posts_count'] ?? 0) ?> шт.) и все связанные данные. Действие необратимо.')">
+                              onsubmit="var m=this.querySelector('select[name=mode]').value; return confirm(m==='purge'
+                                ? 'Удалить пользователя <?= e($u['username']) ?> вместе с контентом? Темы (<?= (int)($u['topics_count'] ?? 0) ?> шт.) и сообщения (<?= (int)($u['posts_count'] ?? 0) ?> шт.) будут удалены; тела попадут в корзину на 7 дней.'
+                                : 'Анонимизировать пользователя <?= e($u['username']) ?>? Контент останется, имя и личные данные будут обезличены, аккаунт заблокирован.')">
                             <?= csrf_field() ?>
-                            <button class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" type="submit">Удалить</button>
+                            <select name="mode" class="bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
+                                <option value="anonymize">Анонимизировать</option>
+                                <option value="purge">Удалить с контентом</option>
+                            </select>
+                            <button class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500" type="submit">Применить</button>
                         </form>
                     </div>
                 <?php endif; ?>
@@ -83,6 +89,6 @@
 </div>
 
 <?= paginate_links($pagination) ?>
-<p class="p-4 text-xs/5 text-black/50">Действия над собственным аккаунтом запрещены — защита от случайной потери доступа. Удаление пользователя каскадно удаляет его темы и сообщения.</p>
+<p class="p-4 text-xs/5 text-black/50">Действия над собственным аккаунтом запрещены — защита от случайной потери доступа. «Анонимизировать» обезличивает данные, сохраняя контент; «Удалить с контентом» каскадно убирает темы и сообщения (тела в корзине 7 дней).</p>
 
 <?= \App\Core\View::partial('partials/admin/role-modal', ['roles' => $roles]) ?>
