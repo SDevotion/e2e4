@@ -75,7 +75,7 @@ test('регистрация: запрещён домен и его поддом
     assertFalse(Settings::isBlockedEmailDomain('no-at-sign'));
 });
 
-test('регистрация: запрещённый домен отклоняется — AJAX и без JS', function () {
+test('регистрация: запрещённый домен отклоняется — JSON и с XHR, и без него', function () {
     Settings::saveRegistration(['method' => 'simple', 'blocked_domains' => ['blocked.com']]);
 
     $r = authRequest(['action' => 'register', 'ajax' => true, 'post' => [
@@ -96,7 +96,9 @@ test('регистрация: запрещённый домен отклоняе
     $r3 = authRequest(['action' => 'register', 'post' => [
         'username' => 'spammer3', 'email' => 'x@blocked.com', 'password' => 'secret123', 'password_confirm' => 'secret123',
     ]]);
-    assertTrue(str_contains($r3['flash']['error'][0] ?? '', 'домена запрещена'), 'без JS — flash с ошибкой');
+    assertSame(422, $r3['status'], 'без XHR-заголовка ответ тоже JSON');
+    $d3 = json_decode($r3['body'], true);
+    assertTrue(str_contains($d3['errors'][0], 'домена запрещена'));
 });
 
 test('регистрация: разрешённый домен проходит, упрощённый метод даёт вход сразу', function () {
@@ -168,6 +170,19 @@ test('регистрация: страница доменов — только �
     assertFalse(str_contains($html, 'name="method"'), 'переключатель метода не должен быть на странице доменов');
 });
 
+test('регистрация: крошки обеих страниц и ссылка раздела на главной', function () {
+    seedForum();
+    assertSame(['Панель администрации', 'Регистрация'], array_column(\App\ViewModels\Breadcrumbs::build('/admin/registration'), 'title'));
+    $domainsCrumbs = \App\ViewModels\Breadcrumbs::build('/admin/registration/domains');
+    assertSame(['Панель администрации', 'Регистрация', 'Запрещённые домены'], array_column($domainsCrumbs, 'title'));
+    assertSame('/admin/registration', $domainsCrumbs[1]['url']);
+
+    adminDashLogin(Gate::fullPermissions());
+    $html = adminDashRender('/admin', 'admin/dashboard', ['title' => 'Сводка', 'cpu' => \App\Core\Profiler::today()]);
+    assertTrue(str_contains($html, 'href="' . url('/admin/registration') . '"'), 'нет ссылки раздела на главной');
+    assertTrue(str_contains($html, 'Регистрация'), 'нет названия раздела');
+});
+
 test('регистрация: контроллер не включает полноценный метод без почты', function () {
     seedForum();
     $user = adminDashLogin(Gate::fullPermissions());
@@ -223,17 +238,4 @@ test('регистрация: контроллер отклоняет некор
     if ($r === []) return;
     assertTrue(str_contains($r['flash']['error'][0] ?? '', 'Некорректные домены'), 'нет ошибки о доменах');
     assertSame([], Settings::registration()['blocked_domains'], 'список не должен был сохраниться');
-});
-
-test('регистрация: крошки обеих страниц и ссылка раздела на главной', function () {
-    seedForum();
-    assertSame(['Панель администрации', 'Регистрация'], array_column(\App\ViewModels\Breadcrumbs::build('/admin/registration'), 'title'));
-    $domainsCrumbs = \App\ViewModels\Breadcrumbs::build('/admin/registration/domains');
-    assertSame(['Панель администрации', 'Регистрация', 'Запрещённые домены'], array_column($domainsCrumbs, 'title'));
-    assertSame('/admin/registration', $domainsCrumbs[1]['url']);
-
-    adminDashLogin(Gate::fullPermissions());
-    $html = adminDashRender('/admin', 'admin/dashboard', ['title' => 'Сводка', 'cpu' => \App\Core\Profiler::today()]);
-    assertTrue(str_contains($html, 'href="' . url('/admin/registration') . '"'), 'нет ссылки раздела на главной');
-    assertTrue(str_contains($html, 'Регистрация'), 'нет названия раздела');
 });

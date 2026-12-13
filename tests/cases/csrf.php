@@ -340,7 +340,7 @@ test('csrf: сквозной HTTP — установка, вход, смена �
         $r = csrfHttpReq('GET', $base . '/profile', [], [], $jar);
         assertSame(200, $r['status'], 'профиль доступен');
 
-        // 11. Создание темы обычным POST (без JS): редирект на тему
+        // 11. Создание темы обычным POST (не AJAX): редирект на тему
         $marker = 'CSRF_E2E_' . bin2hex(random_bytes(4));
         $r = csrfHttpReq('POST', $base . '/section/1/new-topic',
             ['title' => 'Тема CSRF-теста', 'body' => 'Тело ' . $marker, '_token' => $token], [], $jar);

@@ -162,7 +162,7 @@ test('жалоба: на собственный контент — ошибка'
     assertTrue(str_contains($data['errors'][0], 'собственный контент'));
 });
 
-test('жалоба: без JS — flash + редирект', function () {
+test('жалоба: без XHR-заголовка — всё равно JSON, без flash', function () {
     seedForum();
     seedReportRole();
     $author = User::create('author', 'a@example.com', 'secret123');
@@ -172,8 +172,11 @@ test('жалоба: без JS — flash + редирект', function () {
     $r = reportRequest(['controller' => 'report', 'action' => 'topicStore', 'args' => [(string)$topic['id']],
         'session' => reportSession($reporter), 'post' => ['reason' => 'Причина жалобы']]);
     if ($r === []) return;
-    assertSame('', $r['body'], 'редирект без тела');
-    assertTrue(str_contains($r['flash']['success'][0] ?? '', 'Жалоба отправлена'));
+    assertSame(200, $r['status'], 'формы только в модалках — ответ всегда JSON');
+    $data = json_decode($r['body'], true);
+    assertSame(true, $data['ok']);
+    assertTrue(str_contains($data['message'], 'Жалоба отправлена'));
+    assertSame([], $r['flash']);
 });
 
 test('жалоба: лимит — JSON 429', function () {
@@ -192,7 +195,7 @@ test('жалоба: лимит — JSON 429', function () {
     assertTrue(str_contains($data['errors'][0], 'Слишком много'));
 });
 
-test('жалоба: запасная страница передаёт окну адрес и подпись объекта', function () {
+test('жалоба: страница /report/... открывает окно с адресом и подписью объекта', function () {
     seedForum();
     seedReportRole();
     $author = User::create('author', 'a@example.com', 'secret123');
@@ -202,7 +205,7 @@ test('жалоба: запасная страница передаёт окну 
     $r = reportRequest(['controller' => 'report', 'action' => 'topicForm', 'args' => [(string)$topic['id']],
         'method' => 'GET', 'session' => reportSession($reporter)]);
     if ($r === []) return;
-    assertTrue(str_contains($r['body'], 'data-report-page'), 'нет маркера запасной страницы');
+    assertTrue(str_contains($r['body'], 'data-report-page'), 'нет маркера страницы жалобы');
     assertTrue(str_contains($r['body'], 'data-report-modal'), 'нет окна жалобы');
     assertTrue(str_contains($r['body'], 'action="' . url('/report/topic/' . $topic['id']) . '"'), 'нет адреса отправки');
     assertTrue(str_contains($r['body'], 'Спорная тема'), 'нет подписи объекта');

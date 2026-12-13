@@ -67,7 +67,7 @@ test('модалки: гостевая страница содержит окн�
     assertSame(PHP_SESSION_NONE, session_status(), 'гостевой рендер не должен стартовать сессию');
 });
 
-test('модалки: запасные страницы помечены data-auth-page, страница сброса получает окно с токеном', function () {
+test('модалки: страницы входа помечены data-auth-page, страница сброса получает окно с токеном', function () {
     Session::close();
     assertTrue(str_contains(View::render('auth/login', ['title' => 'Вход']), 'data-auth-page="login"'));
     assertTrue(str_contains(View::render('auth/register', ['title' => 'Регистрация', 'mailReady' => false]), 'data-auth-page="register"'));
@@ -149,13 +149,16 @@ test('модалки: intended важнее return', function () {
     assertSame('/profile', $data['redirect']);
 });
 
-test('модалки: вход без JS — flash и старые значения, без JSON', function () {
+test('модалки: вход без XHR-заголовка — всё равно JSON, без flash', function () {
     User::create('eve', 'eve@example.com', 'secret123');
     $r = authRequest(['action' => 'login', 'post' => ['username' => 'eve', 'password' => 'nope']]);
     if ($r === []) return;
-    assertSame('', $r['body'], 'редирект без тела');
-    assertTrue(str_contains($r['flash']['error'][0] ?? '', 'Неверное имя'));
-    assertSame('eve', $r['old']['username']);
+    assertSame(422, $r['status'], 'формы только в модалках — ответ всегда JSON');
+    $data = json_decode($r['body'], true);
+    assertSame(false, $data['ok']);
+    assertTrue(str_contains($data['errors'][0], 'Неверное имя'));
+    assertSame('eve', $data['old']['username']);
+    assertSame([], $r['flash']);
 });
 
 test('модалки: AJAX-регистрация — ошибки валидации JSON 422, пароли не возвращаются', function () {
@@ -292,10 +295,13 @@ test('модалки: повторная активация — уведомле
     assertTrue(str_contains($data['message'], 'Если этот e-mail зарегистрирован'));
 });
 
-test('модалки: восстановление без JS — flash + редирект', function () {
+test('модалки: восстановление без XHR-заголовка — всё равно JSON', function () {
     mailReadySettings();
     $r = authRequest(['controller' => 'reset', 'action' => 'sendLink', 'post' => ['email' => 'x@example.com']]);
     if ($r === []) return;
-    assertSame('', $r['body']);
-    assertTrue(str_contains($r['flash']['success'][0] ?? '', 'Если этот e-mail'));
+    assertSame(200, $r['status'], 'формы только в модалках — ответ всегда JSON');
+    $data = json_decode($r['body'], true);
+    assertSame(true, $data['ok']);
+    assertTrue(str_contains($data['message'], 'Если этот e-mail'));
+    assertSame([], $r['flash']);
 });
