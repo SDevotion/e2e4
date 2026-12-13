@@ -6,7 +6,8 @@
  * раскрывает остальные поля (раздел → первое сообщение), заголовок остаётся
  * на месте. Кнопка «Опубликовать» — справа под строкой; в свёрнутом виде она
  * раскрывает форму (app.js). Сворачивание — клик вне формы или Esc (как у формы
- * ответа), набранный текст сохраняется. Без JS форма показана целиком и работает.
+ * ответа), набранный текст сохраняется. Форма отдаётся свёрнутой —
+ * JS обязателен.
  *
  * Слева от «Опубликовать» — кнопка «Опрос» с модальным окном (partials/poll/builder):
  * опрос уезжает на сервер вместе с темой.
@@ -47,10 +48,10 @@ if ($section === null && $grouped === []) return;
                        aria-label="Заголовок темы" data-composer-title>
         </div>
 
-        <div class="flex flex-col" data-composer-fields>
+        <div class="flex flex-col" data-composer-fields<?= $isOpen ? '' : ' hidden' ?>>
             <?php if ($section === null): ?>
                 <div class="p-4 border-b border-zinc-200">
-                    <select id="composer-section" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" name="section_id" required>
+                    <select id="composer-section" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" name="section_id" required<?= $isOpen ? '' : ' disabled' ?>>
                         <option value="" disabled<?= $oldSection === 0 ? ' selected' : '' ?>>Выберите раздел…</option>
                         <?php foreach ($categories as $category): ?>
                             <optgroup label="<?= e($category['title']) ?>">
