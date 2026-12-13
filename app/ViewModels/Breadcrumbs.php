@@ -47,6 +47,7 @@ final class Breadcrumbs
         '/admin/categories/new' => [['Категории', '/admin/categories'], ['Новая категория', null]],
         '/admin/sections'       => [['Разделы', null]],
         '/admin/sections/new'   => [['Разделы', '/admin/sections'], ['Новый раздел', null]],
+        '/admin/backup'         => [['Резервное копирование', null]],
     ];
 
     /** Списки админки: сегмент адреса => название для цепочки «список → форма». */
