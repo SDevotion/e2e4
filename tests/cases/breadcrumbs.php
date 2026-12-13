@@ -153,3 +153,25 @@ test('крошки: шаблоны страниц не рисуют их вру�
         );
     }
 });
+
+test('крошки: корзина модерации', function () {
+    seedForum();
+    assertSame(['Форум', 'Модерация', 'Корзина'], crumbsTitles('/moderation/trash'));
+    $crumbs = Breadcrumbs::build('/moderation/trash');
+    assertSame('/moderation', $crumbs[1]['url']);
+    assertSame(null, $crumbs[2]['url'], 'текущая страница не ссылка');
+});
+
+test('крошки: история правок продолжает цепочку темы', function () {
+    seedForum();
+    $id = (int)crumbsSeedTopic('Тема')['id'];
+    assertSame(['Форум', 'S2', 'Тема', 'История правок'], crumbsTitles('/topic/' . $id . '/post/1/history'));
+});
+
+test('крошки: резервное копирование в админке', function () {
+    seedForum();
+    $crumbs = Breadcrumbs::build('/admin/backup');
+    assertSame(['Панель администрации', 'Резервное копирование'], array_column($crumbs, 'title'));
+    assertSame('/admin', $crumbs[0]['url']);
+    assertSame(null, $crumbs[1]['url']);
+});
