@@ -10,7 +10,9 @@ use App\Core\Paginator;
 /**
  * Сообщения: append-only журнал метаданных + тела .md (+ кэш .html).
  * v3: мемоизация отсортированных rows().
- * v5 (perf): page() не делает usort по журналу — он уже упорядочен по id.
+ * v6: удаление — мягкое: тело уезжает в trash/post_{topic}_{post}/ (7 дней),
+ * восстановление возвращает его в журнал. page() сортирует по id (кэш на
+ * версию журнала), поэтому восстановленное сообщение встаёт на своё место.
  */
 final class Post
 {
@@ -28,6 +30,7 @@ final class Post
     private static function meta(int $topicId): string { return 'posts/meta_' . $topicId; }
     private static function body(int $topicId, int $postId): string { return 'posts/topic_' . $topicId . '/' . $postId . '.md'; }
     private static function html(int $topicId, int $postId): string { return 'posts/topic_' . $topicId . '/' . $postId . '.html'; }
+    private static function trashDir(int $topicId, int $postId): string { return 'trash/post_' . $topicId . '_' . $postId; }
 
     public static function rows(int $topicId): array
     {
@@ -39,14 +42,14 @@ final class Post
 
     public static function page(int $topicId, int $page): array
     {
-        // Журнал posts/topic_{id} уже упорядочен по id (монотонный next_id под
-        // блокировкой темы, tombstone-удаления сохраняют порядок). null-компаратор:
-        // logSlice не делает usort по всему журналу на каждую страницу.
+        // Сортируем по id: восстановление дописывает строку в конец журнала,
+        // и без сортировки восстановленное сообщение встало бы последним.
+        // logSorted кэширует результат на версию журнала — usort не на каждый запрос.
         $result = FileDB::logSlice(
             self::log($topicId),
             $page,
             Paginator::PER_PAGE,
-            null,
+            static fn (array $a, array $b): int => (int)$a['id'] <=> (int)$b['id'],
             'post'
         );
 
@@ -152,26 +155,25 @@ final class Post
         });
     }
 
+    /**
+     * Мягкое удаление: тело и метаданные уезжают в корзину (trash/post_{t}_{p}/),
+     * в журнале остаётся tombstone. Окончательно вычищает FileDB::gcTrash через
+     * 7 дней. Восстановление — self::restore().
+     */
     public static function delete(int $topicId, int $postId, ?array &$forgottenReports = null): bool
     {
         return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $postId, &$forgottenReports): bool {
-            $authorId = 0;
-            $found = false;
-            foreach (self::rows($topicId) as $row) {
-                if ((int)$row['id'] === $postId) {
-                    $authorId = (int)$row['author_id'];
-                    $found = true;
-                    break;
-                }
+            $row = null;
+            foreach (self::rows($topicId) as $r) {
+                if ((int)$r['id'] === $postId) { $row = $r; break; }
             }
-            if (!$found) return false;
+            if ($row === null) return false;
 
+            self::moveToTrash($topicId, $postId, $row);
             FileDB::logAppend(self::log($topicId), ['id' => $postId, 'deleted' => true]);
-            FileDB::deleteFile(self::body($topicId, $postId));
-            FileDB::deleteFile(self::html($topicId, $postId));
             unset(self::$sorted[$topicId]);
             $forgottenReports = Report::forgetForPost($topicId, $postId);
-            User::adjustCounters($authorId, 0, -1);
+            User::adjustCounters((int)$row['author_id'], 0, -1);
             return true;
         });
     }
@@ -186,22 +188,95 @@ final class Post
             foreach (self::rows($topicId) as $row) {
                 $id = (int)$row['id'];
                 if (isset($set[$id]) && (int)$row['author_id'] === $authorId) {
-                    $existing[] = $id;
+                    $existing[$id] = $row;
                 }
             }
             if ($existing === []) return 0;
 
-            foreach ($existing as $id) {
+            foreach ($existing as $id => $row) {
+                self::moveToTrash($topicId, $id, $row);
                 FileDB::logAppend(self::log($topicId), ['id' => $id, 'deleted' => true]);
-                FileDB::deleteFile(self::body($topicId, $id));
-                FileDB::deleteFile(self::html($topicId, $id));
             }
             unset(self::$sorted[$topicId]);
 
-            $forgottenReports = Report::forgetForPostBatch($topicId, $existing);
+            $forgottenReports = Report::forgetForPostBatch($topicId, array_keys($existing));
             User::adjustCounters($authorId, 0, -count($existing));
             return count($existing);
         });
+    }
+
+    /**
+     * Восстановление сообщения из корзины: возвращает тело и строку журнала
+     * (снимает tombstone повторной записью), счётчики автора. null — если тема
+     * удалена, сообщение уже живо или запись корзины отсутствует/истекла.
+     */
+    public static function restore(int $topicId, int $postId): ?array
+    {
+        return FileDB::withLock('topics/' . $topicId . '.json', function () use ($topicId, $postId): ?array {
+            if (Topic::find($topicId) === null) return null;
+            foreach (self::rows($topicId) as $r) {
+                if ((int)$r['id'] === $postId) return null; // уже живо
+            }
+
+            $rel = self::trashDir($topicId, $postId);
+            $metaRaw = FileDB::get($rel . '/meta.json');
+            if ($metaRaw === null) return null;
+            $meta = json_decode($metaRaw, true);
+            $row = is_array($meta['row'] ?? null) ? $meta['row'] : null;
+            if ($row === null || (int)($row['id'] ?? 0) !== $postId) return null;
+            if (FileDB::get($rel . '/body.md') === null) return null;
+
+            FileDB::rename($rel . '/body.md', self::body($topicId, $postId));
+            FileDB::logAppend(self::log($topicId), $row); // повторная запись снимает tombstone
+            FileDB::deleteDir($rel);
+            unset(self::$sorted[$topicId]);
+            User::adjustCounters((int)$row['author_id'], 0, 1);
+            return $row;
+        });
+    }
+
+    /** @return array<int, array> записи корзины сообщений, свежие сверху */
+    public static function trashed(): array
+    {
+        $out = [];
+        foreach (glob(STORAGE_PATH . '/trash/post_*', GLOB_ONLYDIR) ?: [] as $sub) {
+            $rel = substr($sub, strlen(STORAGE_PATH) + 1);
+            $raw = FileDB::get($rel . '/meta.json');
+            if ($raw === null) continue;
+            $m = json_decode($raw, true);
+            if (is_array($m) && isset($m['post_id'])) $out[] = $m;
+        }
+        usort($out, static fn (array $a, array $b): int => (int)($b['deleted_at'] ?? 0) <=> (int)($a['deleted_at'] ?? 0));
+        return $out;
+    }
+
+    /** Перенос тела в корзину + снапшот метаданных для восстановления и UI. */
+    private static function moveToTrash(int $topicId, int $postId, array $row): void
+    {
+        $rel = self::trashDir($topicId, $postId);
+        $bodyRel = self::body($topicId, $postId);
+        $body = FileDB::get($bodyRel) ?? '';
+
+        FileDB::ensureDir(STORAGE_PATH . '/' . $rel);
+        if (FileDB::get($bodyRel) !== null) {
+            FileDB::rename($bodyRel, $rel . '/body.md');
+        }
+        FileDB::deleteFile(self::html($topicId, $postId)); // восстановимый кэш рендера
+
+        [$actorId, $actorName] = ModerationLog::actor();
+        $topic = Topic::find($topicId);
+        $author = User::find((int)$row['author_id']);
+        FileDB::put($rel . '/meta.json', json_encode([
+            'row'         => $row,
+            'topic_id'    => $topicId,
+            'post_id'     => $postId,
+            'topic_title' => (string)($topic['title'] ?? ''),
+            'author_name' => (string)($author['username'] ?? ''),
+            'deleted_at'  => time(),
+            'actor_id'    => $actorId,
+            'actor_name'  => $actorName,
+            'excerpt'     => mb_substr($body, 0, 200),
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
     public static function count(int $topicId): int

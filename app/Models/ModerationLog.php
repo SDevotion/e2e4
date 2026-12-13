@@ -31,6 +31,7 @@ final class ModerationLog
         // Сообщения
         'post.edit'       => 'Правка сообщения',
         'post.delete'     => 'Удаление сообщения',
+        'post.restore'    => 'Восстановление сообщения',
         // Опросы
         'poll.create'     => 'Создание опроса',
         'poll.update'     => 'Изменение опроса',
