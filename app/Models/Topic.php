@@ -300,8 +300,10 @@ final class Topic
             FileDB::jsonDelete('views/topic_' . $id);
             Poll::forget($id);
 
+            // Журнал тел — в корзину темы (7 дней), затем topic.purge дочистит.
+            // Каталога posts/topic_{id}/ больше нет: тела лежат в одном журнале.
             $trashRel = 'trash/topic_' . $id . '_' . bin2hex(random_bytes(4));
-            FileDB::rename('posts/topic_' . $id, $trashRel);
+            FileDB::rename('posts/bodies_' . $id . '.jsonl', $trashRel . '/bodies.jsonl');
 
             Queue::enqueue('topic.purge', [
                 'topic_id'   => $id,

@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Core\Cache;
-use App\Core\Markdown;
 use App\Core\Paginator;
 use App\Core\ViewCounter;
 
@@ -14,8 +13,8 @@ use App\Core\ViewCounter;
  *
  * v5 (perf): карточка последнего сообщения строится по денормализованным полям
  * записи темы (last_post_author_id/created_at/page) — БЕЗ чтения журнала
- * posts/topic_{id}. Превью — ограниченный по длине HTML (Markdown::excerptFile,
- * кэш .prev), а не полный HTML сообщения. Список главной кэшируется между
+ * posts/topic_{id}. Превью — ограниченный по длине HTML (Post::excerpt),
+ * а не полный HTML сообщения. Список главной кэшируется между
  * запросами по структурной версии индексов + минутный бакет горячести. Темы до
  * денормализации обслуживаются запасным путём (чтение журнала) — без миграции.
  */
@@ -129,9 +128,7 @@ final class Feed
         }
 
         // Превью — ограниченный HTML с форматированием; toHtml экранирует ввод сам.
-        $excerpt = $hasLast
-            ? Markdown::excerptFile('posts/topic_' . $topicId . '/' . $postId . '.md')
-            : '';
+        $excerpt = $hasLast ? Post::excerpt($topicId, $postId) : '';
 
         return [
             'topic'         => $topic,

@@ -8,7 +8,14 @@ use App\Core\Markdown;
 use App\Core\Paginator;
 
 /**
- * Сообщения: append-only журнал метаданных + тела .md (+ кэш .html).
+ * Сообщения: append-only журнал метаданных + append-only журнал тел.
+ *
+ * Тела хранятся в журнале posts/bodies_{topicId}.jsonl ({id, body}; tombstone
+ * {id, deleted:true}) — по одному файлу на тему вместо отдельного .md на каждое
+ * сообщение. Это убирает раздувание ФС (каждый мелкий .md занимал целый блок)
+ * и даёт тёплой странице одно чтение журнала вместо десятков файлов. Семантика
+ * журнала (last-wins по id, tombstone, авто-компакция) — общая с метаданными.
+ *
  * v3: мемоизация отсортированных rows().
  * v6: удаление — мягкое: тело уезжает в trash/post_{topic}_{post}/ (7 дней),
  * восстановление возвращает его в журнал. page() сортирует по id (кэш на
@@ -26,11 +33,40 @@ final class Post
     /** @var array<int, array> отсортированные строки по topicId (на запрос) */
     private static array $sorted = [];
 
+    /** @var array<int, array<int, string>> карта тел postId => body по topicId (на запрос) */
+    private static array $bodyMap = [];
+
     private static function log(int $topicId): string { return 'posts/topic_' . $topicId; }
     private static function meta(int $topicId): string { return 'posts/meta_' . $topicId; }
-    private static function body(int $topicId, int $postId): string { return 'posts/topic_' . $topicId . '/' . $postId . '.md'; }
-    private static function html(int $topicId, int $postId): string { return 'posts/topic_' . $topicId . '/' . $postId . '.html'; }
+    private static function bodies(int $topicId): string { return 'posts/bodies_' . $topicId; }
     private static function trashDir(int $topicId, int $postId): string { return 'trash/post_' . $topicId . '_' . $postId; }
+
+    /** Сброс per-request мемоизации темы (метаданные + тела). */
+    private static function forget(int $topicId): void
+    {
+        unset(self::$sorted[$topicId], self::$bodyMap[$topicId]);
+    }
+
+    /**
+     * Карта тел темы. logRead() сам кэширует инкрементальный разбор журнала
+     * (по inode+size) и мемоизирует результат на запрос; здесь строим id => body.
+     * @return array<int, string>
+     */
+    private static function bodyMap(int $topicId): array
+    {
+        if (isset(self::$bodyMap[$topicId])) return self::$bodyMap[$topicId];
+        $map = [];
+        foreach (FileDB::logRead(self::bodies($topicId)) as $row) {
+            $map[(int)$row['id']] = (string)($row['body'] ?? '');
+        }
+        return self::$bodyMap[$topicId] = $map;
+    }
+
+    /** Тело сообщения из журнала; null — если сообщения нет (tombstone/не создано). */
+    public static function bodyGet(int $topicId, int $postId): ?string
+    {
+        return self::bodyMap($topicId)[$postId] ?? null;
+    }
 
     public static function rows(int $topicId): array
     {
@@ -54,7 +90,7 @@ final class Post
         );
 
         foreach ($result['items'] as &$row) {
-            $row['html'] = Markdown::renderFile(self::body($topicId, (int)$row['id']));
+            $row['html'] = Markdown::toHtml(self::bodyGet($topicId, (int)$row['id']) ?? '');
         }
         unset($row);
 
@@ -90,9 +126,9 @@ final class Post
 
             $post = ['id' => $id, 'topic_id' => $topicId, 'author_id' => $authorId, 'created_at' => time()];
 
-            FileDB::putNew(self::body($topicId, $id), $body);
+            FileDB::logAppend(self::bodies($topicId), ['id' => $id, 'body' => $body]);
             FileDB::logAppend(self::log($topicId), $post);
-            unset(self::$sorted[$topicId]);
+            self::forget($topicId);
 
             User::adjustCounters($authorId, 0, 1);
             Reads::mark($authorId, $topicId, $id);
@@ -104,7 +140,7 @@ final class Post
     {
         foreach (self::rows($topicId) as $row) {
             if ((int)$row['id'] === $postId) {
-                $row['body'] = FileDB::get(self::body($topicId, $postId)) ?? '';
+                $row['body'] = self::bodyGet($topicId, $postId) ?? '';
                 return $row;
             }
         }
@@ -113,7 +149,13 @@ final class Post
 
     public static function rendered(int $topicId, int $postId): string
     {
-        return Markdown::renderFile(self::body($topicId, $postId));
+        return Markdown::toHtml(self::bodyGet($topicId, $postId) ?? '');
+    }
+
+    /** Превью сообщения для ленты: ограниченный по длине HTML с форматированием. */
+    public static function excerpt(int $topicId, int $postId, int $limit = 600): string
+    {
+        return Markdown::excerpt(self::bodyGet($topicId, $postId) ?? '', $limit);
     }
 
     public static function first(int $topicId): ?array
@@ -123,8 +165,8 @@ final class Post
 
         $row = $rows[0];
         $id  = (int)$row['id'];
-        $row['body'] = FileDB::get(self::body($topicId, $id)) ?? '';
-        $row['html'] = Markdown::renderFile(self::body($topicId, $id));
+        $row['body'] = self::bodyGet($topicId, $id) ?? '';
+        $row['html'] = Markdown::toHtml($row['body']);
 
         return $row;
     }
@@ -145,10 +187,9 @@ final class Post
             $post['updated_at'] = time();
             $post['updated_by'] = $editorId;
 
-            FileDB::put(self::body($topicId, $postId), $body);
+            FileDB::logAppend(self::bodies($topicId), ['id' => $postId, 'body' => $body]);
             FileDB::logAppend(self::log($topicId), $post);
-            FileDB::deleteFile(self::html($topicId, $postId));
-            unset(self::$sorted[$topicId]);
+            self::forget($topicId);
             // Превью в списке раздела/ленты берётся из тела — обновляем индекс.
             Topic::touchIndex($topicId);
             return $post;
@@ -157,7 +198,7 @@ final class Post
 
     /**
      * Мягкое удаление: тело и метаданные уезжают в корзину (trash/post_{t}_{p}/),
-     * в журнале остаётся tombstone. Окончательно вычищает FileDB::gcTrash через
+     * в журналах остаются tombstone. Окончательно вычищает FileDB::gcTrash через
      * 7 дней. Восстановление — self::restore().
      */
     public static function delete(int $topicId, int $postId, ?array &$forgottenReports = null): bool
@@ -170,8 +211,9 @@ final class Post
             if ($row === null) return false;
 
             self::moveToTrash($topicId, $postId, $row);
+            FileDB::logAppend(self::bodies($topicId), ['id' => $postId, 'deleted' => true]);
             FileDB::logAppend(self::log($topicId), ['id' => $postId, 'deleted' => true]);
-            unset(self::$sorted[$topicId]);
+            self::forget($topicId);
             $forgottenReports = Report::forgetForPost($topicId, $postId);
             User::adjustCounters((int)$row['author_id'], 0, -1);
             return true;
@@ -195,9 +237,10 @@ final class Post
 
             foreach ($existing as $id => $row) {
                 self::moveToTrash($topicId, $id, $row);
+                FileDB::logAppend(self::bodies($topicId), ['id' => $id, 'deleted' => true]);
                 FileDB::logAppend(self::log($topicId), ['id' => $id, 'deleted' => true]);
             }
-            unset(self::$sorted[$topicId]);
+            self::forget($topicId);
 
             $forgottenReports = Report::forgetForPostBatch($topicId, array_keys($existing));
             User::adjustCounters($authorId, 0, -count($existing));
@@ -224,12 +267,13 @@ final class Post
             $meta = json_decode($metaRaw, true);
             $row = is_array($meta['row'] ?? null) ? $meta['row'] : null;
             if ($row === null || (int)($row['id'] ?? 0) !== $postId) return null;
-            if (FileDB::get($rel . '/body.md') === null) return null;
+            $body = FileDB::get($rel . '/body.md');
+            if ($body === null) return null;
 
-            FileDB::rename($rel . '/body.md', self::body($topicId, $postId));
+            FileDB::logAppend(self::bodies($topicId), ['id' => $postId, 'body' => $body]);
             FileDB::logAppend(self::log($topicId), $row); // повторная запись снимает tombstone
             FileDB::deleteDir($rel);
-            unset(self::$sorted[$topicId]);
+            self::forget($topicId);
             User::adjustCounters((int)$row['author_id'], 0, 1);
             return $row;
         });
@@ -254,14 +298,10 @@ final class Post
     private static function moveToTrash(int $topicId, int $postId, array $row): void
     {
         $rel = self::trashDir($topicId, $postId);
-        $bodyRel = self::body($topicId, $postId);
-        $body = FileDB::get($bodyRel) ?? '';
+        $body = self::bodyGet($topicId, $postId) ?? '';
 
         FileDB::ensureDir(STORAGE_PATH . '/' . $rel);
-        if (FileDB::get($bodyRel) !== null) {
-            FileDB::rename($bodyRel, $rel . '/body.md');
-        }
-        FileDB::deleteFile(self::html($topicId, $postId)); // восстановимый кэш рендера
+        FileDB::put($rel . '/body.md', $body);
 
         [$actorId, $actorName] = ModerationLog::actor();
         $topic = Topic::find($topicId);
