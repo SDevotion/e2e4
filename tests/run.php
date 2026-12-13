@@ -85,6 +85,9 @@ function resetLocalSnapshots(): void
     setStatic(Topic::class, 'live', null);
     setStatic(Post::class, 'sorted', []);
     setStatic(Post::class, 'bodyMap', []);
+    setStatic(Cache::class, 'buckets', []);
+    setStatic(\App\Core\RenderCache::class, 'maps', []);
+    setStatic(\App\Core\RenderCache::class, 'dirty', []);
 }
 
 function resetState(): void
