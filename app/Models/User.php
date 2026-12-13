@@ -34,13 +34,15 @@ final class User
     /** Шарды индекса name/email (#4): карты разнесены по бакетам, мета компактна. */
     private const SHARDS = 64;
 
+    /** Список id пользователей — append-only журнал (O(1) на регистрацию/удаление). */
+    private const IDS_LOG = 'users/ids';
+
     private static function index(): array
     {
         self::ensureSharded();
         $index = FileDB::jsonRead(self::INDEX);
         return [
             'next_id'     => (int)($index['next_id'] ?? 0),
-            'ids'         => array_map('intval', $index['ids'] ?? []),
             'role_counts' => $index['role_counts'] ?? [],
         ];
     }
@@ -91,14 +93,25 @@ final class User
     /**
      * Ленивая миграция (#4): старый индекс хранил by_name/by_email целиком в
      * users/index — каждая регистрация перезаписывала все карты. Разносим их
-     * по шардам один раз; мета остаётся компактной (next_id/ids/role_counts).
+     * по шардам один раз, ids[] — в журнал; мета компактна (next_id/role_counts).
      */
     private static function ensureSharded(): void
     {
         $probe = FileDB::jsonRead(self::INDEX);
-        if (!isset($probe['by_name']) && !isset($probe['by_email'])) return;
+        if (!isset($probe['by_name']) && !isset($probe['by_email']) && !isset($probe['ids'])) return;
 
         FileDB::mutate(self::INDEX, function (array &$idx): void {
+            // ids[] -> журнал (одной записью, без per-row fsync).
+            $ids = $idx['ids'] ?? [];
+            unset($idx['ids']);
+            if ($ids !== []) {
+                $content = '';
+                foreach ($ids as $id) {
+                    $content .= json_encode(['id' => (int)$id], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+                }
+                FileDB::put(self::IDS_LOG . '.jsonl', $content, false);
+            }
+            // карты name/email -> шарды.
             $names  = $idx['by_name'] ?? [];
             $emails = $idx['by_email'] ?? [];
             unset($idx['by_name'], $idx['by_email']);
@@ -146,14 +159,15 @@ final class User
             throw new \RuntimeException('Имя или e-mail уже заняты');
         }
 
-        // Резервируем id и счётчики в компактной мете (без карт name/email).
+        // Резервируем id и счётчики в компактной мете (без карт name/email и без ids[]).
         $id = FileDB::mutate(self::INDEX, function (array &$index): int {
             $id = (int)($index['next_id'] ?? 0) + 1;
             $index['next_id'] = $id;
-            $index['ids'][] = $id;
             $index['role_counts']['user'] = (int)($index['role_counts']['user'] ?? 0) + 1;
             return $id;
         });
+        // id в список — O(1) append в журнал (не перезапись всего списка).
+        FileDB::logAppend(self::IDS_LOG, ['id' => $id]);
 
         $user = [
             'id'            => $id,
@@ -180,11 +194,8 @@ final class User
         } catch (\Throwable $e) {
             self::shardForget(self::nameShardFile($nameKey), $nameKey, $id);
             self::shardForget(self::emailShardFile($emailKey), $emailKey, $id);
-            FileDB::mutate(self::INDEX, function (array &$index) use ($id): void {
-                $index['ids'] = array_values(array_filter(
-                    array_map('intval', $index['ids'] ?? []),
-                    static fn (int $existing): bool => $existing !== $id
-                ));
+            FileDB::logAppend(self::IDS_LOG, ['id' => $id, 'deleted' => true]);
+            FileDB::mutate(self::INDEX, function (array &$index): void {
                 $index['role_counts']['user'] = max(0, (int)($index['role_counts']['user'] ?? 0) - 1);
             });
             throw $e;
@@ -465,13 +476,10 @@ final class User
     {
         $nameKey = mb_strtolower($username);
         $emailKey = mb_strtolower($email);
-        FileDB::mutate(self::INDEX, function (array &$index) use ($id, $role): void {
-            $index['ids'] = array_values(array_filter(
-                array_map('intval', $index['ids'] ?? []),
-                fn (int $existing): bool => $existing !== $id
-            ));
+        FileDB::mutate(self::INDEX, function (array &$index) use ($role): void {
             $index['role_counts'][$role] = max(0, (int)($index['role_counts'][$role] ?? 0) - 1);
         });
+        FileDB::logAppend(self::IDS_LOG, ['id' => $id, 'deleted' => true]);
         self::shardForget(self::nameShardFile($nameKey), $nameKey, $id);
         self::shardForget(self::emailShardFile($emailKey), $emailKey, $id);
     }
@@ -496,7 +504,8 @@ final class User
 
     public static function ids(): array
     {
-        return self::index()['ids'];
+        self::ensureSharded();
+        return array_map(static fn (array $r): int => (int)$r['id'], FileDB::logRead(self::IDS_LOG));
     }
 
     public static function count(): int
