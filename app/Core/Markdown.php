@@ -11,13 +11,9 @@ namespace App\Core;
  * читаем тело .md и рендерим. Тёплая страница не читает 15 тел сообщений.
  * Запись .html — без fsync (восстановимый кэш).
  *
- * v4: улучшен парсинг цитат:
- *  - пустая строка внутри цитаты создаёт новый абзац в той же цитате;
- *  - поддержка вложенных цитат (>> текст);
- *  - цитата корректно закрывается перед код-блоком, заголовком, hr, списком и обычным текстом.
- *
- * v5: списки получают Tailwind-классы маркеров (preflight их сбрасывает):
- *  ul — list-inside list-disc, ol — list-inside list-decimal.
+ * v4: улучшен парсинг цитат.
+ * v5: списки получают Tailwind-классы маркеров.
+ * v5 (perf): excerptFile() — ограниченное по длине HTML-превью для ленты (.prev).
  */
 final class Markdown
 {
@@ -48,6 +44,50 @@ final class Markdown
         return $html;
     }
 
+    /**
+     * Превью сообщения для ленты: HTML с форматированием, но ограниченное по
+     * длине. Раньше карточка вставляла ПОЛНЫЙ HTML (до 20k символов, обрезка
+     * только CSS) — это раздувало страницу/кэш/трафик. Теперь длинные сообщения
+     * рендерятся из фрагмента исходника (~600 символов), короткие — целиком.
+     * Кэш .prev рядом с .md по stat-версии: тёплая лента не читает тела .md.
+     */
+    public static function excerptFile(string $relativeMd, int $limit = 600): string
+    {
+        $relativePrev = preg_replace('/\.md$/', '.prev', $relativeMd);
+        $mdFile = STORAGE_PATH . '/' . ltrim($relativeMd, '/');
+
+        $version = Cache::fileVersion($mdFile);
+        $marker = $version !== null ? '<!--src:' . $version . '-->' : null;
+
+        if ($marker !== null) {
+            $cached = FileDB::get($relativePrev);
+            if ($cached !== null && str_starts_with($cached, $marker)) {
+                return substr($cached, strlen($marker));
+            }
+        }
+
+        $source = FileDB::get($relativeMd);
+        if ($source === null) return '';
+
+        // Длинное сообщение — берём фрагмент на границе абзаца/строки/слова,
+        // чтобы не резать синтаксис посередине; короткое — целиком.
+        if (mb_strlen($source) > $limit) {
+            $frag = mb_substr($source, 0, $limit);
+            $cut = mb_strrpos($frag, "\n\n");
+            if ($cut === false || $cut < $limit * 0.5) $cut = mb_strrpos($frag, "\n");
+            if ($cut === false || $cut < $limit * 0.5) $cut = mb_strrpos($frag, ' ');
+            if ($cut !== false && $cut > 0) $frag = mb_substr($frag, 0, $cut);
+            $source = $frag;
+        }
+
+        $html = self::toHtml($source);
+
+        if ($marker !== null && Cache::fileVersion($mdFile) === $version) {
+            FileDB::put($relativePrev, $marker . $html, false);
+        }
+        return $html;
+    }
+
     public static function toHtml(string $text): string
     {
         $text = str_replace(["\r\n", "\r", "\0"], ["\n", "\n", ''], $text);
@@ -71,8 +111,8 @@ final class Markdown
         $blocks = [];
         $para = [];
         $list = null;
-        $quoteLines = []; // Текущие строки цитаты (массив массивов для абзацев)
-        $quoteParagraph = []; // Текущий абзац внутри цитаты
+        $quoteLines = [];
+        $quoteParagraph = [];
 
         $flushPara = static function () use (&$para, &$blocks): void {
             if ($para) {
@@ -101,7 +141,6 @@ final class Markdown
             if ($list) {
                 $items = '';
                 foreach ($list['items'] as $item) $items .= '<li>' . self::inline($item) . '</li>';
-                // Preflight Tailwind сбрасывает маркеры списков — возвращаем их классами
                 $class = $list['type'] === 'ol' ? 'list-inside list-decimal' : 'list-inside list-disc';
                 $blocks[] = '<' . $list['type'] . ' class="' . $class . '">' . $items . '</' . $list['type'] . '>';
                 $list = null;
@@ -120,12 +159,10 @@ final class Markdown
             $line = $lines[$i];
             $trimmed = trim($line, " \t\n\r\x0B");
 
-            // Пустая строка: закрываем параграф и список, но НЕ цитату (пустая строка внутри цитаты = новый абзац)
             if ($trimmed === '') {
                 $flushPara();
                 $flushList();
                 if ($quoteLines || $quoteParagraph) {
-                    // Пустая строка внутри цитаты — заканчиваем текущий абзац цитаты
                     if ($quoteParagraph) {
                         $quoteLines[] = implode("\n", $quoteParagraph);
                         $quoteParagraph = [];
@@ -135,7 +172,6 @@ final class Markdown
                 continue;
             }
 
-            // Code block placeholder
             if (preg_match('/^\x00CODE(\d+)\x00$/', $trimmed, $m)) {
                 $flushAll();
                 $blocks[] = $codeBlocks[(int)$m[1]];
@@ -143,7 +179,6 @@ final class Markdown
                 continue;
             }
 
-            // Заголовок
             if (preg_match('/^(#{1,6})\s+(.+)$/', $trimmed, $m)) {
                 $flushAll();
                 $lvl = strlen($m[1]);
@@ -152,7 +187,6 @@ final class Markdown
                 continue;
             }
 
-            // Горизонтальная линия
             if (preg_match('/^(-{3,}|\*{3,}|_{3,})$/', $trimmed)) {
                 $flushAll();
                 $blocks[] = '<hr>';
@@ -160,8 +194,6 @@ final class Markdown
                 continue;
             }
 
-            // Цитата: строка начинается с &gt; (экранированный >)
-            // Поддерживаем вложенные цитаты: рекурсивно парсим содержимое после >
             if (preg_match('/^&gt;\s?(.*)$/', $trimmed, $m)) {
                 $flushPara();
                 $flushList();
@@ -171,7 +203,6 @@ final class Markdown
                 continue;
             }
 
-            // Маркированный список
             if (preg_match('/^[-*+]\s+(.+)$/', $trimmed, $m)) {
                 $flushPara();
                 $flushQuote();
@@ -184,7 +215,6 @@ final class Markdown
                 continue;
             }
 
-            // Нумерованный список
             if (preg_match('/^\d+[.)]\s+(.+)$/', $trimmed, $m)) {
                 $flushPara();
                 $flushQuote();
@@ -197,7 +227,6 @@ final class Markdown
                 continue;
             }
 
-            // Обычный текст: закрываем всё и добавляем в параграф
             $flushQuote();
             $flushList();
             $para[] = $trimmed;

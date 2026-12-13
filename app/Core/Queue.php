@@ -7,6 +7,7 @@ namespace App\Core;
  * Лёгкая очередь фоновых задач на append-only журнале storage/queue.jsonl.
  * Обработчики идемпотентны; при сбое задача повторяется до MAX_ATTEMPTS.
  * v3.4: stats() для дашборда (pending/retryable/failed/dead, по типам).
+ * v5 (perf): pending() кэшируется по версии журнала; очередь компактируется.
  */
 final class Queue
 {
@@ -32,18 +33,33 @@ final class Queue
         return $id;
     }
 
-    /** @return array<int, array> задачи готовые к выполнению, старые сверху */
+    /**
+     * Готовые к выполнению задачи, старые сверху. Список кэшируется по версии
+     * журнала (mtime:size:inode): enqueue/complete/fail меняют файл → пересчёт;
+     * между записями повторные pending() (тик cron + воркер + дашборд) не парсят
+     * журнал. Компакция держит журнал ~размером живых задач, а не всей истории.
+     * @return array<int, array>
+     */
     public static function pending(int $limit = 20): array
     {
-        $ready = [];
-        foreach (FileDB::logRead(self::LOG) as $row) {
-            $status = (string)($row['status'] ?? 'pending');
-            $attempts = (int)($row['attempts'] ?? 0);
-            if ($status === 'pending' || ($status === 'failed' && $attempts < self::MAX_ATTEMPTS)) {
-                $ready[] = $row;
+        $file = STORAGE_PATH . '/' . self::LOG . '.jsonl';
+        $version = Cache::fileVersion($file);
+        $key = $version !== null ? Cache::prefix() . ':queue:pending:' . $version : null;
+
+        $ready = $key !== null ? Cache::get($key) : null;
+        if (!is_array($ready)) {
+            $ready = [];
+            foreach (FileDB::logRead(self::LOG) as $row) {
+                $status = (string)($row['status'] ?? 'pending');
+                $attempts = (int)($row['attempts'] ?? 0);
+                if ($status === 'pending' || ($status === 'failed' && $attempts < self::MAX_ATTEMPTS)) {
+                    $ready[] = $row;
+                }
             }
+            usort($ready, fn (array $a, array $b): int => (int)$a['id'] <=> (int)$b['id']);
+            if ($key !== null) Cache::set($key, $ready);
         }
-        usort($ready, fn (array $a, array $b): int => (int)$a['id'] <=> (int)$b['id']);
+
         return array_slice($ready, 0, $limit);
     }
 

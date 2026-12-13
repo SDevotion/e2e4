@@ -7,15 +7,15 @@ namespace App\Core;
  * HTTP-кэш публичных страниц.
  *
  * v3.6: ключ включает ContentVersion → публикация/правка/удаление контента
- * мгновенно инвалидирует гостевой кэш (TTL остаётся страховкой на случай
- * пропущенного бампа, например в середине长 запуска воркера).
+ * мгновенно инвалидирует гостевой кэш (TTL остаётся страховкой).
+ * v5 (perf): guard() — замок рендера против stampede (используется в App::run).
  *
  *  - Micro-cache только для гостей без session-cookie: GET '/'|'/section/{id}'|'/topic/{id}'.
  *  - ETag/304 для всех GET-200 HTML; авторизованным — private, no-cache.
  */
 final class HttpCache
 {
-    private const TTL = 60; // страховка; основная инвалидация — по ContentVersion
+    private const TTL = 60;
 
     private static int $hits = 0;
     private static int $misses = 0;
@@ -116,6 +116,33 @@ final class HttpCache
             ]);
         }
         echo $body;
+    }
+
+    /**
+     * Замок рендера против stampede: при промахе micro-cache только один процесс
+     * рендерит страницу, остальные ждут (до 2 с) и подхватывают готовый кэш.
+     * Инвалидация по ContentVersion остаётся мгновенной. null — рендер без замка
+     * (деградация при недоступности flock). Используется только в App::run.
+     * @return callable|null
+     */
+    public static function guard(): ?callable
+    {
+        if (!self::eligible()) return null;
+        $dir = STORAGE_PATH . '/locks';
+        if (!is_dir($dir)) @mkdir($dir, 0775, true);
+        $file = $dir . '/http_' . sha1(self::key()) . '.lock';
+        $fh = @fopen($file, 'c+');
+        if ($fh === false) return null;
+
+        $deadline = microtime(true) + 2.0;
+        while (!@flock($fh, LOCK_EX | LOCK_NB)) {
+            if (microtime(true) >= $deadline) { fclose($fh); return null; }
+            usleep(5000);
+        }
+        return static function () use ($fh): void {
+            @flock($fh, LOCK_UN);
+            @fclose($fh);
+        };
     }
 
     public static function counters(): array

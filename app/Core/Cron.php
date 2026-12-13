@@ -16,40 +16,22 @@ use App\Models\User;
  * срок подошёл — неблокирующий flock + двойная проверка mtime: ровно один
  * процесс получает право работать, остальные не ждут.
  *
- * Замок группы держится ДО КОНЦА работы (в отличие от короткой проверки):
- * параллельный tick или ручной запуск той же группы отклоняются сразу.
- *
- * Режимы выполнения:
- *  - FPM (есть fastcgi_finish_request): работа откладывается до shutdown —
- *    ответ уже отдан браузеру, сессия закрыта, обрыв клиента не мешает;
- *  - иначе (mod_php/CGI/CLI): синхронно до диспетчеризации, ограниченными
- *    батчами (MAX_BATCHES), чтобы запрос не завис на долгой серии каскадов.
+ * v5 (perf): бюджет времени прохода очереди (budgetSeconds). В синхронном
+ * веб-режиме (mod_php/CGI, до диспетчеризации) — жёсткий лимит, чтобы случайный
+ * запрос не зависал на серии задач; CLI-воркер и FPM после ответа работают щедро.
  *
  * Совместимость с настоящим cron: bin/worker.php и bin/cron.php остаются
  * рабочими. Очередь защищена общим storage/queue/worker.lock, задачи
- * идемпотентны, Backup имеет собственный суточный маркер — двойной работы
- * не происходит, какой бы планировщик ни сработал первым.
- *
- * Статистика проходов — storage/cron/stats.json (для дашборда): счётчики,
- * длительность, последняя ошибка. Не имеет права ронять страницу.
+ * идемпотентны, Backup имеет собственный суточный маркер.
  */
 final class Cron
 {
-    /** Интервал группы «очередь», сек. */
     private const TICK_SECONDS = 30;
-
-    /** Интервал группы «обслуживание», сек (15 минут). */
     private const MAINTENANCE_SECONDS = 900;
-
-    /** Размер батча очереди — как в bin/worker.php. */
     private const QUEUE_BATCH = 20;
-
-    /** Сколько батчей за один проход — ограничение времени одного запроса. */
     private const MAX_BATCHES = 10;
-
     private const STATS = 'cron/stats';
 
-    /** Группы задач: подпись и интервал (используются и в UI админки). */
     public const JOBS = [
         'queue'       => ['label' => 'Очередь и отложенные публикации', 'interval' => self::TICK_SECONDS],
         'maintenance' => ['label' => 'Обслуживание хранилища', 'interval' => self::MAINTENANCE_SECONDS],
@@ -58,10 +40,6 @@ final class Cron
     /** @var array<string, resource> захваты, отложенные до конца ответа */
     private static array $deferred = [];
 
-    /**
-     * Главная точка входа (App::run): проверяет срок по каждой группе.
-     * Подошедшие группы выполняются сразу или после отдачи ответа (FPM).
-     */
     public static function tick(): void
     {
         try {
@@ -70,7 +48,7 @@ final class Cron
                 if ($fh === null) continue;
 
                 if (self::canDefer()) {
-                    self::$deferred[$job] = $fh; // замок держим до конца работы
+                    self::$deferred[$job] = $fh;
                 } else {
                     self::runJob($job, $fh);
                 }
@@ -85,11 +63,6 @@ final class Cron
         }
     }
 
-    /**
-     * Shutdown-исполнитель отложенных групп: ответ уже сформирован,
-     * закрываем сессию (не блокируем параллельные запросы пользователя),
-     * отключаем обрыв по разрыву соединения и отдаём ответ клиенту (FPM).
-     */
     public static function runDeferred(): void
     {
         if (self::$deferred === []) return;
@@ -100,7 +73,7 @@ final class Cron
         ignore_user_abort(true);
 
         if (function_exists('fastcgi_finish_request')) {
-            @fastcgi_finish_request(); // сбрасывает буферы и завершает ответ
+            @fastcgi_finish_request();
         }
 
         foreach ($jobs as $job => $fh) {
@@ -115,10 +88,18 @@ final class Cron
     }
 
     /**
-     * Принудительный прогон группы (кнопка в админке): TTL игнорируется,
-     * но замок тот же — параллельный проход не запустится.
-     * @return array{ok: bool, error?: string, result?: array}
+     * Бюджет времени прохода очереди. Псевдо-cron обязателен (shared-хостинг),
+     * но не должен превращать случайный запрос в долгий. Бюджет ограничивает
+     * ЧИСЛО задач за проход; одна длинная задача (SMTP/каскад) завершается
+     * целиком — её декомпозиция на батчи — следующий шаг оптимизации.
      */
+    private static function budgetSeconds(): float
+    {
+        if (PHP_SAPI === 'cli') return 30.0;   // bin/worker.php и тесты
+        if (self::canDefer()) return 10.0;     // FPM: после отдачи ответа
+        return 0.25;                            // mod_php/CGI: до диспетчеризации
+    }
+
     public static function forceRun(string $job): array
     {
         if (!isset(self::JOBS[$job])) {
@@ -138,10 +119,6 @@ final class Cron
         return ['ok' => true, 'result' => $result];
     }
 
-    /**
-     * Сводка для дашборда: интервал, последний проход, ближайший срок,
-     * счётчики, длительность, последняя ошибка, «выполняется сейчас».
-     */
     public static function status(): array
     {
         $stats = FileDB::jsonRead(self::STATS);
@@ -174,12 +151,7 @@ final class Cron
 
     // ---------- Захваты ----------
 
-    /**
-     * Захват группы: TTL-маркер + неблокирующий flock на всё время работы.
-     * Возвращает открытый handle (держатель обязан передать его в runJob)
-     * или null — срок не подошёл / группа уже выполняется.
-     * @return resource|null
-     */
+    /** @return resource|null */
     private static function acquire(string $job, int $interval, bool $force = false)
     {
         $marker = STORAGE_PATH . '/cron/' . $job . '.lock';
@@ -190,8 +162,6 @@ final class Cron
         }
 
         FileDB::ensureDir(STORAGE_PATH . '/cron');
-        // fopen 'c+' создаёт маркер, если его ещё нет: свежий mtime от нашего же
-        // fopen не должен считаться «соседним процессом» в двойной проверке ниже.
         $existed = is_file($marker);
         $fh = @fopen($marker, 'c+');
         if ($fh === false) return null;
@@ -206,20 +176,19 @@ final class Cron
             if (time() - (int)@filemtime($marker) < $interval) {
                 @flock($fh, LOCK_UN);
                 @fclose($fh);
-                return null; // соседний процесс успел отработать
+                return null;
             }
         }
 
-        @touch($marker); // срок отсчитывается от начала прохода
+        @touch($marker);
         return $fh;
     }
 
-    /** Проба замка для виджета: занят — группа выполняется прямо сейчас. */
     private static function isBusy(string $job): bool
     {
         $marker = STORAGE_PATH . '/cron/' . $job . '.lock';
         clearstatcache(true, $marker);
-        if (!is_file($marker)) return false; // не создаём маркер пробой — сдвинет первый проход
+        if (!is_file($marker)) return false;
 
         $fh = @fopen($marker, 'c+');
         if ($fh === false) return false;
@@ -240,10 +209,6 @@ final class Cron
 
     // ---------- Исполнение ----------
 
-    /**
-     * Выполняет группу, пишет статистику и освобождает захват.
-     * $error — сообщение сбоя группы (для forceRun), '' при успехе.
-     */
     private static function runJob(string $job, $fh, ?string &$error = null): array
     {
         $started = microtime(true);
@@ -269,11 +234,7 @@ final class Cron
         return $result;
     }
 
-    /**
-     * Очередь: отложенные публикации + задачи queue.jsonl (типы как в
-     * bin/worker.php). Общий worker.lock исключает пересечение с воркером.
-     * @return array{processed: int, failed: int, published: int, scheduled_failed: int}
-     */
+    /** @return array{processed: int, failed: int, published: int, scheduled_failed: int} */
     private static function runQueue(): array
     {
         $result = ['processed' => 0, 'failed' => 0, 'published' => 0, 'scheduled_failed' => 0];
@@ -284,11 +245,10 @@ final class Cron
         if ($lock === false) return $result;
         if (!@flock($lock, LOCK_EX | LOCK_NB)) {
             @fclose($lock);
-            return $result; // bin/worker.php уже трудится
+            return $result;
         }
 
         try {
-            // Отложенные публикации — до очереди (как в bin/worker.php).
             try {
                 $pub = ScheduledTopic::publishDue(self::QUEUE_BATCH);
                 $result['published']        = (int)$pub['published'];
@@ -298,7 +258,9 @@ final class Cron
             }
 
             $attempted = [];
+            $deadline = microtime(true) + self::budgetSeconds();
             for ($batch = 0; $batch < self::MAX_BATCHES; $batch++) {
+                if (microtime(true) >= $deadline) break;
                 // Задачу, уже обработанную в этом проходе, повторно не берём:
                 // retryable-задача остаётся в очереди для следующего прохода.
                 $tasks = [];
@@ -308,6 +270,7 @@ final class Cron
                 if ($tasks === []) break;
 
                 foreach ($tasks as $task) {
+                    if (microtime(true) >= $deadline) break 2;
                     $id      = (int)$task['id'];
                     $attempted[$id] = true;
                     $type    = (string)$task['type'];
@@ -331,7 +294,6 @@ final class Cron
         return $result;
     }
 
-    /** Обработчики задач — те же, что в bin/worker.php. */
     private static function runTask(string $type, array $payload): void
     {
         switch ($type) {
@@ -358,16 +320,11 @@ final class Cron
         }
     }
 
-    /**
-     * Обслуживание: то же, что bin/cron.php (без Installer — он уже выполнен
-     * в App::run до tick). Актор уборки — «Система»: проход мог быть запущен
-     * запросом любого пользователя, приписывать ему уборку нельзя.
-     * @return array{purged: int}
-     */
+    /** @return array{purged: int} */
     private static function runMaintenance(): array
     {
-        StorageGC::run(true);      // осиротевшие lock-сайдкары
-        FileDB::gcTmp(true);       // осиротевшие *.tmp
+        StorageGC::run(true);
+        FileDB::gcTmp(true);
 
         $trashDir = STORAGE_PATH . '/trash';
         $before   = is_dir($trashDir) ? (glob($trashDir . '/*', GLOB_ONLYDIR) ?: []) : [];
@@ -387,15 +344,14 @@ final class Cron
             );
         }
 
-        Cache::gc(true);           // протухший кэш (+ opcache_invalidate)
-        Profiler::gc(true);        // старые cpu/slow логи
-        RateLimiter::gc(true);     // старые счётчики лимитов
-        Backup::maybeRun(true);    // ежедневный снапшот (внутри сам проверяет сутки)
+        Cache::gc(true);
+        Profiler::gc(true);
+        RateLimiter::gc(true);
+        Backup::maybeRun(true);
 
         return ['purged' => count($purged)];
     }
 
-    /** Накопительная статистика проходов (storage/cron/stats.json). */
     private static function record(string $job, array $result, float $started, string $error): void
     {
         FileDB::mutate(self::STATS, static function (array &$stats) use ($job, $result, $started, $error): void {

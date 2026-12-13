@@ -28,9 +28,8 @@ final class App
         // Псевдо-cron: очередь, отложенные публикации и обслуживание хранилища
         // выполняются на веб-запросах — без настройки cron на хостинге.
         // Дешёвая stat-проверка маркеров; работа — под неблокирующим замком.
-        // Без FPM — синхронно до диспетчеризации (созревшие темы попадают
-        // в ленты текущего запроса и сбрасывают гостевой кэш); на FPM —
-        // сразу после отдачи ответа (fastcgi_finish_request).
+        // Без FPM — синхронно до диспетчеризации (с бюджетом времени, см. Cron);
+        // на FPM — сразу после отдачи ответа (fastcgi_finish_request).
         Cron::tick();
 
         // Гостевой micro-cache: попадание — отдаём сразу, без диспетчеризации.
@@ -39,6 +38,14 @@ final class App
         }
 
         $cacheable = $method === 'GET' && HttpCache::eligible();
+
+        // Защита от stampede: при промахе только один процесс рендерит страницу,
+        // остальные ждут и подхватывают готовый кэш. Инвалидация остаётся мгновенной.
+        $guard = $cacheable ? HttpCache::guard() : null;
+        if ($guard !== null && HttpCache::serveHit()) {
+            $guard();
+            return;
+        }
 
         if ($method === 'GET') {
             $level = ob_get_level();
@@ -59,6 +66,7 @@ final class App
             $done = true;
             $body = (string)ob_get_clean();
             HttpCache::finalize($body, $cacheable);
+            if ($guard !== null) $guard();
         } else {
             try {
                 $router->invoke($method, $route);

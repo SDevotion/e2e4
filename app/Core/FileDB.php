@@ -58,7 +58,7 @@ final class FileDB
 
     /**
      * Тела сообщений (.md) и их HTML-кэш (.html) — массовые leaf-файлы.
-     * Для них блокировка берётся из ограниченного пула (256), а не сайдкаром
+     * Для них блокировка берётся из ограниченного пула (256), а не сайдкара
      * рядом с данными: иначе 2 inode на каждый пост.
      */
     private static function lockPathFor(string $file): string
@@ -176,7 +176,7 @@ final class FileDB
 
         if (!@fclose($h)) {
             @unlink($tmp);
-            throw new \RuntimeException('Не удалось закрыть временный файл: ' . $tmp);
+            throw new \RuntimeException('Не удалось закрыть временный файл: ' . $file);
         }
         if (!@rename($tmp, $file)) {
             @unlink($tmp);
@@ -458,27 +458,40 @@ final class FileDB
         return self::$jsonLocal[$name] = $data;
     }
 
-    public static function mutate(string $name, callable $mutator, bool $sync = true): mixed
+    public static function mutate(string $name, callable $mutator, bool $sync = true, bool $force = false): mixed
     {
         $file = self::path($name . '.json');
         $prefix = Cache::prefix() . ':json:' . $name;
         $oldKey = Cache::fileKey($file, $prefix);
 
         self::acquireLock($file);
+        $wrote = false;
         try {
             $raw = self::getRaw($file);
             $data = $raw === null ? [] : self::decodeJson($raw, $file);
 
+            // Снимок до мутации (COW: копия бесплатна, пока мутор не пишет).
+            $before = $data;
             $result = $mutator($data);
+
+            // Нет изменений — не перезаписываем файл, не инвалидируем кэш и не
+            // бампаем ContentVersion: убирает холостые записи и лишнюю
+            // инвалидацию гостевого кэша (пересчёт статистики без дельт и т.п.).
+            if (!$force && $data === $before) {
+                return $result;
+            }
 
             $json = self::encodeJson($data, $file, self::jsonFlags($name));
             self::atomicWrite($file, $json, $sync);
+            $wrote = true;
             return $result;
         } finally {
             self::releaseLock($file);
-            self::invalidate($file, $prefix, $oldKey);
-            self::forgetLocalJson($name);
-            if (self::affectsPublicJson($name)) ContentVersion::bump();
+            if ($wrote) {
+                self::invalidate($file, $prefix, $oldKey);
+                self::forgetLocalJson($name);
+                if (self::affectsPublicJson($name)) ContentVersion::bump();
+            }
         }
     }
 
@@ -703,8 +716,9 @@ final class FileDB
 
     private static function scheduleCompact(string $name): void
     {
-        if ($name === 'queue') return;
-
+        // Очередь тоже компактируется: выполненные задачи — tombstone-строки,
+        // compactLog оставляет только живые (pending/retryable). Иначе журнал
+        // растёт навсегда и pending() перечитывает всю историю каждые 30 с.
         $marker = 'queue/compact_' . sha1($name) . '.json';
         $markerFile = self::path($marker);
         clearstatcache(true, $markerFile);
