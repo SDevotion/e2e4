@@ -22,7 +22,10 @@ use App\Models\Settings;
  */
 final class Mailer
 {
-    private const TIMEOUT = 15;
+    private const TIMEOUT = 5;          // connect и чтение ответа (было 15)
+    private const SESSION_DEADLINE = 10; // общий лимит SMTP-сессии, сек (#1)
+
+    private static ?float $deadline = null;
 
     /** @var array<int, array> */
     private static array $deferred = [];
@@ -82,7 +85,16 @@ final class Mailer
         self::$deferred = [];
 
         if (session_status() === PHP_SESSION_ACTIVE) @session_write_close();
-        if (function_exists('fastcgi_finish_request')) @fastcgi_finish_request();
+        $isWeb = PHP_SAPI !== 'cli';
+        $canDefer = $isWeb && function_exists('fastcgi_finish_request');
+        if ($canDefer) @fastcgi_finish_request();
+
+        // На non-FPM веб (mod_php/CGI) ответ ещё не отдан — не блокируем
+        // пользователя серией писем: шлём не более одного, остальные остаются
+        // в очереди для cron/воркера. FPM (ответ отдан) и CLI (воркер) шлют все.
+        if ($isWeb && !$canDefer) {
+            $jobs = array_slice($jobs, 0, 1);
+        }
 
         foreach ($jobs as $job) {
             $p = $job['payload'];
@@ -127,6 +139,7 @@ final class Mailer
             return self::fail('Не удалось подключиться к ' . $address . ': ' . ($errstr !== '' ? $errstr : 'ошибка ' . $errno));
         }
         stream_set_timeout($socket, self::TIMEOUT);
+        self::$deadline = microtime(true) + self::SESSION_DEADLINE;
 
         try {
             $error = '';
@@ -168,6 +181,7 @@ final class Mailer
         } catch (\Throwable $e) {
             return self::fail('Ошибка SMTP-сессии: ' . $e->getMessage());
         } finally {
+            self::$deadline = null;
             fclose($socket);
         }
     }
@@ -207,10 +221,20 @@ final class Mailer
     /** @param resource $socket */
     private static function expect($socket, array $expectedCodes, ?string &$error): bool
     {
+        // Общий дедлайн сессии: каждое чтение не дольше оставшегося времени.
+        if (self::$deadline !== null) {
+            $remaining = self::$deadline - microtime(true);
+            if ($remaining <= 0) { $error = 'SMTP: превышен общий лимит времени сессии'; return false; }
+            stream_set_timeout($socket, (int)max(1, min(self::TIMEOUT, ceil($remaining))));
+        }
         $response = '';
         while (($line = fgets($socket, 515)) !== false) {
             $response .= $line;
             if (isset($line[3]) && $line[3] === ' ') break;
+            if (self::$deadline !== null && microtime(true) >= self::$deadline) {
+                $error = 'SMTP: превышен общий лимит времени сессии';
+                return false;
+            }
         }
         $code = (int)substr($response, 0, 3);
         if (in_array($code, $expectedCodes, true)) return true;

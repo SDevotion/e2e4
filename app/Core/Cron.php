@@ -259,6 +259,10 @@ final class Cron
 
             $attempted = [];
             $deadline = microtime(true) + self::budgetSeconds();
+            // Синхронный веб (mod_php/CGI, до ответа): не более одного письма за
+            // проход, чтобы SMTP не блокировал пользовательский запрос серией.
+            $syncWeb = PHP_SAPI !== 'cli' && !self::canDefer();
+            $mailProcessed = 0;
             for ($batch = 0; $batch < self::MAX_BATCHES; $batch++) {
                 if (microtime(true) >= $deadline) break;
                 // Задачу, уже обработанную в этом проходе, повторно не берём:
@@ -275,10 +279,14 @@ final class Cron
                     $attempted[$id] = true;
                     $type    = (string)$task['type'];
                     $payload = is_array($task['payload'] ?? null) ? $task['payload'] : [];
+                    if ($syncWeb && $type === 'mail.send' && $mailProcessed >= 1) {
+                        continue; // оставляем pending для следующего прохода/воркера
+                    }
                     try {
                         self::runTask($type, $payload);
                         Queue::complete($id);
                         $result['processed']++;
+                        if ($type === 'mail.send') $mailProcessed++;
                     } catch (\Throwable $e) {
                         Queue::fail($task, $e->getMessage());
                         $result['failed']++;
