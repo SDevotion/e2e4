@@ -18,6 +18,7 @@ use App\Core\FileDB;
  *
  * Правка (вопрос/варианты/тип/срок) сбрасывает все голоса: старые отметки
  * могли относиться к другим вариантам. Удаление темы удаляет и опрос.
+ * Перед сбросом/удалением голоса снапшотятся в revisions/poll_{id}/ (шаг 4).
  *
  * allow_revoke — «можно снять свой голос»: участник может удалить голос
  * (и проголосовать заново). Если выключено — голос окончательный.
@@ -187,13 +188,15 @@ final class Poll
 
     /**
      * Правка определения. Все голоса сбрасываются, срок отсчитывается заново.
-     * Возвращает новое определение или null, если опроса нет.
+     * Перед сбросом голоса снапшотятся. Возвращает новое определение или null.
      */
     public static function replace(int $topicId, array $data): ?array
     {
         return FileDB::withLock(self::file($topicId) . '.json', function () use ($topicId, $data): ?array {
             $poll = self::find($topicId);
             if ($poll === null) return null;
+
+            self::snapshot($topicId, 'edit');
 
             $now = time();
             $poll['question']     = (string)$data['question'];
@@ -222,6 +225,7 @@ final class Poll
     public static function forget(int $topicId): bool
     {
         return FileDB::withLock(self::file($topicId) . '.json', function () use ($topicId): bool {
+            self::snapshot($topicId, 'delete');
             FileDB::jsonDelete(self::votesFile($topicId));
             $deleted = FileDB::jsonDelete(self::file($topicId));
             if ($deleted) ContentVersion::bump();
@@ -398,6 +402,48 @@ final class Poll
             $stored['counts'] = $counts;
             $stored['voters'] = max(0, (int)($stored['voters'] ?? 0) + ($prev === [] ? 1 : 0) - ($ids === [] ? 1 : 0));
         });
+    }
+
+    /**
+     * Снапшот голосов перед сбросом (replace) или удалением (forget):
+     * revisions/poll_{id}/… — вне trash/, не вычищается GC, попадает в бэкап.
+     * Пустые голоса не снапшотим. Сбой снапшота не роняет операцию.
+     */
+    private static function snapshot(int $topicId, string $reason): void
+    {
+        $poll = self::find($topicId);
+        if ($poll === null) return;
+        $votes = self::votes($topicId);
+        if ($votes === []) return;
+
+        $rel = 'revisions/poll_' . $topicId . '/' . self::stamp() . '_' . $reason . '.json';
+        try {
+            FileDB::putNew($rel, json_encode([
+                'poll' => $poll, 'votes' => $votes, 'reason' => $reason, 'saved_at' => time(),
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            self::pruneSnapshots($topicId);
+        } catch (\Throwable $e) {
+            error_log('[Poll] снапшот голосов не сохранён: ' . $e->getMessage());
+        }
+    }
+
+    /** Сортируемая отметка времени (секунды + микросекунды). */
+    private static function stamp(): string
+    {
+        $now = microtime(true);
+        return date('Ymd_His', (int)$now) . sprintf('_%06d', (int)round(($now - floor($now)) * 1e6));
+    }
+
+    /** Не более 20 снапшотов на тему: имя начинается с отметки времени, sort = хронология. */
+    private static function pruneSnapshots(int $topicId): void
+    {
+        $dir = STORAGE_PATH . '/revisions/poll_' . $topicId;
+        $files = glob($dir . '/*.json') ?: [];
+        if (count($files) <= 20) return;
+        sort($files);
+        foreach (array_slice($files, 0, count($files) - 20) as $old) {
+            @unlink($old);
+        }
     }
 
     /** Trim + проверка кодировки; null — недопустимые символы. */
