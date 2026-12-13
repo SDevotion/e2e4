@@ -82,6 +82,8 @@ $router->post('/topic/{id}/delete', 'TopicController@delete');
 $router->get('/topic/{topicId}/post/{postId}/edit',    'PostController@edit');
 $router->post('/topic/{topicId}/post/{postId}/edit',   'PostController@update');
 $router->post('/topic/{topicId}/post/{postId}/delete', 'PostController@delete');
+$router->get('/topic/{topicId}/post/{postId}/history',  'PostController@history');
+$router->post('/topic/{topicId}/post/{postId}/rollback','PostController@rollback');
 
 // ---- Опросы ----
 $router->get('/topic/{id}/poll/new',     'PollController@create');
