@@ -17,7 +17,7 @@ use App\Core\Session;
  *     (выдача токена в write-сессии → проверка в read_and_close-сессии);
  *  2. централизованный гейт Router::invoke() — 419 без токена / с неверным;
  *  3. сквозной HTTP-сценарий на встроенном сервере PHP: реальные cookie,
- *     установка, вход, создание темы, ответ, выход. Пропускается без proc_open.
+ *     установка, вход, смена первичного пароля, тема, выход. Без proc_open — пропуск.
  */
 
 /** Полный сброс сессионного состояния (между тестами). */
@@ -51,12 +51,10 @@ function csrfNewRequest(?string $sid): void
 test('csrf: токен из прошлого запроса проходит проверку (регрессия вечного 419)', function () {
     csrfSessionReset();
     try {
-        // «Запрос 1» (GET /auth/csrf): токен выдаётся в write-сессии
         $token = Session::csrfToken();
         assertTrue($token !== '', 'токен должен быть выдан');
         $sid = session_id();
 
-        // «Запрос 2» (POST формы): та же cookie, сессия ещё не активна
         csrfNewRequest($sid);
         assertTrue(Session::verifyCsrf($token), 'валидный токен обязан приниматься после read_and_close');
         assertSame(PHP_SESSION_NONE, session_status(), 'проверка не должна держать write-lock сессии');
@@ -237,7 +235,7 @@ if (!function_exists('proc_open')) {
     return;
 }
 
-test('csrf: сквозной HTTP — установка, вход, тема, ответ, выход', function () {
+test('csrf: сквозной HTTP — установка, вход, смена первичного пароля, тема, выход', function () {
     $dst = sys_get_temp_dir() . '/e2e4-csrf-http-' . bin2hex(random_bytes(6));
     mkdir($dst . '/sess', 0775, true);
     csrfHttpCopy(BASE_PATH . '/app', $dst . '/app');
@@ -279,7 +277,7 @@ test('csrf: сквозной HTTP — установка, вход, тема, о
         assertSame([], $r['setCookies'], 'гостевая GET не должна выдавать cookie');
 
         // 2. POST без токена — 419
-        $r = csrfHttpReq('POST', $base . '/login', ['username' => 'admin', 'password' => 'admin123'], [], $jar);
+        $r = csrfHttpReq('POST', $base . '/login', ['username' => 'admin', 'password' => 'x'], [], $jar);
         assertSame(419, $r['status'], 'POST без CSRF-токена обязан отклоняться');
 
         // 3. Выдача токена модальному окну
@@ -294,21 +292,55 @@ test('csrf: сквозной HTTP — установка, вход, тема, о
 
         // 4. Неверный токен — 419
         $r = csrfHttpReq('POST', $base . '/login',
-            ['username' => 'admin', 'password' => 'admin123', '_token' => str_repeat('0', 64)], [], $jar);
+            ['username' => 'admin', 'password' => 'x', '_token' => str_repeat('0', 64)], [], $jar);
         assertSame(419, $r['status'], 'неверный токен обязан отклоняться');
 
-        // 5. Верный токен + сид-админ установщика — вход работает (РЕГРЕССИЯ: был вечный 419)
+        // 5. Первоначальный пароль — из файла установщика, не admin123
+        $credFile = $dst . '/storage/initial-admin.txt';
+        clearstatcache(true, $credFile);
+        assertTrue(is_file($credFile), 'установщик должен записать initial-admin.txt');
+        $initial = '';
+        if (preg_match('/^Пароль:\s*(\S+)/m', (string)file_get_contents($credFile), $m)) $initial = $m[1];
+        assertTrue($initial !== '' && $initial !== 'admin123', 'первичный пароль случайный, не admin123');
+
+        // 6. Дефолтный admin123 больше не работает
         $r = csrfHttpReq('POST', $base . '/login',
             ['username' => 'admin', 'password' => 'admin123', '_token' => $token],
+            ['X-Requested-With: XMLHttpRequest'], $jar);
+        assertSame(422, $r['status'], 'admin123 обязан отклоняться');
+
+        // 7. Вход с первичным паролем (РЕГРЕССИЯ CSRF: был вечный 419)
+        $r = csrfHttpReq('POST', $base . '/login',
+            ['username' => 'admin', 'password' => $initial, '_token' => $token],
             ['X-Requested-With: XMLHttpRequest'], $jar);
         assertSame(200, $r['status'], 'валидный токен обязан приниматься: ' . substr($r['body'], 0, 200));
         assertTrue((json_decode($r['body'], true)['ok'] ?? false) === true, 'ответ ok:true');
 
-        // 6. Авторизованная страница доступна
-        $r = csrfHttpReq('GET', $base . '/profile', [], [], $jar);
-        assertSame(200, $r['status'], 'профиль доступен после входа');
+        // 8. Первичный пароль не сменён — админка и запись закрыты гейтом
+        $r = csrfHttpReq('GET', $base . '/admin', [], [], $jar);
+        assertSame(302, $r['status'], 'админка закрыта до смены пароля');
+        assertTrue(str_contains(csrfHttpHeader($r, 'Location'), '/profile'), 'гейт ведёт в профиль');
+        $r = csrfHttpReq('POST', $base . '/section/1/new-topic',
+            ['title' => 'До смены', 'body' => 'тело', '_token' => $token], [], $jar);
+        assertSame(302, $r['status'], 'создание темы закрыто до смены пароля');
+        assertTrue(str_contains(csrfHttpHeader($r, 'Location'), '/profile'), 'гейт ведёт в профиль');
 
-        // 7. Создание темы обычным POST (без JS): редирект на тему
+        // 9. Смена первичного пароля
+        $newPass = 'N3w-Secure-Pass!';
+        $r = csrfHttpReq('POST', $base . '/profile/password',
+            ['current_password' => $initial, 'password' => $newPass, 'password_confirm' => $newPass, '_token' => $token],
+            [], $jar);
+        assertSame(302, $r['status'], 'смена пароля — редирект в профиль: ' . substr($r['body'], 0, 200));
+        clearstatcache(true, $credFile); // сервер удалил файл — сбрасываем stat-кэш процесса
+        assertFalse(is_file($credFile), 'файл с первичным паролем удалён после смены');
+
+        // 10. После смены админка и профиль доступны
+        $r = csrfHttpReq('GET', $base . '/admin', [], [], $jar);
+        assertSame(200, $r['status'], 'админка доступна после смены пароля');
+        $r = csrfHttpReq('GET', $base . '/profile', [], [], $jar);
+        assertSame(200, $r['status'], 'профиль доступен');
+
+        // 11. Создание темы обычным POST (без JS): редирект на тему
         $marker = 'CSRF_E2E_' . bin2hex(random_bytes(4));
         $r = csrfHttpReq('POST', $base . '/section/1/new-topic',
             ['title' => 'Тема CSRF-теста', 'body' => 'Тело ' . $marker, '_token' => $token], [], $jar);
@@ -317,16 +349,16 @@ test('csrf: сквозной HTTP — установка, вход, тема, о
         assertTrue((bool)preg_match('~/topic/(\d+)$~', $loc, $m), 'Location ведёт на тему: ' . $loc);
         $topicId = (int)$m[1];
 
-        // 8. Тема и тело видны
+        // 12. Тема и тело видны
         $r = csrfHttpReq('GET', $base . '/topic/' . $topicId, [], [], $jar);
         assertSame(200, $r['status']);
         assertTrue(str_contains($r['body'], $marker), 'тело темы на странице');
 
-        // 9. Ответ без токена — 419 даже с валидной сессией
+        // 13. Ответ без токена — 419 даже с валидной сессией
         $r = csrfHttpReq('POST', $base . '/topic/' . $topicId . '/reply', ['body' => 'без токена'], [], $jar);
         assertSame(419, $r['status'], 'POST без токена отклоняется и у авторизованных');
 
-        // 10. Выход: без токена — 419; с токеном — 302; профиль снова закрыт
+        // 14. Выход: без токена — 419; с токеном — 302; профиль снова закрыт
         $r = csrfHttpReq('POST', $base . '/logout', [], [], $jar);
         assertSame(419, $r['status']);
         $r = csrfHttpReq('POST', $base . '/logout', ['_token' => $token], [], $jar);
