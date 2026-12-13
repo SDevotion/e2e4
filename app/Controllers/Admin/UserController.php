@@ -35,7 +35,7 @@ final class UserController extends BaseController
 
         $role = Request::input('role');
         if (Role::findByName($role) === null) {
-            $this->formFail(['Неизвестная роль.'], [], '/admin/users');
+            $this->formFail(['Неизвестная роль.']);
         }
 
         $old = (string)($user['role'] ?? 'user');
@@ -51,8 +51,7 @@ final class UserController extends BaseController
             );
         }
 
-        // Модалка перезагрузит список (роль в таблице обновится, flash покажется);
-        // без JS — обычный редирект запасной формы.
+        // Модалка перезагрузит список (роль в таблице обновится, flash покажется).
         Session::flash('success', 'Роль пользователя ' . $user['username'] . ' → ' . Gate::roleLabel($role) . '.');
         $this->formRedirect('/admin/users');
     }
@@ -108,7 +107,7 @@ final class UserController extends BaseController
      * личные данные обезличиваются, аккаунт блокируется). Опция purge —
      * каскадное удаление вместе с контентом (для спамеров); тела уезжают
      * в корзину на 7 дней (мягкое удаление), итог каскада пишет user.purge.
-     * Модалка шлёт fetch с XHR — formRedirect/formFail отдают JSON; без JS — редирект.
+     * Действие живёт только в модалке: formRedirect/formFail отдают JSON.
      */
     public function delete(string $id): void
     {
@@ -138,7 +137,7 @@ final class UserController extends BaseController
 
         // По умолчанию — анонимизация: контент сохраняется, данные обезличиваются.
         if (!User::anonymize((int)$user['id'])) {
-            $this->formFail(['Не удалось анонимизировать пользователя.'], [], '/admin/users');
+            $this->formFail(['Не удалось анонимизировать пользователя.']);
         }
         ModerationLog::add(
             'user.anonymize',
