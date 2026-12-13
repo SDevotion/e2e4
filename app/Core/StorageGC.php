@@ -16,41 +16,33 @@ final class StorageGC
     public static function run(bool $force = false): void
     {
         if (!$force && random_int(1, self::PROBABILITY) !== 1) return;
-        $root = realpath(STORAGE_PATH);
-        if ($root === false || !is_dir($root)) return;
-
         $cutoff = time() - self::SIDE_TTL;
-        $items = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
-            \RecursiveIteratorIterator::CHILD_FIRST
-        );
+        $suffixes = self::DATA_SUFFIXES;
 
-        foreach ($items as $item) {
-            if (!$item->isFile() || $item->isLink()) continue;
-            $name = $item->getFilename();
-            if (!str_ends_with($name, '.lock')) continue;
-            if ($name === 'installed.lock' || $name === 'migrated.lock') continue;
-            if (str_starts_with($name, 'boot_')) continue;
+        // Инкрементально (#1): обход с курсором и бюджетом, не полный скан за раз.
+        FileDB::walkIncremental('cron/gc_side_state', static function (string $lockPath) use ($cutoff, $suffixes): void {
+            $name = basename($lockPath);
+            if (!str_ends_with($name, '.lock')) return;
+            if ($name === 'installed.lock' || $name === 'migrated.lock') return;
+            if (str_starts_with($name, 'boot_')) return;
 
-            $lockPath = $item->getPathname();
             $dataPath = substr($lockPath, 0, -5);
-
             $isDataSidecar = false;
-            foreach (self::DATA_SUFFIXES as $suffix) {
+            foreach ($suffixes as $suffix) {
                 if (str_ends_with($dataPath, $suffix)) { $isDataSidecar = true; break; }
             }
-            if (!$isDataSidecar) continue;
+            if (!$isDataSidecar) return;
 
-            if ((int)@filemtime($lockPath) >= $cutoff) continue;
+            if ((int)@filemtime($lockPath) >= $cutoff) return;
             clearstatcache(true, $dataPath);
-            if (is_file($dataPath)) continue;
+            if (is_file($dataPath)) return;
 
             $fh = @fopen($lockPath, 'c+');
-            if ($fh === false) continue;
-            if (!@flock($fh, LOCK_EX | LOCK_NB)) { fclose($fh); continue; }
+            if ($fh === false) return;
+            if (!@flock($fh, LOCK_EX | LOCK_NB)) { fclose($fh); return; }
             @flock($fh, LOCK_UN);
             fclose($fh);
             @unlink($lockPath);
-        }
+        });
     }
 }

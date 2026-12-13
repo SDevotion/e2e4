@@ -14,6 +14,8 @@ final class Profiler
     public const ENABLED = true;
     public const DAILY_LIMIT_MINUTES = 120;
     public const SLOW_MS = 100;
+    /** Сэмплирование быстрых запросов (#10): 1 из N пишется в дневной лог с весом N. */
+    private const SAMPLE_RATE = 10;
     private const LOG_KEEP_DAYS = 14;
 
     private static ?array $start = null;
@@ -45,24 +47,33 @@ final class Profiler
             $cache = Cache::counters();
             $http = HttpCache::counters();
 
-            $line = json_encode([
-                't'   => time(),
-                'm'   => Request::method(),
-                'p'   => Request::path(),
-                'cpu' => round($cpuMs, 2),
-                'wal' => round($wallMs, 2),
-                'mem' => (int)(memory_get_peak_usage(true) / 1024),
-                'ch'  => $cache['hits'],
-                'cm'  => $cache['misses'],
-                'hh'  => $http['hits'],
-                'hm'  => $http['misses'],
-                'nm'  => $http['not_modified'],
-            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            // Сэмплирование (#10): медленные пишем всегда (w=1), быстрые —
+            // 1/SAMPLE_RATE с весом SAMPLE_RATE. today() считает взвешенно →
+            // агрегаты остаются несмещённой оценкой, а число записей в общий лог
+            // (и flock-конкуренция на нём, и объём парсинга в today()) падает в RATE раз.
+            $slow  = $cpuMs >= self::SLOW_MS;
+            $write = $slow || random_int(1, self::SAMPLE_RATE) === 1;
+            if ($write) {
+                $line = json_encode([
+                    't'   => time(),
+                    'm'   => Request::method(),
+                    'p'   => Request::path(),
+                    'cpu' => round($cpuMs, 2),
+                    'wal' => round($wallMs, 2),
+                    'mem' => (int)(memory_get_peak_usage(true) / 1024),
+                    'ch'  => $cache['hits'],
+                    'cm'  => $cache['misses'],
+                    'hh'  => $http['hits'],
+                    'hm'  => $http['misses'],
+                    'nm'  => $http['not_modified'],
+                    'w'   => $slow ? 1 : self::SAMPLE_RATE,
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-            if ($line !== false) {
-                FileDB::append('logs/cpu_' . $day . '.jsonl', $line . "\n", false);
-                if ($cpuMs >= self::SLOW_MS) {
-                    FileDB::append('logs/slow_' . $day . '.log', $line . "\n", false);
+                if ($line !== false) {
+                    FileDB::append('logs/cpu_' . $day . '.jsonl', $line . "\n", false);
+                    if ($slow) {
+                        FileDB::append('logs/slow_' . $day . '.log', $line . "\n", false);
+                    }
                 }
             }
         } catch (\Throwable $e) {
@@ -96,16 +107,17 @@ final class Profiler
                 if ($line === '') continue;
                 $row = json_decode($line, true);
                 if (!is_array($row)) continue;
-                $requests++;
+                $w = (int)($row['w'] ?? 1); if ($w < 1) $w = 1; // legacy-строки без веса
+                $requests += $w;
                 $c = (float)($row['cpu'] ?? 0);
-                $cpuMs  += $c;
-                $wallMs += (float)($row['wal'] ?? 0);
+                $cpuMs  += $c * $w;
+                $wallMs += (float)($row['wal'] ?? 0) * $w;
                 $maxCpu  = max($maxCpu, $c);
-                $ch += (int)($row['ch'] ?? 0);
-                $cm += (int)($row['cm'] ?? 0);
-                $hh += (int)($row['hh'] ?? 0);
-                $hm += (int)($row['hm'] ?? 0);
-                $nm += (int)($row['nm'] ?? 0);
+                $ch += (int)($row['ch'] ?? 0) * $w;
+                $cm += (int)($row['cm'] ?? 0) * $w;
+                $hh += (int)($row['hh'] ?? 0) * $w;
+                $hm += (int)($row['hm'] ?? 0) * $w;
+                $nm += (int)($row['nm'] ?? 0) * $w;
             }
         }
 

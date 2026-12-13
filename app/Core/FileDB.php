@@ -414,21 +414,76 @@ final class FileDB
     public static function gcTmp(bool $force = false): void
     {
         if (!$force && random_int(1, 500) !== 1) return;
-        $root = realpath(STORAGE_PATH);
-        if ($root === false || !is_dir($root)) return;
-
         $cutoff = time() - 86400;
-        $items = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
-            \RecursiveIteratorIterator::CHILD_FIRST
-        );
-        foreach ($items as $item) {
-            if ($item->isFile()
-                && str_ends_with($item->getFilename(), '.tmp')
-                && (int)@filemtime($item->getPathname()) < $cutoff) {
-                @unlink($item->getPathname());
+        self::walkIncremental('cron/gc_tmp_state', static function (string $path) use ($cutoff): void {
+            if (str_ends_with($path, '.tmp') && (int)@filemtime($path) < $cutoff) {
+                @unlink($path);
+            }
+        });
+    }
+
+    /**
+     * Инкрементальный обход хранилища с курсором и бюджетом времени (#1):
+     * за вызов работаем не дольше $budgetSec, позиция (список оставшихся
+     * каталогов + текущий каталог + смещение) хранится в state-файле и
+     * продолжается при следующем вызове. Так периодическая уборка не делает
+     * полный рекурсивный скан сотен тысяч файлов за один раз.
+     * $visit вызывается для каждого файла. Возвращает true по завершении обхода.
+     */
+    public static function walkIncremental(string $stateRel, callable $visit, float $budgetSec = 0.1): bool
+    {
+        $root = realpath(STORAGE_PATH);
+        if ($root === false || !is_dir($root)) return true;
+
+        $stateFile = self::path($stateRel);
+        $state = null;
+        $raw = self::getRaw($stateFile);
+        if ($raw !== null) {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) $state = $decoded;
+        }
+        if ($state === null) $state = ['pending' => [$root], 'dir' => null, 'off' => 0];
+
+        $deadline = microtime(true) + $budgetSec;
+        while (microtime(true) < $deadline) {
+            if ($state['dir'] === null) {
+                if (($state['pending'] ?? []) === []) {
+                    if (is_file($stateFile)) @unlink($stateFile);
+                    return true;
+                }
+                $state['dir'] = array_pop($state['pending']);
+                $state['off'] = 0;
+            }
+            $entries = @scandir($state['dir']) ?: [];
+            $n = count($entries);
+            while ($state['off'] < $n) {
+                $e = $entries[$state['off']];
+                $state['off']++;
+                if ($e === '.' || $e === '..') continue;
+                $p = $state['dir'] . '/' . $e;
+                if (is_link($p)) continue;
+                if (is_dir($p)) {
+                    $state['pending'][] = $p;
+                } else {
+                    $visit($p);
+                }
+                if (microtime(true) >= $deadline) break;
+            }
+            if ($state['off'] >= $n) {
+                $state['dir'] = null;
+                $state['off'] = 0;
+            } else {
+                break; // бюджет вышел посреди каталога — сохраняем позицию
             }
         }
+
+        self::ensureDir(dirname($stateFile));
+        self::atomicWrite($stateFile, json_encode([
+            'pending' => array_values($state['pending'] ?? []),
+            'dir'     => $state['dir'],
+            'off'     => (int)$state['off'],
+        ]), false);
+        return false;
     }
 
     public static function gcTrash(bool $force = false): void
