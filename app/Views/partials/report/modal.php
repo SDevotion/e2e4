@@ -3,19 +3,19 @@
  * Модальное окно жалобы — для вошедших с правом report.create (рендерится
  * в layouts/main.php). Одно общее окно на все типы жалоб: адрес отправки
  * и подпись объекта подставляет ui.js из ссылки data-report-open
- * (data-report-label). Без JS ссылки ведут на запасные страницы /report/...
+ * (data-report-label). JS обязателен.
  *
  * В отличие от гостевых окон авторизации, CSRF-токен здесь вшивается сразу:
  * страницы вошедших не попадают в гостевой micro-cache, сессия уже активна.
  *
- * Запасная страница жалобы помечена data-report-page и передаёт reportAction/
- * reportContext — окно открывается сразу с готовой формой, flash страницы
- * переезжает в окно.
+ * Страница жалобы /report/... помечена data-report-page и передаёт
+ * reportAction/reportContext — окно открывается сразу с готовой формой,
+ * flash страницы переезжает в окно.
  *
  * m-auto обязателен: preflight Tailwind обнуляет margin, из-за чего
  * <dialog> открылся бы в левом верхнем углу.
  *
- * @var string|null $reportAction  адрес отправки (запасная страница)
+ * @var string|null $reportAction  адрес отправки (страница жалобы)
  * @var string      $reportContext подпись объекта жалобы
  */
 $reportAction  = $reportAction ?? null;
