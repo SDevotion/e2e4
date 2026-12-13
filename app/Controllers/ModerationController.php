@@ -5,6 +5,7 @@ namespace App\Controllers;
 
 use App\Core\Auth;
 use App\Core\Controller;
+use App\Core\Gate;
 use App\Core\Paginator;
 use App\Core\Request;
 use App\Core\Session;
@@ -16,10 +17,10 @@ use App\Models\Topic;
 use App\Models\User;
 
 /**
- * Панель модерации: список жалоб, лог модерационных действий и отложенные
- * публикации. Доступ по праву moderation.access; решение по жалобам —
- * moderation.reports; отложенные публикации — scheduled.edit /
- * scheduled.publish / scheduled.delete.
+ * Панель модерации: список жалоб, лог модерационных действий, отложенные
+ * публикации и корзина удалённых сообщений. Доступ по праву moderation.access;
+ * решение по жалобам — moderation.reports; отложенные публикации — scheduled.*;
+ * восстановление сообщений — post.delete уровня «все».
  */
 final class ModerationController extends Controller
 {
@@ -56,6 +57,54 @@ final class ModerationController extends Controller
             'entries'    => $result['items'],
             'pagination' => $result,
         ]);
+    }
+
+    /**
+     * Корзина удалённых сообщений (мягкое удаление, 7 дней). Просмотр —
+     * moderation.access; восстановление — post.delete уровня «все».
+     */
+    public function trash(): void
+    {
+        $this->requirePermission('moderation.access');
+        $result = Paginator::paginate(Post::trashed(), Paginator::currentPage());
+
+        $this->view('moderation/trash', [
+            'title'      => 'Модерация — корзина',
+            'items'      => $result['items'],
+            'pagination' => $result,
+            'canRestore' => Gate::level(Auth::user(), 'post.delete') === 'all',
+        ]);
+    }
+
+    public function restorePost(): void
+    {
+        $this->requirePermission('moderation.access');
+        if (Gate::level(Auth::user(), 'post.delete') !== 'all') {
+            $this->abort(403, 'Недостаточно прав для восстановления сообщений.');
+        }
+
+        $topicId = (int)Request::input('topic_id');
+        $postId  = (int)Request::input('post_id');
+
+        $row = Post::restore($topicId, $postId);
+        if ($row === null) {
+            Session::flash('error', 'Не удалось восстановить сообщение: тема удалена, сообщение уже существует или срок хранения истёк.');
+            redirect('/moderation/trash');
+        }
+
+        Topic::refreshAfterDelete($topicId);
+
+        $actor = Auth::user();
+        ModerationLog::add(
+            'post.restore',
+            (int)$actor['id'],
+            (string)$actor['username'],
+            'Восстановлено сообщение #' . $postId . ' в теме #' . $topicId,
+            $topicId
+        );
+
+        Session::flash('success', 'Сообщение восстановлено.');
+        redirect('/moderation/trash');
     }
 
     /**
