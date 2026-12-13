@@ -39,6 +39,9 @@ $canAttach = $topic !== null
         <?php if ($canEdit): ?>
             <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/topic/' . $topicId . '/post/' . $postId . '/edit') ?>"><i class="fa-solid fa-pen"></i>Изменить</a>
         <?php endif; ?>
+        <?php if (can_for('post.edit', $authorId)): ?>
+            <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/topic/' . $topicId . '/post/' . $postId . '/history') ?>"><i class="fa-solid fa-clock-rotate-left"></i>История правок</a>
+        <?php endif; ?>
         <?php if ($canAttach): ?>
             <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/topic/' . $topicId . '/poll/new') ?>"><i class="fa-solid fa-square-poll-vertical"></i>Добавить опрос</a>
         <?php endif; ?>
