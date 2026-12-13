@@ -84,6 +84,7 @@ function resetLocalSnapshots(): void
     setStatic(ContentVersion::class, 'cached', null);
     setStatic(Topic::class, 'live', null);
     setStatic(Post::class, 'sorted', []);
+    setStatic(Post::class, 'bodyMap', []);
 }
 
 function resetState(): void

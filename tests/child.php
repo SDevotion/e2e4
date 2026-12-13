@@ -49,6 +49,7 @@ use App\Controllers\ReportController;
 use App\Controllers\Admin\RegistrationController;
 use App\Controllers\Admin\PostController as AdminPostController;
 use App\Models\Reads;
+use App\Models\Post;
 
 function out(array $data): never
 {
@@ -166,6 +167,16 @@ try {
                 $controller->$action(...array_values((array)($req['args'] ?? [])));
             }
             break;
+
+        case 'postcreate':
+            // Конкурентное создание сообщений в одну тему (журнал тел + метаданные).
+            $spec = FileDB::jsonRead('test/postcreate');
+            $tid  = (int)$spec['topic_id'];
+            $uid  = (int)$spec['author_id'];
+            for ($i = 1; $i <= $n; $i++) {
+                Post::create($tid, $uid, 'тело w' . $worker . ' #' . $i);
+            }
+            out(['ok' => true, 'n' => $n]);
 
         default:
             fwrite(STDERR, 'child: неизвестный job ' . $job . "\n");
