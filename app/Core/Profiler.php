@@ -149,14 +149,12 @@ final class Profiler
     public static function gc(bool $force = false): void
     {
         if (!$force && random_int(1, 200) !== 1) return;
-        $dir = STORAGE_PATH . '/logs';
-        if (!is_dir($dir)) return;
-        $cutoff = time() - self::LOG_KEEP_DAYS * 86400;
-        foreach ([glob($dir . '/cpu_*.jsonl') ?: [], glob($dir . '/cpu_*.json') ?: [], glob($dir . '/slow_*.log') ?: []] as $files) {
-            foreach ($files as $file) {
-                if ((int)@filemtime($file) < $cutoff) @unlink($file);
-            }
-        }
+        FileDB::gcFlatIncremental(
+            'logs',
+            ['cpu_*.jsonl', 'cpu_*.json', 'slow_*.log'],
+            time() - self::LOG_KEEP_DAYS * 86400,
+            'cron/gc_logs_state'
+        );
     }
 
     private static function delta(array $a, array $b, string $key): float

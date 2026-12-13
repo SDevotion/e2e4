@@ -486,6 +486,59 @@ final class FileDB
         return false;
     }
 
+    /**
+     * Инкрементальная уборка файлов каталога по маске(ам) с курсором и бюджетом
+     * времени (#1): за вызов stat/unlink не дольше $budgetSec, позиция (имя
+     * последнего обработанного файла) хранится в state-файле и продолжается
+     * при следующем вызове. listing (glob) дешёвый; дорогая per-file работа
+     * ограничена бюджетом. Возвращает true по завершении прохода.
+     *
+     * @param string|array $patterns
+     */
+    public static function gcFlatIncremental(string $dirRel, $patterns, int $cutoff, string $stateRel, float $budgetSec = 0.1): bool
+    {
+        $dir = STORAGE_PATH . '/' . $dirRel;
+        if (!is_dir($dir)) return true;
+
+        $stateFile = self::path($stateRel);
+        $cursor = null;
+        $raw = self::getRaw($stateFile);
+        if ($raw !== null) {
+            $decoded = json_decode($raw, true);
+            $cursor = is_array($decoded) ? ($decoded['cursor'] ?? null) : null;
+        }
+
+        $set = [];
+        foreach ((array)$patterns as $p) {
+            foreach (glob($dir . '/' . $p) ?: [] as $f) $set[$f] = true;
+        }
+        $files = array_keys($set);
+        sort($files);
+
+        $deadline = microtime(true) + $budgetSec;
+        $last = null;
+        $done = true;
+        foreach ($files as $file) {
+            if ($cursor !== null && $file <= $cursor) continue;
+            $last = $file;
+            if ((int)@filemtime($file) < $cutoff) {
+                @unlink($file);
+                if (str_ends_with($file, '.php') && function_exists('opcache_invalidate')) {
+                    @opcache_invalidate($file, true);
+                }
+            }
+            if (microtime(true) >= $deadline) { $done = false; break; }
+        }
+
+        if ($done) {
+            if (is_file($stateFile)) @unlink($stateFile);
+            return true;
+        }
+        self::ensureDir(dirname($stateFile));
+        self::atomicWrite($stateFile, json_encode(['cursor' => $last]), false);
+        return false;
+    }
+
     public static function gcTrash(bool $force = false): void
     {
         if (!$force && random_int(1, 500) !== 1) return;

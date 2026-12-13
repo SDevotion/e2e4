@@ -124,25 +124,17 @@ final class Cache
     public static function gc(bool $force = false): void
     {
         if (!$force && random_int(1, 100) !== 1) return;
-        $dir = STORAGE_PATH . '/cache';
-        if (!is_dir($dir)) return;
-        $cutoff = time() - 3600;
-        $sets = [
-            glob($dir . '/*.php') ?: [], glob($dir . '/*.ser') ?: [], glob($dir . '/*.tmp') ?: [],
-            glob($dir . '/g/*/*.php') ?: [], glob($dir . '/g/*/*.ser') ?: [], glob($dir . '/g/*/*.tmp') ?: [],
-        ];
-        foreach ($sets as $files) {
-            foreach ($files as $file) {
-                if ((int)@filemtime($file) < $cutoff) {
-                    @unlink($file);
-                    if (str_ends_with($file, '.php') && function_exists('opcache_invalidate')) {
-                        @opcache_invalidate($file, true);
-                    }
-                }
+        // Инкрементально (#1): per-file работа ограничена бюджетом вызова.
+        $done = FileDB::gcFlatIncremental(
+            'cache',
+            ['*.php', '*.ser', '*.tmp', 'g/*/*.php', 'g/*/*.ser', 'g/*/*.tmp'],
+            time() - 3600,
+            'cron/gc_cache_state'
+        );
+        if ($done) {
+            foreach (glob(STORAGE_PATH . '/cache/g/*', GLOB_ONLYDIR) ?: [] as $g) {
+                @rmdir($g); // пустые группы — убираем; непустые останутся
             }
-        }
-        foreach (glob($dir . '/g/*', GLOB_ONLYDIR) ?: [] as $g) {
-            @rmdir($g); // пустые группы — убираем; непустые останутся
         }
     }
 

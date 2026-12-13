@@ -19,14 +19,17 @@ final class RateLimiter
         $allowed = FileDB::mutate($name, function (array &$data) use ($now, $limit, $window, &$retry): bool {
             $reset = (int)($data['reset_at'] ?? 0);
             if ($reset <= $now) {
-                $data = ['reset_at' => $now + $window, 'count' => 0];
-                $reset = $now + $window;
+                $data = ['reset_at' => $now + $window, 'count' => 1];
+                return true;
             }
-            $data['count'] = (int)($data['count'] ?? 0) + 1;
-            if ($data['count'] > $limit) {
+            // Разрешённые — инкрементим; заблокированные счётчик не трогают,
+            // и mutate() пропускает запись (без изменений) — всплеск отказов
+            // не порождает файловые записи.
+            if ((int)($data['count'] ?? 0) >= $limit) {
                 $retry = max(1, $reset - $now);
                 return false;
             }
+            $data['count'] = (int)$data['count'] + 1;
             return true;
         }, false);
 
@@ -48,11 +51,7 @@ final class RateLimiter
     public static function gc(bool $force = false): void
     {
         if (!$force && random_int(1, 200) !== 1) return;
-        $dir = STORAGE_PATH . '/ratelimit';
-        if (!is_dir($dir)) return;
-        $cutoff = time() - 86400;
-        foreach (glob($dir . '/*.json') ?: [] as $file) {
-            if ((int)@filemtime($file) < $cutoff) @unlink($file);
-        }
+        // Инкрементально (#1): не сканируем все IP×действие за один вызов.
+        FileDB::gcFlatIncremental('ratelimit', '*.json', time() - 86400, 'cron/gc_rl_state');
     }
 }
