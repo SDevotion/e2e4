@@ -13,7 +13,8 @@ use App\Core\FileDB;
  *  - settings/mail.json         — почтовый сервер (раздел «Почта»);
  *  - settings/content.json      — «Темы и сообщения»: горячие темы;
  *  - settings/registration.json — «Регистрация»: метод и запрещённые домены;
- *  - settings/posts.json        — «Сообщения»: размер и окно редактирования.
+ *  - settings/posts.json        — «Сообщения»: размер и окно редактирования;
+ *  - settings/attachments.json  — «Вложения»: лимиты, форматы, изображения.
  */
 final class Settings
 {
@@ -49,6 +50,19 @@ final class Settings
     public const POST_DEFAULT_EDIT_WINDOW = 0;
     public const POST_MAX_EDIT_WINDOW     = 525600; // год в минутах
 
+    /** Вложения: значения по умолчанию и границы формы админки. Размеры в МБ. */
+    public const ATT_DEFAULT_MAX_FILE_MB  = 5;
+    public const ATT_DEFAULT_MAX_TOTAL_MB = 25;
+    public const ATT_DEFAULT_MAX_FILES    = 5;
+    public const ATT_MIN_FILE_MB          = 1;
+    public const ATT_MAX_FILE_MB          = 100;
+    public const ATT_MAX_TOTAL_MB         = 1000;
+    public const ATT_MIN_FILES            = 1;
+    public const ATT_MAX_FILES            = 20;
+    public const ATT_DIM_MIN              = 16;
+    public const ATT_DIM_MAX              = 8000;
+    public const ATT_DEFAULT_EXTENSIONS   = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'pdf', 'txt', 'zip'];
+
     /** Резервное копирование: границы формы админки. */
     public const BACKUP_KEEP_MIN     = 1;
     public const BACKUP_KEEP_MAX     = 30;
@@ -72,6 +86,7 @@ final class Settings
     private const REGISTRATION_FILE = 'settings/registration';
     private const POSTS_FILE        = 'settings/posts';
     private const BACKUP_FILE       = 'settings/backup';
+    private const ATTACHMENTS_FILE  = 'settings/attachments';
 
     public static function mail(): array
     {
@@ -290,6 +305,87 @@ final class Settings
         // Меню правок и формы ответа на страницах тем зависят от этих настроек —
         // сбрасываем гостевой micro-cache (как и другие настройки контента).
         ContentVersion::bump();
+    }
+
+    /**
+     * Раздел «Вложения». Отсутствующий файл = значения по умолчанию (вложения
+     * включены, 5 файлов по 5 МБ, всего 25 МБ, миниатюры 240×160) — миграция
+     * не нужна. Значения нормализуются при чтении.
+     *
+     * Вкладка «Настройки»: enabled, max_file_mb, max_total_mb, max_files, extensions.
+     * Вкладка «Изображения»: thumbs, thumb_width/height, image_max_width/height,
+     * resize_width/height (уменьшение до рамки, если разрешение выше лимита).
+     */
+    public static function attachments(): array
+    {
+        $data = FileDB::jsonRead(self::ATTACHMENTS_FILE);
+
+        $extensions = self::normalizeExtensions($data['extensions'] ?? self::ATT_DEFAULT_EXTENSIONS);
+        if ($extensions === []) $extensions = self::ATT_DEFAULT_EXTENSIONS;
+
+        $dim = static fn (string $key, int $default): int => self::clamp(
+            (int)($data[$key] ?? $default),
+            self::ATT_DIM_MIN,
+            self::ATT_DIM_MAX
+        );
+
+        return [
+            'enabled'          => array_key_exists('enabled', $data) ? !empty($data['enabled']) : true,
+            'max_file_mb'      => self::clamp(
+                (int)($data['max_file_mb'] ?? self::ATT_DEFAULT_MAX_FILE_MB),
+                self::ATT_MIN_FILE_MB,
+                self::ATT_MAX_FILE_MB
+            ),
+            'max_total_mb'     => self::clamp(
+                (int)($data['max_total_mb'] ?? self::ATT_DEFAULT_MAX_TOTAL_MB),
+                self::ATT_MIN_FILE_MB,
+                self::ATT_MAX_TOTAL_MB
+            ),
+            'max_files'        => self::clamp(
+                (int)($data['max_files'] ?? self::ATT_DEFAULT_MAX_FILES),
+                self::ATT_MIN_FILES,
+                self::ATT_MAX_FILES
+            ),
+            'extensions'       => $extensions,
+            'thumbs'           => array_key_exists('thumbs', $data) ? !empty($data['thumbs']) : true,
+            'thumb_width'      => $dim('thumb_width', 240),
+            'thumb_height'     => $dim('thumb_height', 160),
+            'image_max_width'  => $dim('image_max_width', 1920),
+            'image_max_height' => $dim('image_max_height', 1080),
+            'resize_width'     => $dim('resize_width', 1280),
+            'resize_height'    => $dim('resize_height', 720),
+        ];
+    }
+
+    public static function saveAttachments(array $fields): void
+    {
+        FileDB::mutate(self::ATTACHMENTS_FILE, function (array &$data) use ($fields): void {
+            $data = $fields;
+        });
+
+        // Кнопка «Вложения» и блок вложений под сообщениями зависят от настроек.
+        ContentVersion::bump();
+    }
+
+    /**
+     * Нормализация списка расширений: строка «jpg, png, zip» или массив;
+     * нижний регистр, без точки, только латиница/цифры до 10 символов,
+     * дедупликация, не больше 40 штук.
+     *
+     * @param array<int, mixed>|string $value
+     * @return array<int, string>
+     */
+    public static function normalizeExtensions(array|string $value): array
+    {
+        $parts = is_array($value) ? $value : (preg_split('/[\s,;]+/', $value) ?: []);
+        $out = [];
+        foreach ($parts as $ext) {
+            $ext = ltrim(strtolower(trim((string)$ext)), '.');
+            if ($ext === '' || preg_match('/^[a-z0-9]{1,10}$/', $ext) !== 1) continue;
+            $out[$ext] = true;
+            if (count($out) >= 40) break;
+        }
+        return array_keys($out);
     }
 
     /**
