@@ -94,6 +94,14 @@ $router->get('/topic/{id}/poll/edit',    'PollController@edit');
 $router->post('/topic/{id}/poll/edit',   'PollController@update');
 $router->post('/topic/{id}/poll/delete', 'PollController@delete');
 
+// ---- Вложения ----
+// Загрузка черновика из модалки (fetch, JSON), удаление, раздача файлов.
+// Раздача — только через PHP: storage закрыт .htaccess, право attachment.view.
+$router->post('/attachment/upload',        'AttachmentController@upload');
+$router->get('/attachment/{id}',           'AttachmentController@file');
+$router->get('/attachment/{id}/thumb',     'AttachmentController@thumb');
+$router->post('/attachment/{id}/delete',   'AttachmentController@delete');
+
 // ---- Админка ----
 $router->get('/admin', 'Admin/DashboardController@index');
 
@@ -137,6 +145,10 @@ $router->post('/admin/content', 'Admin/ContentController@update');
 // ---- Админка: сообщения (размер и окно редактирования) ----
 $router->get('/admin/posts',  'Admin/PostController@index');
 $router->post('/admin/posts', 'Admin/PostController@update');
+
+// ---- Админка: вложения (лимиты, форматы, изображения) ----
+$router->get('/admin/attachments',  'Admin/AttachmentController@index');
+$router->post('/admin/attachments', 'Admin/AttachmentController@update');
 
 // ---- Админка: почтовый сервер ----
 $router->get('/admin/mail',       'Admin/MailController@index');
