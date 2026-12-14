@@ -161,6 +161,7 @@ final class Backup
         if ($rel === 'installed.lock' || $rel === 'migrated.lock' || $rel === 'initial-admin.txt'
             || str_starts_with($rel, 'content_version') || str_starts_with($rel, 'boot_')) return null;
         if (str_starts_with($rel, 'topics/') || str_starts_with($rel, 'posts/') || str_starts_with($rel, 'polls/')) return 'content';
+        if (str_starts_with($rel, 'attachments/')) return 'attachments';
         if (str_starts_with($rel, 'users/') || str_starts_with($rel, 'roles')) return 'users';
         if (str_starts_with($rel, 'settings/')) return 'settings';
         if (str_starts_with($rel, 'revisions/')) return 'revisions';

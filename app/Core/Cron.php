@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Core;
 
+use App\Models\Attachment;
 use App\Models\ModerationLog;
 use App\Models\ScheduledTopic;
 use App\Models\Topic;
@@ -356,6 +357,7 @@ final class Cron
 
         StorageGC::run(true);
         FileDB::gcTmp(true);
+        Attachment::gc(true);
 
         $trashDir = STORAGE_PATH . '/trash';
         $before   = is_dir($trashDir) ? (glob($trashDir . '/*', GLOB_ONLYDIR) ?: []) : [];
