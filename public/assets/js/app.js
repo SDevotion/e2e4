@@ -134,7 +134,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
 
-        // Ctrl+Enter — отправка (не из открытого модального окна опроса/планировщика)
+        // Ctrl+Enter — отправка (не из открытого модального окна опроса/планировщика/вложений)
         form.addEventListener('keydown', (event) => {
             if (form.querySelector('dialog[open]')) return;
             if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
@@ -410,5 +410,224 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         setEnabled(enabled.value === '1');
+    });
+
+    // ---- Вложения ----
+    // Модалка внутри формы (composer/ответ): файлы загружаются сразу
+    // (fetch /attachment/upload), их id живут скрытыми attachment_ids[]
+    // и уезжают на сервер вместе с сообщением. Крестик удаляет файл (черновик),
+    // «Вставить» добавляет markdown картинки (миниатюра со ссылкой на оригинал)
+    // в редактор формы. Ограничения проверяются здесь и повторно на сервере.
+    document.querySelectorAll('[data-attachment-modal]').forEach((modal) => {
+        const form = modal.closest('form');
+        if (!form) return;
+        const open      = form.querySelector('[data-attachment-open]');
+        const label     = form.querySelector('[data-attachment-label]');
+        const inputs    = form.querySelector('[data-attachment-inputs]');
+        const list      = modal.querySelector('[data-attachment-list]');
+        const drop      = modal.querySelector('[data-attachment-drop]');
+        const fileInput = modal.querySelector('[data-attachment-file]');
+        const errorBox  = modal.querySelector('[data-attachment-error]');
+        const emptyNote = modal.querySelector('[data-attachment-empty]');
+        if (!open || !inputs || !list || !drop || !fileInput) return;
+
+        let limits = {};
+        let items = [];
+        try { limits = JSON.parse(modal.getAttribute('data-limits') || '{}'); } catch (e) { limits = {}; }
+        try { items = JSON.parse(modal.getAttribute('data-initial') || '[]'); } catch (e) { items = []; }
+        const uploadUrl  = modal.getAttribute('data-upload-url') || '';
+        const deleteBase = modal.getAttribute('data-delete-url') || '';
+        let busy = false;
+
+        const token = () => {
+            const input = form.querySelector('input[name="_token"]');
+            return input ? input.value : '';
+        };
+        const fmtSize = (bytes) => bytes >= 1048576
+            ? (bytes / 1048576).toFixed(1) + ' МБ'
+            : Math.max(1, Math.round(bytes / 1024)) + ' КБ';
+        const showError = (message) => {
+            if (!errorBox) return;
+            errorBox.textContent = message;
+            errorBox.hidden = false;
+        };
+        const clearError = () => { if (errorBox) errorBox.hidden = true; };
+        const totalSize = () => items.reduce((sum, item) => sum + item.size, 0);
+
+        const syncInputs = () => {
+            inputs.innerHTML = '';
+            items.forEach((item) => {
+                const hidden = document.createElement('input');
+                hidden.type = 'hidden';
+                hidden.name = 'attachment_ids[]';
+                hidden.value = String(item.id);
+                inputs.appendChild(hidden);
+            });
+            if (label) label.textContent = items.length ? 'Вложения (' + items.length + ')' : 'Вложения';
+            if (emptyNote) emptyNote.hidden = items.length > 0;
+        };
+
+        const insertMarkdown = (item) => {
+            const md = item.thumb_url && item.thumb_url !== item.url
+                ? '[![' + item.name + '](' + item.thumb_url + ')](' + item.url + ')'
+                : '![' + item.name + '](' + item.url + ')';
+            const ta = form.querySelector('textarea[data-easymde]');
+            const mde = ta ? editors.get(ta) : null;
+            if (mde) {
+                mde.codemirror.replaceSelection(md);
+                mde.codemirror.focus();
+            } else if (ta) {
+                const pos = ta.selectionStart || ta.value.length;
+                ta.value = ta.value.slice(0, pos) + md + ta.value.slice(pos);
+                ta.focus();
+            }
+        };
+
+        const removeItem = (item) => {
+            const body = new FormData();
+            body.append('_token', token());
+            fetch(deleteBase + '/' + item.id + '/delete', {
+                method: 'POST',
+                body: body,
+                credentials: 'same-origin',
+                headers: {'X-Requested-With': 'XMLHttpRequest'}
+            }).then((response) => response.json().catch(() => null)).then((data) => {
+                if (!data || data.ok === false) {
+                    showError(data && data.errors ? data.errors.join(' ') : 'Не удалось удалить файл.');
+                    return;
+                }
+                items = items.filter((other) => other.id !== item.id);
+                render();
+            }).catch(() => showError('Ошибка сети. Попробуйте ещё раз.'));
+        };
+
+        const render = () => {
+            list.innerHTML = '';
+            items.forEach((item) => {
+                const row = document.createElement('div');
+                row.className = 'flex items-center gap-2 px-4 py-2 border-t border-zinc-200 text-xs/5 text-black/75';
+
+                const icon = document.createElement('i');
+                icon.className = item.is_image ? 'fa-solid fa-image text-black/50' : 'fa-solid fa-file text-black/50';
+                icon.setAttribute('aria-hidden', 'true');
+                row.appendChild(icon);
+
+                const name = document.createElement('span');
+                name.className = 'truncate';
+                name.textContent = item.name;
+                row.appendChild(name);
+
+                const size = document.createElement('span');
+                size.className = 'text-black/50 whitespace-nowrap';
+                size.textContent = fmtSize(item.size);
+                row.appendChild(size);
+
+                if (item.is_image) {
+                    const insert = document.createElement('button');
+                    insert.type = 'button';
+                    insert.className = 'rounded-full border border-zinc-200 text-xs/5 px-3 py-1 text-black/75 cursor-pointer hover:border-yellow-500 whitespace-nowrap ml-auto';
+                    insert.textContent = 'Вставить';
+                    insert.addEventListener('click', () => insertMarkdown(item));
+                    row.appendChild(insert);
+                }
+
+                const remove = document.createElement('button');
+                remove.type = 'button';
+                remove.className = 'rounded-full border border-zinc-200 cursor-pointer text-xs/5 text-black/75 min-h-7 min-w-7 hover:border-yellow-500' + (item.is_image ? '' : ' ml-auto');
+                remove.setAttribute('aria-label', 'Удалить');
+                remove.textContent = '✕';
+                remove.addEventListener('click', () => removeItem(item));
+                row.appendChild(remove);
+
+                list.appendChild(row);
+            });
+            syncInputs();
+        };
+
+        const validate = (file) => {
+            const maxFiles = limits.max_files || 5;
+            if (items.length >= maxFiles) return 'Достигнут лимит: не больше ' + maxFiles + ' файлов.';
+            if (limits.max_file_bytes && file.size > limits.max_file_bytes) {
+                return 'Файл «' + file.name + '» больше допустимого размера (' + fmtSize(limits.max_file_bytes) + ').';
+            }
+            if (limits.max_total_bytes && totalSize() + file.size > limits.max_total_bytes) {
+                return 'Превышен суммарный размер вложений (' + fmtSize(limits.max_total_bytes) + ').';
+            }
+            const ext = (file.name.split('.').pop() || '').toLowerCase();
+            if ((limits.extensions || []).indexOf(ext) === -1) {
+                return 'Формат «' + ext + '» не разрешён. Доступны: ' + (limits.extensions || []).join(', ') + '.';
+            }
+            return '';
+        };
+
+        const uploadFiles = async (files) => {
+            if (busy) return;
+            busy = true;
+            clearError();
+            try {
+                for (const file of Array.from(files)) {
+                    const problem = validate(file);
+                    if (problem) { showError(problem); continue; }
+
+                    const body = new FormData();
+                    body.append('_token', token());
+                    body.append('file', file);
+
+                    let data = null;
+                    let status = 0;
+                    try {
+                        const response = await fetch(uploadUrl, {
+                            method: 'POST',
+                            body: body,
+                            credentials: 'same-origin',
+                            headers: {'X-Requested-With': 'XMLHttpRequest'}
+                        });
+                        status = response.status;
+                        data = await response.json().catch(() => null);
+                    } catch (e) {
+                        showError('Ошибка сети. Проверьте соединение и попробуйте ещё раз.');
+                        break;
+                    }
+
+                    if (status === 419) {
+                        showError('Сессия формы устарела. Обновите страницу и попробуйте ещё раз.');
+                        break;
+                    }
+                    if (!data || data.ok === false || !data.attachment) {
+                        showError(data && data.errors ? data.errors.join(' ') : 'Не удалось загрузить файл «' + file.name + '».');
+                        continue;
+                    }
+                    items.push(data.attachment);
+                    render();
+                }
+            } finally {
+                busy = false;
+                fileInput.value = '';
+            }
+        };
+
+        open.addEventListener('click', () => { clearError(); modal.showModal(); });
+        modal.querySelectorAll('[data-attachment-close]').forEach((button) => {
+            button.addEventListener('click', () => modal.close());
+        });
+        // Клик по затемнённому фону закрывает окно (Esc — нативно в <dialog>).
+        // Закрытие не снимает файлы: они уже загружены и уедут с формой.
+        modal.addEventListener('click', (event) => { if (event.target === modal) modal.close(); });
+
+        drop.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', () => uploadFiles(fileInput.files));
+        ['dragenter', 'dragover'].forEach((name) => drop.addEventListener(name, (event) => {
+            event.preventDefault();
+            drop.classList.add('border-yellow-500');
+        }));
+        ['dragleave', 'drop'].forEach((name) => drop.addEventListener(name, (event) => {
+            event.preventDefault();
+            drop.classList.remove('border-yellow-500');
+        }));
+        drop.addEventListener('drop', (event) => {
+            if (event.dataTransfer && event.dataTransfer.files) uploadFiles(event.dataTransfer.files);
+        });
+
+        render();
     });
 });
