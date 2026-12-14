@@ -11,9 +11,27 @@ namespace App\Core;
  * v3.4: per-request счётчики hit/miss для наблюдаемости (агрегируются Profiler).
  * v4 (file/php): ключи хранятся не по отдельному файлу на ключ, а в фиксированном
  * наборе шард-файлов cache/b/{0..N-1} (карта ключ → [срок, значение]). Это убирает
- * лавинообразный рост числа файлов от версионных ключей (slice/logbase/logsorted
- * плодили файл на каждую версию): сколько бы ни было ключей/версий, файлов ровно
- * FILE_SHARDS. Просроченные записи выметает GC. APCu не меняется (TTL+LRU сами).
+ * лавинообразный рост числа файлов от версионных ключей: сколько бы ни было
+ * ключей/версий, файлов ровно FILE_SHARDS. Просроченные записи выметает GC.
+ *
+ * v5 (perf): крупные/горячие классы ключей живут НЕ в общих шардах, а в отдельных
+ * файлах со СТАБИЛЬНЫМ именем (версия ключа — внутри записи, сверяется при get):
+ *   logbase:{name}:{inode}         → cache/lb/{sha1(name)}.ser      (1 файл на журнал)
+ *   logsorted:{name}:{tag}:{ver}   → cache/ls/{sha1(name|tag)}.ser  (1 файл на журнал+вид сортировки)
+ *   http:{scope}:{md5(path|page)}  → cache/http/{md5}.ser           (1 файл на страницу)
+ *   live:{ver} / feed:{ver}:…      → cache/agg/live.ser | feed.ser  (1 файл на агрегат)
+ *   queue:pending:{ver}            → cache/agg/queue.ser
+ * Запись стоит O(размер значения), а не O(размер всего шарда): раньше один
+ * logRead/промах страницы перезаписывал сотни КБ чужих данных под flock.
+ * Версионный мусор НЕ плодит файлов: новая версия перезаписывает тот же файл;
+ * осиротевшие (удалённые темы/журналы) и давние файлы убирает GC по mtime.
+ * Минутный бакет горячести входит в ключ, но не в имя файла — пересортировка
+ * раз в минуту не создаёт новый файл.
+ *
+ * Мелкие ключи (json-записи, slice, unread, authors) — по-прежнему в 16 шардах.
+ * set() дедуплицируется: идентичное значение не перезаписывает шард. Шард,
+ * раздутый версионным мусором, выметается прямо под блокировкой (size-GC),
+ * не дожидаясь cron. APCu не меняется (TTL+LRU сами).
  */
 final class Cache
 {
@@ -21,6 +39,10 @@ final class Cache
     private const FILE_SHARDS = 16;
     /** Срок жизни записи файлового кэша, секунд (как TTL APCu). */
     private const ENTRY_TTL = 600;
+    /** Шард вырос больше этого — выметаем протухшее прямо при записи (size-GC). */
+    private const SHARD_GC_BYTES = 262144;
+    /** Неиспользуемые blob-файлы старше этого срока убирает GC (2 суток). */
+    private const BLOB_TTL = 172800;
 
     private static array $local = [];
     private static ?string $driver = null;
@@ -82,9 +104,14 @@ final class Cache
         if ($driver === 'apcu') {
             $value = self::apcuGet($key);
         } else {
-            $map = self::loadBucket(self::shardFor($key));
-            $entry = $map[$key] ?? null;
-            $value = (is_array($entry) && (int)$entry[0] > time()) ? $entry[1] : null;
+            $blob = self::blobPath($key);
+            if ($blob !== null) {
+                $value = self::blobRead($blob, $key);
+            } else {
+                $map = self::loadBucket(self::shardFor($key));
+                $entry = $map[$key] ?? null;
+                $value = (is_array($entry) && (int)$entry[0] > time()) ? $entry[1] : null;
+            }
         }
 
         if ($value === null) {
@@ -103,10 +130,37 @@ final class Cache
         $driver = self::driver();
         if ($driver === 'apcu') { apcu_store($key, $value, self::ENTRY_TTL); return; }
 
+        $blob = self::blobPath($key);
+        if ($blob !== null) {
+            // Версия внутри записи: новая версия перезаписывает тот же файл.
+            // Атомарная запись без блокировки: cache-семантика допускает гонку
+            // (последний писатель побеждает; устаревшая версия отсеется по ключу).
+            FileDB::atomicWrite($blob, serialize([
+                'k' => $key,
+                'e' => time() + self::ENTRY_TTL,
+                'v' => $value,
+            ]), false);
+            return;
+        }
+
         $shard = self::shardFor($key);
         FileDB::withLock(self::bucketRel($shard), static function () use ($shard, $key, $value): void {
             $map = self::loadBucket($shard, true);
+            $entry = $map[$key] ?? null;
+            // Дедупликация: идентичное живое значение уже в шарде — не перезаписываем.
+            if (is_array($entry) && (int)$entry[0] > time() && $entry[1] === $value) {
+                return;
+            }
             $map[$key] = [time() + self::ENTRY_TTL, $value];
+
+            // Size-GC: версионный мусор (старые slice/json/unread) копится до TTL;
+            // раздутый шард выметаем под той же блокировкой, не дожидаясь cron.
+            if (self::bucketBytes($shard) > self::SHARD_GC_BYTES) {
+                $now = time();
+                foreach ($map as $k => $e) {
+                    if (!is_array($e) || (int)$e[0] <= $now) unset($map[$k]);
+                }
+            }
             self::writeBucket($shard, $map);
         });
     }
@@ -116,6 +170,14 @@ final class Cache
         unset(self::$local[$key]);
 
         if (self::driver() === 'apcu') { apcu_delete($key); return; }
+
+        $blob = self::blobPath($key);
+        if ($blob !== null) {
+            // Удаляем только свою версию: более новая запись другого процесса живёт дальше.
+            $entry = self::blobRaw($blob);
+            if ($entry !== null && ($entry['k'] ?? null) === $key) @unlink($blob);
+            return;
+        }
 
         $shard = self::shardFor($key);
         FileDB::withLock(self::bucketRel($shard), static function () use ($shard, $key): void {
@@ -165,6 +227,13 @@ final class Cache
                 if ($changed) self::writeBucket($shard, $kept);
             });
         }
+
+        // Blob-файлы: осиротевшие (журнал/тема удалены) и давние неиспользуемые —
+        // по mtime, инкрементально с бюджетом времени (курсор в cron/gc_cache_*).
+        foreach (['lb', 'ls', 'http', 'agg'] as $dir) {
+            FileDB::gcFlatIncremental('cache/' . $dir, '*.ser', $now - self::BLOB_TTL, 'cron/gc_cache_' . $dir, 0.05);
+        }
+
         // Восстановимый кэш рендера — отдельными файлами на тему; чистим по давности.
         foreach (glob(STORAGE_PATH . '/cache/render_*.ser') ?: [] as $file) {
             if ((int)@filemtime($file) < $now - 7 * 86400) @unlink($file);
@@ -212,6 +281,13 @@ final class Cache
         return self::$buckets[$shard] = $map;
     }
 
+    private static function bucketBytes(int $shard): int
+    {
+        $file = STORAGE_PATH . '/' . self::bucketRel($shard);
+        clearstatcache(true, $file);
+        return (int)@filesize($file);
+    }
+
     private static function writeBucket(int $shard, array $map): void
     {
         self::$buckets[$shard] = $map;
@@ -222,6 +298,68 @@ final class Cache
         } else {
             FileDB::atomicWrite($file, serialize($map), false);
         }
+    }
+
+    // ---------- Blob-хранилище крупных ключей (стабильные имена) ----------
+
+    /**
+     * Путь blob-файла для крупных/горячих классов ключей; null — ключ в шард.
+     * Имя файла стабильно (без версии): версия сверяется внутри записи при get.
+     */
+    private static function blobPath(string $key): ?string
+    {
+        $p = self::prefix() . ':';
+        if (!str_starts_with($key, $p)) return null;
+        $rest = substr($key, strlen($p));
+
+        if (str_starts_with($rest, 'logbase:')) {
+            // logbase:{name}:{inode} — имя файла от журнала, inode внутри записи.
+            $cut = strrpos($rest, ':');
+            $name = substr($rest, 8, $cut - 8);
+            return STORAGE_PATH . '/cache/lb/' . sha1($name) . '.ser';
+        }
+        if (str_starts_with($rest, 'logsorted:')) {
+            // logsorted:{name}:{tag}:{mtime}:{size}:{inode}
+            $parts = explode(':', substr($rest, 10));
+            if (count($parts) < 4) return null;
+            array_splice($parts, -3);                 // версия — в запись, не в имя
+            $name = array_shift($parts);
+            $tag = implode(':', $parts);
+            // Минутный бакет горячести — часть ключа свежести, но не имени файла.
+            if (preg_match('/^topic:hot\d+:\d+$/', $tag) === 1) {
+                $tag = substr($tag, 0, (int)strrpos($tag, ':'));
+            }
+            return STORAGE_PATH . '/cache/ls/' . sha1($name . '|' . $tag) . '.ser';
+        }
+        if (str_starts_with($rest, 'http:')) {
+            // http:{scopeVersion}:{md5(path|p=page)} — хвост уникален per page.
+            $md5 = substr($rest, (int)strrpos($rest, ':') + 1);
+            if (preg_match('/^[0-9a-f]{32}$/', $md5) !== 1) return null;
+            return STORAGE_PATH . '/cache/http/' . $md5 . '.ser';
+        }
+        if (str_starts_with($rest, 'live:'))           return STORAGE_PATH . '/cache/agg/live.ser';
+        if (str_starts_with($rest, 'feed:'))           return STORAGE_PATH . '/cache/agg/feed.ser';
+        if (str_starts_with($rest, 'queue:pending:'))  return STORAGE_PATH . '/cache/agg/queue.ser';
+        return null;
+    }
+
+    /** @return array{k:string,e:int,v:array}|null */
+    private static function blobRaw(string $file): ?array
+    {
+        $raw = @file_get_contents($file);
+        if ($raw === false) return null;
+        $entry = @unserialize($raw, ['allowed_classes' => false]);
+        return is_array($entry) ? $entry : null;
+    }
+
+    private static function blobRead(string $file, string $key): ?array
+    {
+        $entry = self::blobRaw($file);
+        if ($entry === null) return null;
+        if (($entry['k'] ?? null) !== $key) return null;   // другая версия — промах
+        if ((int)($entry['e'] ?? 0) <= time()) return null; // протухло
+        $value = $entry['v'] ?? null;
+        return is_array($value) ? $value : null;
     }
 
     /**
@@ -247,7 +385,11 @@ final class Cache
         return '';
     }
 
-    /** Удалить все записи группы (при записи владельца). APCu: TTL+LRU сами. */
+    /**
+     * Удалить все записи группы в шардах. Blob-файлы группы не трогаем: они
+     * самозачищаются (новая версия перезаписывает тот же файл, осиротевшие — GC).
+     * APCu: TTL+LRU сами.
+     */
     public static function forgetGroup(string $group): void
     {
         // per-request мемо группы тоже сбрасываем (иначе get вернёт устаревшее)
