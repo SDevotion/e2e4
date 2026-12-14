@@ -405,19 +405,26 @@ final class TopicController extends Controller
     private function landing(int $topicId, int $userId): array
     {
         $rows = Post::rows($topicId);
-        if ($rows === []) return [1, 0];
+        $n = count($rows);
+        if ($n === 0) return [1, 0];
 
         $watermark = Reads::watermark($userId, $topicId);
         $baseline = Reads::baseline($userId);
 
-        foreach ($rows as $i => $row) {
-            $id = (int)$row['id'];
-            if ($id <= $watermark) continue;
-            if ((int)$row['created_at'] <= $baseline) continue;
-            return [intdiv($i, Paginator::PER_PAGE) + 1, $id];
+        // rows отсортированы по id: нижняя граница (первый id > watermark)
+        // бинарным поиском вместо линейного скана всего журнала темы.
+        $lo = 0;
+        $hi = $n;
+        while ($lo < $hi) {
+            $mid = intdiv($lo + $hi, 2);
+            if ((int)$rows[$mid]['id'] <= $watermark) $lo = $mid + 1; else $hi = $mid;
+        }
+        for ($i = $lo; $i < $n; $i++) {
+            if ((int)$rows[$i]['created_at'] <= $baseline) continue;
+            return [intdiv($i, Paginator::PER_PAGE) + 1, (int)$rows[$i]['id']];
         }
 
-        $last = $rows[count($rows) - 1];
-        return [intdiv(count($rows) - 1, Paginator::PER_PAGE) + 1, (int)$last['id']];
+        $last = $rows[$n - 1];
+        return [intdiv($n - 1, Paginator::PER_PAGE) + 1, (int)$last['id']];
     }
 }
