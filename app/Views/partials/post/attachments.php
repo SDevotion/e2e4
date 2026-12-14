@@ -29,7 +29,7 @@ if ($attItems === []) return;
                 <form method="post" action="<?= e(url('/attachment/' . (int)$att['id'] . '/delete')) ?>" class="inline"
                       onsubmit="return confirm('Удалить вложение? Действие необратимо.')">
                     <?= csrf_field() ?>
-                    <input type="hidden" name="return_to" value="<?= e('/topic/' . $topicId) ?>">
+                    <input type="hidden" name="return_to" value="<?= e(topic_url($topicId, \App\Core\Paginator::currentPage(), 'post-' . (int)$post['id'])) ?>">
                     <button type="submit" class="rounded-full border border-zinc-200 cursor-pointer text-xs/5 text-black/75 min-h-7 min-w-7 hover:border-yellow-500" title="Удалить вложение" aria-label="Удалить вложение">✕</button>
                 </form>
             <?php endif; ?>
