@@ -41,4 +41,6 @@ $author   = $users[$authorId] ?? null;
             (<?= e($users[(int)($post['updated_by'] ?? 0)]['username'] ?? '—') ?>)
         </p>
     <?php endif; ?>
+
+    <?= \App\Core\View::partial('partials/post/attachments', ['post' => $post, 'topicId' => (int)$topic['id']]) ?>
 </article>
