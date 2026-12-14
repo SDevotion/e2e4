@@ -340,6 +340,8 @@ final class Post
 
             FileDB::logAppend(self::bodiesChunk($topicId, self::chunkOf($postId)), ['id' => $postId, 'body' => $body]);
             FileDB::logAppend(self::log($topicId), $row); // повторная запись снимает tombstone
+            // Вложения возвращаются из корзины до удаления её каталога.
+            Attachment::restoreFromTrash($rel, $topicId, $postId);
             FileDB::deleteDir($rel);
             FileDB::logAppend(self::TRASH_INDEX, ['id' => self::trashKey($topicId, $postId), 'deleted' => true]);
             self::forget($topicId);
@@ -419,6 +421,10 @@ final class Post
         FileDB::put($rel . '/meta.json', json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         // Индекс корзины: одна append-строка на удаление (листинг читает журнал).
         FileDB::logAppend(self::TRASH_INDEX, ['id' => self::trashKey($topicId, $postId)] + $meta);
+
+        // Вложения уезжают в корзину вместе с сообщением (бинарники + манифест).
+        // Окончательная уборка gcTrash удалит каталог вместе с файлами.
+        Attachment::moveToTrash($topicId, $postId, $rel);
     }
 
     public static function count(int $topicId): int

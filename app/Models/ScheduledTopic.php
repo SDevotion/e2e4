@@ -79,6 +79,7 @@ final class ScheduledTopic
                 'title'       => (string)($data['title'] ?? ''),
                 'body'        => (string)$data['body'],
                 'poll'        => $data['poll'] ?? null,
+                'attachments' => self::normalizeIds($data['attachments'] ?? []),
                 'is_pinned'   => !empty($data['is_pinned']),
                 'is_closed'   => !empty($data['is_closed']),
                 'publish_at'  => (int)$data['publish_at'],
@@ -103,8 +104,9 @@ final class ScheduledTopic
             $item = self::find($id);
             if ($item === null || ($item['status'] ?? '') !== 'pending') return null;
 
-            $item['body']       = (string)$data['body'];
-            $item['publish_at'] = (int)$data['publish_at'];
+            $item['body']        = (string)$data['body'];
+            $item['publish_at']  = (int)$data['publish_at'];
+            $item['attachments'] = self::normalizeIds($data['attachments'] ?? ($item['attachments'] ?? []));
             if (!self::isPost($item)) {
                 $item['section_id'] = (int)$data['section_id'];
                 $item['title']      = (string)$data['title'];
@@ -130,6 +132,8 @@ final class ScheduledTopic
 
             FileDB::logAppend(self::INDEX, ['id' => $id, 'deleted' => true]);
             FileDB::recordDelete(self::DIR, $id);
+            // Закреплённые файлы больше не будут опубликованы — удаляем их.
+            Attachment::deleteForScheduled($id);
             return $item;
         });
     }
@@ -309,6 +313,10 @@ final class ScheduledTopic
                 $postId  = (int)$post['id'];
             }
 
+            // Файлы, закреплённые за этой отложенной публикацией, привязываются
+            // к выпущенному сообщению (список проверен при закреплении).
+            Attachment::bind((array)($item['attachments'] ?? []), (int)$item['author_id'], $topicId, $postId, $id);
+
             $item['status']     = 'published';
             $item['topic_id']   = $topicId;
             $item['post_id']    = $postId;
@@ -426,6 +434,9 @@ final class ScheduledTopic
         FileDB::recordPut(self::DIR, $id, $item);
         FileDB::logAppend(self::INDEX, self::indexRow($item));
 
+        // Публикация отменена — закреплённые файлы не будут опубликованы.
+        Attachment::deleteForScheduled($id);
+
         ModerationLog::add(
             'scheduled.fail',
             ModerationLog::SYSTEM_ID,
@@ -434,6 +445,12 @@ final class ScheduledTopic
             0,
             ['scheduled_id' => $id, 'publish_at' => (int)$item['publish_at']]
         );
+    }
+
+    /** @param mixed $ids @return array<int, int> */
+    private static function normalizeIds(mixed $ids): array
+    {
+        return array_values(array_unique(array_map('intval', (array)$ids)));
     }
 
     private static function forgetTick(): void

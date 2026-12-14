@@ -13,10 +13,16 @@ use App\Core\FileDB;
  * storage закрыт .htaccess — файлы отдаются только через AttachmentController
  * с проверкой права attachment.view.
  *
- * Жизненный цикл: загрузка из модалки создаёт «черновик» (post_id = 0) в
- * журнале attachments/drafts_{userId}; при публикации темы/ответа черновики
- * привязываются к сообщению (bind) и попадают в журналы attachments/post_{t}_{p}
- * и attachments/topic_{t}. Черновики старше 7 дней убираются gcDrafts().
+ * Жизненный цикл: загрузка из модалки создаёт «черновик» (post_id = 0,
+ * scheduled_id = 0) в журнале attachments/drafts_{userId}.
+ *  - обычная публикация: bind() привязывает свои черновики к сообщению;
+ *  - отложенная публикация: reserve()/syncScheduled() закрепляют черновики за
+ *    записью планировщика (scheduled_id > 0, журнал attachments/scheduled_{id}),
+ *    gcDrafts() их не трогает; при выпуске bind(..., $scheduledId) привязывает
+ *    именно файлы этой записи, при отмене/удалении — deleteForScheduled();
+ *  - мягкое удаление сообщения: moveToTrash() уезжает вместе с сообщением в
+ *    trash/post_{t}_{p}/ (бинарники + манифест), восстановление — restoreFromTrash();
+ *    окончательная уборка корзины (FileDB::gcTrash, 7 дней) удаляет и файлы.
  *
  * Изображения (GD): если разрешение больше image_max_width/height — картинка
  * пропорционально уменьшается до рамки resize_width × resize_height;
@@ -64,6 +70,7 @@ final class Attachment
     private static function drafts(int $userId): string { return 'attachments/drafts_' . $userId; }
     private static function postIndex(int $t, int $p): string { return 'attachments/post_' . $t . '_' . $p; }
     private static function topicIndex(int $t): string { return 'attachments/topic_' . $t; }
+    private static function scheduledIndex(int $id): string { return 'attachments/scheduled_' . $id; }
 
     public static function find(int $id): ?array
     {
@@ -110,13 +117,13 @@ final class Attachment
         ];
     }
 
-    /** Черновики пользователя (загружено, но ещё не опубликовано). */
+    /** Свободные черновики пользователя (не опубликованы и не закреплены за планировщиком). */
     public static function forUser(int $userId): array
     {
         $out = [];
         foreach (FileDB::logRead(self::drafts($userId)) as $row) {
             $a = self::find((int)$row['id']);
-            if ($a !== null && (int)$a['post_id'] === 0) $out[] = $a;
+            if ($a !== null && (int)$a['post_id'] === 0 && (int)($a['scheduled_id'] ?? 0) === 0) $out[] = $a;
         }
         return $out;
     }
@@ -128,6 +135,17 @@ final class Attachment
         foreach (FileDB::logRead(self::postIndex($topicId, $postId)) as $row) {
             $a = self::find((int)$row['id']);
             if ($a !== null) $out[] = $a;
+        }
+        return $out;
+    }
+
+    /** Файлы, закреплённые за отложенной публикацией (ещё не выпущены). */
+    public static function forScheduled(int $scheduledId): array
+    {
+        $out = [];
+        foreach (FileDB::logRead(self::scheduledIndex($scheduledId)) as $row) {
+            $a = self::find((int)$row['id']);
+            if ($a !== null && (int)$a['post_id'] === 0) $out[] = $a;
         }
         return $out;
     }
@@ -237,18 +255,19 @@ final class Attachment
         if ($thumbData !== null) FileDB::put(self::fileRel($id, $ext, true), $thumbData);
 
         $record = [
-            'id'         => $id,
-            'user_id'    => $userId,
-            'topic_id'   => 0,
-            'post_id'    => 0,
-            'name'       => $name,
-            'ext'        => $ext,
-            'size'       => $size,
-            'is_image'   => $isImage,
-            'width'      => $width,
-            'height'     => $height,
-            'thumb'      => $thumbData !== null,
-            'created_at' => time(),
+            'id'           => $id,
+            'user_id'      => $userId,
+            'topic_id'     => 0,
+            'post_id'      => 0,
+            'scheduled_id' => 0,
+            'name'         => $name,
+            'ext'          => $ext,
+            'size'         => $size,
+            'is_image'     => $isImage,
+            'width'        => $width,
+            'height'       => $height,
+            'thumb'        => $thumbData !== null,
+            'created_at'   => time(),
         ];
         FileDB::recordCreate(self::DIR, $id, $record);
         FileDB::logAppend(self::drafts($userId), ['id' => $id]);
@@ -257,27 +276,79 @@ final class Attachment
     }
 
     /**
-     * Привязка своих черновиков к опубликованному сообщению.
-     * Чужие/уже привязанные id молча пропускаются. Возвращает число привязанных.
+     * Привязка черновиков к опубликованному сообщению.
+     *
+     * Обычная публикация ($scheduledId = 0): только свои свободные черновики.
+     * Выпуск отложенной публикации ($scheduledId > 0): только файлы, закреплённые
+     * именно за этой записью планировщика (владелец не важен — список проверен
+     * при закреплении). Чужие/уже привязанные id молча пропускаются.
+     * Возвращает число привязанных.
      */
-    public static function bind(array $ids, int $userId, int $topicId, int $postId): int
+    public static function bind(array $ids, int $userId, int $topicId, int $postId, int $scheduledId = 0): int
     {
         $ids = array_values(array_unique(array_map('intval', $ids)));
         $n = 0;
         foreach ($ids as $id) {
             if ($id <= 0) continue;
             $a = self::find($id);
-            if ($a === null || (int)$a['user_id'] !== $userId || (int)$a['post_id'] !== 0) continue;
+            if ($a === null || (int)$a['post_id'] !== 0) continue;
+
+            $reserved = (int)($a['scheduled_id'] ?? 0);
+            if ($scheduledId > 0) {
+                if ($reserved !== $scheduledId) continue;
+            } elseif ((int)$a['user_id'] !== $userId || $reserved !== 0) {
+                continue;
+            }
 
             $a['topic_id'] = $topicId;
             $a['post_id'] = $postId;
+            $a['scheduled_id'] = 0;
             FileDB::recordPut(self::DIR, $id, $a);
             FileDB::logAppend(self::postIndex($topicId, $postId), ['id' => $id]);
             FileDB::logAppend(self::topicIndex($topicId), ['id' => $id]);
+            if ($reserved > 0) {
+                FileDB::logAppend(self::scheduledIndex($reserved), ['id' => $id, 'deleted' => true]);
+            } else {
+                FileDB::logAppend(self::drafts($userId), ['id' => $id, 'deleted' => true]);
+            }
+            $n++;
+        }
+        return $n;
+    }
+
+    /** Закрепление своих свободных черновиков за отложенной публикацией. */
+    public static function reserve(array $ids, int $userId, int $scheduledId): int
+    {
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+        $n = 0;
+        foreach ($ids as $id) {
+            if ($id <= 0 || $scheduledId <= 0) continue;
+            $a = self::find($id);
+            if ($a === null || (int)$a['user_id'] !== $userId || (int)$a['post_id'] !== 0
+                || (int)($a['scheduled_id'] ?? 0) !== 0) continue;
+
+            $a['scheduled_id'] = $scheduledId;
+            FileDB::recordPut(self::DIR, $id, $a);
+            FileDB::logAppend(self::scheduledIndex($scheduledId), ['id' => $id]);
             FileDB::logAppend(self::drafts($userId), ['id' => $id, 'deleted' => true]);
             $n++;
         }
         return $n;
+    }
+
+    /**
+     * Синхронизация списка файлов отложенной публикации с формой: новые свои
+     * черновики закрепляются, убранные из списка — удаляются. Вызывается при
+     * создании и правке отложенной публикации.
+     */
+    public static function syncScheduled(array $ids, int $userId, int $scheduledId): void
+    {
+        if ($scheduledId <= 0) return;
+        $keep = array_flip(array_values(array_unique(array_map('intval', $ids))));
+        foreach (self::forScheduled($scheduledId) as $a) {
+            if (!isset($keep[(int)$a['id']])) self::remove((int)$a['id']);
+        }
+        self::reserve($ids, $userId, $scheduledId);
     }
 
     /** Удаление вложения: бинарники, запись и строки журналов (tombstone). */
@@ -292,6 +363,8 @@ final class Attachment
         if ((int)$a['post_id'] > 0) {
             FileDB::logAppend(self::postIndex((int)$a['topic_id'], (int)$a['post_id']), ['id' => $id, 'deleted' => true]);
             FileDB::logAppend(self::topicIndex((int)$a['topic_id']), ['id' => $id, 'deleted' => true]);
+        } elseif ((int)($a['scheduled_id'] ?? 0) > 0) {
+            FileDB::logAppend(self::scheduledIndex((int)$a['scheduled_id']), ['id' => $id, 'deleted' => true]);
         } else {
             FileDB::logAppend(self::drafts((int)$a['user_id']), ['id' => $id, 'deleted' => true]);
         }
@@ -299,7 +372,7 @@ final class Attachment
         return $a;
     }
 
-    /** Очистка вложений сообщения (для интеграции с удалением сообщений). */
+    /** Окончательная очистка вложений сообщения (без корзины). */
     public static function deleteForPost(int $topicId, int $postId): int
     {
         $n = 0;
@@ -309,7 +382,7 @@ final class Attachment
         return $n;
     }
 
-    /** Очистка вложений темы (для интеграции с удалением темы). */
+    /** Очистка вложений темы (удаление темы необратимо). */
     public static function deleteForTopic(int $topicId): int
     {
         $n = 0;
@@ -317,6 +390,74 @@ final class Attachment
             if (self::remove((int)$row['id']) !== null) $n++;
         }
         FileDB::logDelete(self::topicIndex($topicId));
+        return $n;
+    }
+
+    /** Удаление файлов, закреплённых за отложенной публикацией (отмена/удаление записи). */
+    public static function deleteForScheduled(int $scheduledId): int
+    {
+        $n = 0;
+        foreach (self::forScheduled($scheduledId) as $a) {
+            if (self::remove((int)$a['id']) !== null) $n++;
+        }
+        FileDB::logDelete(self::scheduledIndex($scheduledId));
+        return $n;
+    }
+
+    /**
+     * Мягкое удаление сообщения: бинарники уезжают в каталог корзины сообщения,
+     * записи удаляются, журналы получают tombstone. Манифест attachments.json
+     * хранит полные записи для восстановления. Окончательная уборка корзины
+     * (FileDB::gcTrash) удаляет каталог вместе с файлами — отдельно чистить нечего.
+     * Вызывается под блокировкой темы из Post::moveToTrash().
+     */
+    public static function moveToTrash(int $topicId, int $postId, string $trashRel): int
+    {
+        $items = self::forPost($topicId, $postId);
+        if ($items === []) return 0;
+
+        FileDB::ensureDir(STORAGE_PATH . '/' . $trashRel . '/attachments');
+        foreach ($items as $a) {
+            $id = (int)$a['id'];
+            $ext = (string)$a['ext'];
+            FileDB::rename(self::fileRel($id, $ext), $trashRel . '/attachments/' . $id . '.' . $ext);
+            if (!empty($a['thumb'])) {
+                FileDB::rename(self::fileRel($id, $ext, true), $trashRel . '/attachments/' . $id . '_thumb.' . $ext);
+            }
+            FileDB::recordDelete(self::DIR, $id);
+            FileDB::logAppend(self::postIndex($topicId, $postId), ['id' => $id, 'deleted' => true]);
+            FileDB::logAppend(self::topicIndex($topicId), ['id' => $id, 'deleted' => true]);
+        }
+        FileDB::put($trashRel . '/attachments.json', json_encode($items, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        return count($items);
+    }
+
+    /**
+     * Восстановление вложений из корзины сообщения: бинарники возвращаются на
+     * место, записи воссоздаются из манифеста, журналы снова получают строки.
+     * Вызывается под блокировкой темы из Post::restore() до удаления каталога.
+     */
+    public static function restoreFromTrash(string $trashRel, int $topicId, int $postId): int
+    {
+        $raw = FileDB::get($trashRel . '/attachments.json');
+        if ($raw === null) return 0;
+        $items = json_decode($raw, true);
+        if (!is_array($items)) return 0;
+
+        $n = 0;
+        foreach ($items as $a) {
+            if (!is_array($a) || !isset($a['id'])) continue;
+            $id = (int)$a['id'];
+            $ext = (string)($a['ext'] ?? '');
+            FileDB::rename($trashRel . '/attachments/' . $id . '.' . $ext, self::fileRel($id, $ext));
+            if (!empty($a['thumb'])) {
+                FileDB::rename($trashRel . '/attachments/' . $id . '_thumb.' . $ext, self::fileRel($id, $ext, true));
+            }
+            FileDB::recordPut(self::DIR, $id, $a);
+            FileDB::logAppend(self::postIndex($topicId, $postId), ['id' => $id]);
+            FileDB::logAppend(self::topicIndex($topicId), ['id' => $id]);
+            $n++;
+        }
         return $n;
     }
 
