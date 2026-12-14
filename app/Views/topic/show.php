@@ -121,6 +121,7 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
                         <small class="muted">Максимум <?= (int)\App\Models\Post::maxBody() ?> символов.</small>
                     </div>
                     <div class="form-actions">
+                        <?= \App\Core\View::partial('partials/attachment/button') ?>
                         <?= \App\Core\View::partial('partials/schedule/picker') ?>
                         <button type="submit" class="btn btn--primary">Отправить</button>
                         <span class="muted">Ctrl+Enter — быстрая отправка</span>
