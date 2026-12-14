@@ -15,6 +15,12 @@
             <textarea id="body" name="body" data-easymde><?= old('body', $post['body']) ?></textarea>
         </div>
         <div class="form-actions">
+            <?= \App\Core\View::partial('partials/attachment/button', [
+                'attachmentRecords' => array_merge(
+                    \App\Models\Attachment::forPost((int)$topic['id'], (int)$post['id']),
+                    \App\Models\Attachment::forUser(auth_id())
+                ),
+            ]) ?>
             <button class="btn btn--primary" type="submit">Сохранить</button>
             <a class="btn btn--ghost" href="<?= url(topic_url((int)$topic['id'], $page, 'post-' . (int)$post['id'])) ?>">Отмена</a>
         </div>
