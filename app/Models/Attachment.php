@@ -170,6 +170,24 @@ final class Attachment
         return $out;
     }
 
+    /**
+     * Компактный снапшот вложений сообщения для истории правок: id, имя, размер,
+     * тип и наличие миниатюры. Хранится в ревизии, чтобы каждая версия показывала
+     * свои файлы даже после их последующего удаления (живость ссылки проверяется
+     * при рендере через find()).
+     * @return array<int, array{id:int,name:string,size:int,is_image:bool,thumb:bool}>
+     */
+    public static function snapshotForPost(int $topicId, int $postId): array
+    {
+        return array_map(static fn (array $a): array => [
+            'id'       => (int)$a['id'],
+            'name'     => (string)$a['name'],
+            'size'     => (int)$a['size'],
+            'is_image' => !empty($a['is_image']),
+            'thumb'    => !empty($a['thumb']),
+        ], self::forPost($topicId, $postId));
+    }
+
     /** Ограничения для клиентской проверки в модалке (сервер проверяет повторно). */
     public static function jsLimits(): array
     {

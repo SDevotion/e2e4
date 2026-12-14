@@ -7,15 +7,17 @@ use App\Core\FileDB;
 
 /**
  * Снапшоты перезаписываемого текста: журнал revisions/post_{topic}_{post}.jsonl.
- * Одна запись на версию ({id, file, body, editor_id, created_at}; tombstone
- * {id, deleted:true}) — один файл на сообщение вместо отдельного .md на каждую
- * версию. Лежит вне trash/ — не вычищается GC и попадает в ежедневный бэкап.
- * Сбой снапшота не должен ронять правку: error_log + null.
+ * Одна запись на версию ({id, file, body, editor_id, created_at, attachments};
+ * tombstone {id, deleted:true}) — один файл на сообщение вместо отдельного .md
+ * на каждую версию. Лежит вне trash/ — не вычищается GC и попадает в ежедневный
+ * бэкап. Сбой снапшота не должен ронять правку: error_log + null.
  *
  * v2: снапшот при ЛЮБОЙ правке (и своей, и чужой); история и откат.
  * v3 (журнал): id — монотонная микросекундная отметка (уникальна, порядок =
  * хронология); публичный токен версии file сохраняет прежний формат имени.
  * Храним не более MAX_PER_POST последних версий на сообщение (prune + компакция).
+ * v4: вместе с текстом снапшотим состав вложений версии (attachments) — история
+ * показывает файлы каждой правки, даже если их позже удалили.
  */
 final class ContentRevision
 {
@@ -28,13 +30,13 @@ final class ContentRevision
         return 'revisions/post_' . $topicId . '_' . $postId;
     }
 
-    public static function savePostBody(int $topicId, int $postId, string $body, int $editorId): ?string
+    public static function savePostBody(int $topicId, int $postId, string $body, int $editorId, array $attachments = []): ?string
     {
         $log  = self::log($topicId, $postId);
         $file = self::stamp() . '_' . $editorId . '_' . bin2hex(random_bytes(3)) . '.md';
 
         try {
-            return FileDB::withLock($log . '.jsonl', function () use ($log, $file, $body, $editorId): string {
+            return FileDB::withLock($log . '.jsonl', function () use ($log, $file, $body, $editorId, $attachments): string {
                 // Монотонный уникальный id: микросекунды, но не меньше уже живых + 1
                 // (защита от двух снапшотов в одну микросекунду под блокировкой).
                 $id = (int) round(microtime(true) * 1e6);
@@ -42,11 +44,12 @@ final class ContentRevision
                     if ((int)$row['id'] >= $id) $id = (int)$row['id'] + 1;
                 }
                 FileDB::logAppend($log, [
-                    'id'         => $id,
-                    'file'       => $file,
-                    'body'       => $body,
-                    'editor_id'  => $editorId,
-                    'created_at' => time(),
+                    'id'          => $id,
+                    'file'        => $file,
+                    'body'        => $body,
+                    'editor_id'   => $editorId,
+                    'created_at'  => time(),
+                    'attachments' => $attachments,
                 ]);
                 self::prune($log);
                 return $file;
@@ -66,17 +69,18 @@ final class ContentRevision
 
     /**
      * История версий сообщения, свежие сверху.
-     * @return array<int, array{file:string,created_at:int,editor_id:int,body:string}>
+     * @return array<int, array{file:string,created_at:int,editor_id:int,body:string,attachments:array}>
      */
     public static function forPost(int $topicId, int $postId): array
     {
         $out = [];
         foreach (FileDB::logRead(self::log($topicId, $postId)) as $row) {
             $out[] = [
-                'file'       => (string)($row['file'] ?? ''),
-                'created_at' => (int)($row['created_at'] ?? 0),
-                'editor_id'  => (int)($row['editor_id'] ?? 0),
-                'body'       => (string)($row['body'] ?? ''),
+                'file'        => (string)($row['file'] ?? ''),
+                'created_at'  => (int)($row['created_at'] ?? 0),
+                'editor_id'   => (int)($row['editor_id'] ?? 0),
+                'body'        => (string)($row['body'] ?? ''),
+                'attachments' => is_array($row['attachments'] ?? null) ? $row['attachments'] : [],
             ];
         }
         // file начинается с сортируемой отметки времени — strcmp desc = свежие сверху

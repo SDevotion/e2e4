@@ -73,6 +73,8 @@ final class ModerationLog
         'mail.test'       => 'Тестовое письмо',
         'registration.settings' => 'Настройки регистрации',
         'post.settings'   => 'Настройки сообщений',
+        'attachment.settings' => 'Настройки вложений',
+        'attachment.delete'   => 'Удаление вложения',
         'storage.gc'      => 'Уборка хранилища',
         'cron.run'        => 'Ручной запуск фоновых задач',
         'backup.settings' => 'Настройки резервного копирования',
