@@ -4,12 +4,15 @@
  * (вставка определяется по URL /attachment/{id} в теле). Изображения —
  * миниатюрой со ссылкой на оригинал. Удаление — по праву attachment.delete.
  *
- * @var array $post    сообщение (id обязателен)
- * @var int   $topicId тема
+ * @var array       $post     сообщение (id обязателен)
+ * @var int         $topicId  тема
+ * @var string|null $postBody тело сообщения (опционально, чтобы не читать журнал повторно)
  */
 if (!can('attachment.view')) return;
 
-$attItems = \App\Models\Attachment::panelForPost($topicId, (int)$post['id']);
+// Передаём тело сообщения, если доступно (избегает повторного чтения журнала).
+$__attBody = $postBody ?? null;
+$attItems = \App\Models\Attachment::panelForPost($topicId, (int)$post['id'], $__attBody);
 if ($attItems === []) return;
 ?>
 <div class="px-4 pb-4 flex flex-col gap-2">

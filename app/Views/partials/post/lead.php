@@ -91,7 +91,7 @@ $hasFlags  = !empty($topic['is_pinned']) || $isHot || $poll !== null || !empty($
                 (<?= e($users[(int)($post['updated_by'] ?? 0)]['username'] ?? '—') ?>)
             </p>
         <?php endif; ?>
-        <?= \App\Core\View::partial('partials/post/attachments', ['post' => $post, 'topicId' => (int)$topic['id']]) ?>
+        <?= \App\Core\View::partial('partials/post/attachments', ['post' => $post, 'topicId' => (int)$topic['id'], 'postBody' => $post['body'] ?? null]) ?>
     <?php endif; ?>
 
     <?php if ($poll !== null): ?>
