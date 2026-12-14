@@ -1,0 +1,205 @@
+<?php
+declare(strict_types=1);
+
+use App\Core\FileDB;
+use App\Models\Attachment;
+use App\Models\Post;
+use App\Models\ScheduledTopic;
+use App\Models\Topic;
+use App\Models\User;
+
+/** Фабрика вложения без $_FILES: запись + бинарник + журнал черновиков. */
+function attMake(int $userId, string $name = 'file.txt', int $size = 64, ?int $createdAt = null): array
+{
+    $id = FileDB::mutate('attachments/meta', function (array &$m): int {
+        $m['next_id'] = (int)($m['next_id'] ?? 0) + 1;
+        return (int)$m['next_id'];
+    });
+    $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION)) ?: 'txt';
+    $rec = [
+        'id' => $id, 'user_id' => $userId, 'topic_id' => 0, 'post_id' => 0, 'scheduled_id' => 0,
+        'name' => $name, 'ext' => $ext, 'size' => $size, 'is_image' => false,
+        'width' => 0, 'height' => 0, 'thumb' => false, 'created_at' => $createdAt ?? time(),
+    ];
+    FileDB::recordCreate('attachments', $id, $rec);
+    FileDB::put(Attachment::fileRel($id, $ext), str_repeat('x', $size));
+    FileDB::logAppend('attachments/drafts_' . $userId, ['id' => $id]);
+    return $rec;
+}
+
+/** Тема + первое сообщение + ответ; вложения цепляются к ответу. */
+function attTopic(int $authorId): array
+{
+    seedForum();
+    $topic = Topic::create(1, $authorId, 'Тема');
+    Post::create((int)$topic['id'], $authorId, 'первое');
+    Topic::onNewPost((int)$topic['id'], $authorId, 1);
+    $reply = Post::create((int)$topic['id'], $authorId, 'ответ');
+    Topic::onNewPost((int)$topic['id'], $authorId, (int)$reply['id']);
+    return [$topic, $reply];
+}
+
+test('вложения: bind привязывает свои черновики, чужие и повторные пропускает', function () {
+    [$topic, $reply] = attTopic(10);
+    $a = attMake(10);
+    $b = attMake(10);
+    $foreign = attMake(20);
+
+    $n = Attachment::bind([$a['id'], $b['id'], $foreign['id']], 10, (int)$topic['id'], (int)$reply['id']);
+    assertSame(2, $n);
+    assertSame(2, count(Attachment::forPost((int)$topic['id'], (int)$reply['id'])));
+    assertSame([], Attachment::forUser(10), 'черновики привязаны — список пуст');
+    assertSame(1, count(Attachment::forUser(20)), 'чужой черновик не тронут');
+
+    $again = Attachment::bind([$a['id']], 10, (int)$topic['id'], (int)$reply['id']);
+    assertSame(0, $again, 'уже привязанное повторно не привязывается');
+});
+
+test('вложения: panelForPost скрывает вставленные в текст', function () {
+    [$topic, $reply] = attTopic(10);
+    $a = attMake(10, 'one.txt');
+    $b = attMake(10, 'two.txt');
+    Attachment::bind([$a['id'], $b['id']], 10, (int)$topic['id'], (int)$reply['id']);
+
+    // вставляем ссылку на первое вложение в тело
+    Post::updateBody((int)$topic['id'], (int)$reply['id'], 10, 'смотри ![](' . Attachment::url((int)$a['id']) . ')');
+    resetLocalSnapshots();
+
+    $panel = Attachment::panelForPost((int)$topic['id'], (int)$reply['id']);
+    assertSame(1, count($panel));
+    assertSame($b['id'], $panel[0]['id']);
+});
+
+test('вложения: reserve убирает из черновиков, gcDrafts не трогает закреплённые', function () {
+    $old = time() - 30 * 86400;
+    $reserved = attMake(10, 'keep.txt', 64, $old);
+    $stale    = attMake(10, 'drop.txt', 64, $old);
+
+    assertSame(1, Attachment::reserve([$reserved['id']], 10, 77));
+    $left = Attachment::forUser(10);
+    assertSame(1, count($left), 'закреплённый ушёл из черновиков, свободный остался');
+    assertSame($stale['id'], $left[0]['id']);
+    assertSame(1, count(Attachment::forScheduled(77)));
+
+    Attachment::gcDrafts(10);
+    assertTrue(Attachment::find((int)$reserved['id']) !== null, 'закреплённый файл не удалён GC');
+    assertTrue(Attachment::find((int)$stale['id']) === null, 'устаревший свободный черновик удалён');
+});
+
+test('вложения: syncScheduled убирает убранные из списка и закрепляет новые', function () {
+    $a = attMake(10, 'a.txt');
+    $b = attMake(10, 'b.txt');
+    Attachment::reserve([$a['id'], $b['id']], 10, 55);
+    assertSame(2, count(Attachment::forScheduled(55)));
+
+    $c = attMake(10, 'c.txt');
+    Attachment::syncScheduled([$a['id'], $c['id']], 10, 55);
+
+    $ids = array_column(Attachment::forScheduled(55), 'id');
+    sort($ids);
+    $expected = [$a['id'], $c['id']];
+    sort($expected);
+    assertSame($expected, $ids);
+    assertTrue(Attachment::find((int)$b['id']) === null, 'убранный файл удалён');
+});
+
+test('вложения: отложенная публикация привязывает закреплённые файлы к сообщению', function () {
+    seedForum();
+    $user = User::create('author', 'a@example.com', 'secret123');
+    $a = attMake((int)$user['id'], 'doc.txt');
+    $item = ScheduledTopic::create([
+        'section_id' => 1, 'author_id' => (int)$user['id'], 'author_name' => 'author',
+        'title' => 'Отложенная', 'body' => 'Текст', 'publish_at' => time() - 5,
+        'attachments' => [$a['id']],
+    ]);
+    Attachment::reserve([$a['id']], (int)$user['id'], (int)$item['id']);
+
+    $result = ScheduledTopic::publishOne((int)$item['id']);
+    assertTrue($result['ok']);
+    assertSame(1, count(Attachment::forPost((int)$result['topic_id'], (int)$result['post_id'])));
+    assertSame([], Attachment::forScheduled((int)$item['id']), 'после выпуска закреплённых нет');
+    assertSame((int)$result['post_id'], (int)Attachment::find((int)$a['id'])['post_id']);
+});
+
+test('вложения: удаление отложенной публикации удаляет закреплённые файлы', function () {
+    seedForum();
+    $user = User::create('author', 'a@example.com', 'secret123');
+    $a = attMake((int)$user['id']);
+    $item = ScheduledTopic::create([
+        'section_id' => 1, 'author_id' => (int)$user['id'], 'author_name' => 'author',
+        'title' => 'T', 'body' => 'B', 'publish_at' => time() + 3600, 'attachments' => [$a['id']],
+    ]);
+    Attachment::reserve([$a['id']], (int)$user['id'], (int)$item['id']);
+
+    ScheduledTopic::delete((int)$item['id']);
+    assertTrue(Attachment::find((int)$a['id']) === null);
+    assertTrue(FileDB::get(Attachment::fileRel((int)$a['id'], 'txt')) === null);
+});
+
+test('вложения: отмена отложенной публикации (раздел удалён) удаляет файлы', function () {
+    seedForum();
+    $user = User::create('author', 'a@example.com', 'secret123');
+    $a = attMake((int)$user['id']);
+    $item = ScheduledTopic::create([
+        'section_id' => 999, 'author_id' => (int)$user['id'], 'author_name' => 'author',
+        'title' => 'T', 'body' => 'B', 'publish_at' => time() - 5, 'attachments' => [$a['id']],
+    ]);
+    Attachment::reserve([$a['id']], (int)$user['id'], (int)$item['id']);
+
+    $done = ScheduledTopic::publishDue();
+    assertSame(1, $done['failed']);
+    assertTrue(Attachment::find((int)$a['id']) === null, 'файлы отменённой публикации удалены');
+});
+
+test('вложения: удаление сообщения уносит файлы в корзину, восстановление возвращает', function () {
+    [$topic, $reply] = attTopic(10);
+    $a = attMake(10, 'pic.png');
+    Attachment::bind([$a['id']], 10, (int)$topic['id'], (int)$reply['id']);
+    $rel = Attachment::fileRel((int)$a['id'], 'png');
+    assertTrue(FileDB::get($rel) !== null);
+
+    Post::delete((int)$topic['id'], (int)$reply['id']);
+    resetLocalSnapshots();
+    assertSame([], Attachment::forPost((int)$topic['id'], (int)$reply['id']));
+    assertTrue(Attachment::find((int)$a['id']) === null, 'запись удалена из живых');
+    assertTrue(FileDB::get($rel) === null, 'бинарник ушёл из живых');
+    $trashRel = 'trash/post_' . (int)$topic['id'] . '_' . (int)$reply['id'];
+    assertTrue(FileDB::get($trashRel . '/attachments.json') !== null, 'манифест в корзине');
+    assertTrue(FileDB::get($trashRel . '/attachments/' . (int)$a['id'] . '.png') !== null, 'бинарник в корзине');
+
+    $restored = Post::restore((int)$topic['id'], (int)$reply['id']);
+    assertTrue($restored !== null);
+    resetLocalSnapshots();
+    assertSame(1, count(Attachment::forPost((int)$topic['id'], (int)$reply['id'])));
+    assertTrue(Attachment::find((int)$a['id']) !== null);
+    assertTrue(FileDB::get($rel) !== null, 'бинарник вернулся');
+});
+
+test('вложения: окончательная уборка корзины удаляет файлы сообщения', function () {
+    [$topic, $reply] = attTopic(10);
+    $a = attMake(10, 'pic.png');
+    Attachment::bind([$a['id']], 10, (int)$topic['id'], (int)$reply['id']);
+    Post::delete((int)$topic['id'], (int)$reply['id']);
+    resetLocalSnapshots();
+
+    $trashRel = 'trash/post_' . (int)$topic['id'] . '_' . (int)$reply['id'];
+    touch(STORAGE_PATH . '/' . $trashRel, time() - 8 * 86400);
+    clearstatcache();
+    FileDB::gcTrash(true);
+
+    assertTrue(!is_dir(STORAGE_PATH . '/' . $trashRel), 'каталог корзины удалён');
+    assertTrue(FileDB::get(Attachment::fileRel((int)$a['id'], 'png')) === null);
+    assertTrue(Attachment::find((int)$a['id']) === null);
+    // восстановление после истечения срока невозможно
+    assertTrue(Post::restore((int)$topic['id'], (int)$reply['id']) === null);
+});
+
+test('вложения: удаление темы удаляет привязанные файлы', function () {
+    [$topic, $reply] = attTopic(10);
+    $a = attMake(10);
+    Attachment::bind([$a['id']], 10, (int)$topic['id'], (int)$reply['id']);
+
+    Attachment::deleteForTopic((int)$topic['id']);
+    assertTrue(Attachment::find((int)$a['id']) === null);
+    assertTrue(FileDB::get(Attachment::fileRel((int)$a['id'], 'txt')) === null);
+});
