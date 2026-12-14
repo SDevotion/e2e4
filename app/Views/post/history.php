@@ -14,6 +14,35 @@
     </div>
 </div>
 
+<?php
+// Привязанные вложения сообщения (текущие файлы; вложения не версионируются).
+$attItems = can('attachment.view')
+    ? array_map([\App\Models\Attachment::class, 'viewRow'], \App\Models\Attachment::forPost((int)$topic['id'], (int)$post['id']))
+    : [];
+?>
+<?php if ($attItems !== []): ?>
+    <section class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden mb-4">
+        <div class="p-4 border-b border-zinc-200">
+            <h2 class="text-sm/5 font-medium text-black/75"><i class="fa-solid fa-paperclip text-black/50" aria-hidden="true"></i> Вложения сообщения</h2>
+        </div>
+        <div class="p-4 flex flex-col gap-2">
+            <?php foreach ($attItems as $att): ?>
+                <div class="flex items-center gap-3 text-xs/5 text-black/75">
+                    <?php if ($att['is_image']): ?>
+                        <a href="<?= e($att['url']) ?>" target="_blank" rel="noopener">
+                            <img src="<?= e($att['thumb_url']) ?>" alt="<?= e($att['name']) ?>" class="max-h-24 rounded-md border border-zinc-200" loading="lazy">
+                        </a>
+                    <?php else: ?>
+                        <i class="fa-solid fa-file text-black/50" aria-hidden="true"></i>
+                    <?php endif; ?>
+                    <a class="hover:underline" href="<?= e($att['url']) ?>" target="_blank" rel="noopener"><?= e($att['name']) ?></a>
+                    <span class="text-black/50 whitespace-nowrap"><?= e($att['size_human']) ?></span>
+                </div>
+            <?php endforeach; ?>
+        </div>
+    </section>
+<?php endif; ?>
+
 <?php if ($revisions === []): ?>
     <div class="flex flex-col bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 w-full overflow-hidden not-last:mb-4">
         <span class="p-4 text-xs/5 text-black/75 text-center">Сохранённых версий пока нет — они появляются после правок сообщения.</span>
