@@ -80,6 +80,9 @@ $target     = $isPost ? \App\Models\Topic::find((int)$item['target_topic_id']) :
                     'pollEnabled' => !empty($item['poll']),
                 ]) ?>
             <?php endif; ?>
+            <?= \App\Core\View::partial('partials/attachment/button', [
+                'attachmentRecords' => \App\Models\Attachment::forScheduled((int)$item['id']),
+            ]) ?>
             <?= \App\Core\View::partial('partials/schedule/picker', [
                 'required'  => true,
                 'publishAt' => (int)$item['publish_at'],
