@@ -20,6 +20,10 @@ use App\Models\User;
  * веб-режиме (mod_php/CGI, до диспетчеризации) — жёсткий лимит, чтобы случайный
  * запрос не зависал на серии задач; CLI-воркер и FPM после ответа работают щедро.
  *
+ * v5.1: бюджет и для обслуживания (runMaintenance). На mod_php/CGI бэкап и
+ * неограниченная уборка корзины НЕ выполняются на случайном запросе — только
+ * CLI (bin/cron.php), FPM после ответа или явный forceRun из админки.
+ *
  * Совместимость с настоящим cron: bin/worker.php и bin/cron.php остаются
  * рабочими. Очередь защищена общим storage/queue/worker.lock, задачи
  * идемпотентны, Backup имеет собственный суточный маркер.
@@ -112,7 +116,7 @@ final class Cron
         }
 
         $error  = '';
-        $result = self::runJob($job, $fh, $error);
+        $result = self::runJob($job, $fh, $error, true);
         if ($error !== '') {
             return ['ok' => false, 'error' => $error, 'result' => $result];
         }
@@ -209,13 +213,13 @@ final class Cron
 
     // ---------- Исполнение ----------
 
-    private static function runJob(string $job, $fh, ?string &$error = null): array
+    private static function runJob(string $job, $fh, ?string &$error = null, bool $force = false): array
     {
         $started = microtime(true);
         $result  = [];
         $err     = '';
         try {
-            $result = $job === 'queue' ? self::runQueue() : self::runMaintenance();
+            $result = $job === 'queue' ? self::runQueue() : self::runMaintenance($force);
         } catch (\Throwable $e) {
             $err = $e->getMessage();
             error_log('[Cron] ' . $job . ': ' . $err);
@@ -329,14 +333,34 @@ final class Cron
     }
 
     /** @return array{purged: int} */
-    private static function runMaintenance(): array
+    private static function runMaintenance(bool $force = false): array
     {
+        // Бюджет и право на бэкап зависят от режима. Случайный веб-запрос на
+        // mod_php/CGI не должен тащить полный tar.gz хранилища и неограниченную
+        // уборку корзины: бэкап — только из CLI (bin/cron.php), FPM после ответа
+        // или явного forceRun из админки. На синхронном вебе — жёсткий бюджет.
+        if ($force) {
+            $budget = PHP_FLOAT_MAX;
+            $allowBackup = true;
+        } elseif (PHP_SAPI === 'cli') {
+            $budget = 30.0;
+            $allowBackup = true;
+        } elseif (self::canDefer()) {
+            $budget = 10.0;
+            $allowBackup = true;
+        } else {
+            $budget = 0.25;
+            $allowBackup = false;
+        }
+        $deadline = microtime(true) + $budget;
+
         StorageGC::run(true);
         FileDB::gcTmp(true);
 
         $trashDir = STORAGE_PATH . '/trash';
         $before   = is_dir($trashDir) ? (glob($trashDir . '/*', GLOB_ONLYDIR) ?: []) : [];
-        FileDB::gcTrash(true);
+        $trashBudget = $deadline - microtime(true);
+        FileDB::gcTrash(true, $trashBudget > 0 ? $trashBudget : 0.001);
         $after  = is_dir($trashDir) ? (glob($trashDir . '/*', GLOB_ONLYDIR) ?: []) : [];
         $purged = array_values(array_diff($before, $after));
         if ($purged !== []) {
@@ -352,10 +376,10 @@ final class Cron
             );
         }
 
-        Cache::gc(true);
-        Profiler::gc(true);
-        RateLimiter::gc(true);
-        Backup::maybeRun(true);
+        if (microtime(true) < $deadline) Cache::gc(true);
+        if (microtime(true) < $deadline) Profiler::gc(true);
+        if (microtime(true) < $deadline) RateLimiter::gc(true);
+        if ($allowBackup && microtime(true) < $deadline) Backup::maybeRun(true);
 
         return ['purged' => count($purged)];
     }

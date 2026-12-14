@@ -6,6 +6,8 @@ namespace App\Core;
 /**
  * Уборка осиротевших lock-сайдкаров.
  * v3: запускается из cron ($force=true); вероятностный триггер из запросов убран.
+ * v5.1: убирает и устаревшие сайдкары файлов, переведённых в пул блокировок
+ * (reads/views/ratelimit, users/{id}, posts/meta_{id}) — после обновления кода.
  */
 final class StorageGC
 {
@@ -35,7 +37,11 @@ final class StorageGC
 
             if ((int)@filemtime($lockPath) >= $cutoff) return;
             clearstatcache(true, $dataPath);
-            if (is_file($dataPath)) return;
+            // Живой сайдкар непooled-файла ещё используется — оставляем.
+            // Осиротевший (данные удалены) или устаревший (файл переведён в пул
+            // блокировок) сайдкар — убираем. TTL 7 суток + flock-гард дают grace
+            // на случай долгоживущих процессов старой версии при обновлении.
+            if (is_file($dataPath) && !FileDB::isPooledLock($dataPath)) return;
 
             $fh = @fopen($lockPath, 'c+');
             if ($fh === false) return;

@@ -63,19 +63,35 @@ final class FileDB
     // ---------- Блокировки ----------
 
     /**
-     * Массовые leaf-файлы блокируются из ограниченного пула (256), а не сайдкара
-     * рядом с данными (иначе 2 inode на файл): тела в корзине trash/…/body.md
-     * (.md), восстановимые .html-кэши (legacy) и весь cache/ (шарды кэша, кэш
-     * рендера). Тела сообщений теперь в журналах posts/bodies_*.jsonl — у них
-     * сайдкар .lock допустим (один журнал на чанк, а не на сообщение).
+     * Файл блокируется из пула (256), а не сайдкаром? Пул — для массовых leaf:
+     * .md/.html, весь cache/, а также leaf-данные reads/views/ratelimit, записи
+     * users/{id} и posts/meta_{id}. Их блокировки всегда внутренние (захватываются
+     * под блокировкой сущности либо автономно и не держатся при захвате других
+     * блокировок) → коллизии пула не создают циклов ожидания. Внешние блокировки
+     * (topics/{id}, users/index, шарды name/email, журналы posts/, queue, коллекции)
+     * остаются сайдкарами: они держатся при захвате других блокировок, и порядок
+     * блокировок должен различать сущности.
      */
-    private static function lockPathFor(string $file): string
+    public static function isPooledLock(string $file): bool
     {
-        // Массовые leaf-файлы (.md/.html) и весь cache/ (шарды кэша, кэш рендера)
-        // блокируются из ограниченного пула (256), а не сайдкаром рядом с данными:
-        // иначе 2 inode на каждый файл и раздувание cache/ служебными .lock.
         if (str_ends_with($file, '.md') || str_ends_with($file, '.html')
             || str_starts_with($file, STORAGE_PATH . '/cache/')) {
+            return true;
+        }
+        $root = STORAGE_PATH . '/';
+        if (!str_starts_with($file, $root)) return false;
+        $rel = substr($file, strlen($root));
+        if (str_starts_with($rel, 'reads/') || str_starts_with($rel, 'views/') || str_starts_with($rel, 'ratelimit/')) {
+            return true;
+        }
+        if (preg_match('#^users/\d+\.json$#', $rel) === 1) return true;
+        if (preg_match('#^posts/meta_\d+\.json$#', $rel) === 1) return true;
+        return false;
+    }
+
+    private static function lockPathFor(string $file): string
+    {
+        if (self::isPooledLock($file)) {
             return STORAGE_PATH . '/locks/' . substr(sha1($file), 0, 2) . '.lock';
         }
         return $file . '.lock';
@@ -559,13 +575,15 @@ final class FileDB
         return false;
     }
 
-    public static function gcTrash(bool $force = false): void
+    public static function gcTrash(bool $force = false, float $budgetSec = 0.0): void
     {
         if (!$force && random_int(1, 500) !== 1) return;
         $dir = STORAGE_PATH . '/trash';
         if (!is_dir($dir)) return;
         $cutoff = time() - 7 * 86400;
+        $deadline = $budgetSec > 0 ? microtime(true) + $budgetSec : 0.0;
         foreach (glob($dir . '/*', GLOB_ONLYDIR) ?: [] as $sub) {
+            if ($deadline > 0 && microtime(true) >= $deadline) break;
             if ((int)@filemtime($sub) < $cutoff) {
                 $rel = substr($sub, strlen(STORAGE_PATH) + 1);
                 try {
