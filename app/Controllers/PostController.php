@@ -5,6 +5,7 @@ namespace App\Controllers;
 
 use App\Core\Auth;
 use App\Core\Controller;
+use App\Core\Gate;
 use App\Core\Request;
 use App\Core\Session;
 use App\Models\Attachment;
@@ -89,8 +90,10 @@ final class PostController extends Controller
 
         // Снапшот прежнего текста при ЛЮБОЙ правке (и своей, и чужой) — для
         // истории и отката. Лог модерации ниже — только для чужих правок.
+        // Вложения снапшотим ДО применения правок — это состав архивируемой версии.
+        $attSnapshot = Attachment::snapshotForPost((int)$topicId, (int)$postId);
         $revision = ($body !== $oldBody)
-            ? ContentRevision::savePostBody((int)$topicId, (int)$postId, $oldBody, $actorId)
+            ? ContentRevision::savePostBody((int)$topicId, (int)$postId, $oldBody, $actorId, $attSnapshot)
             : null;
 
         Post::updateBody((int)$topicId, (int)$postId, $actorId, $body);
@@ -98,6 +101,25 @@ final class PostController extends Controller
         // Новые вложения из модалки привязываются к сообщению (свои черновики);
         // уже привязанные id из списка формы молча пропускаются.
         Attachment::bind(Request::postArray('attachment_ids'), Auth::id(), (int)$topicId, (int)$postId);
+
+        // Отложенное удаление прикреплённых файлов: крестик в модалке правки лишь
+        // помечает файл (attachment_remove_ids[]), реальное удаление — только здесь,
+        // при сохранении. Отмена правки ничего не удаляет. Право attachment.delete
+        // и принадлежность файла этому сообщению проверяются на сервере.
+        foreach (Request::postArray('attachment_remove_ids') as $removeId) {
+            $removeId = (int)$removeId;
+            if ($removeId <= 0) continue;
+            $att = Attachment::find($removeId);
+            if ($att === null || (int)$att['topic_id'] !== (int)$topicId || (int)$att['post_id'] !== (int)$postId) continue;
+            if (!Gate::allowsFor(Auth::user(), 'attachment.delete', (int)$att['user_id'])) continue;
+            Attachment::remove($removeId);
+            ModerationLog::record(
+                'attachment.delete',
+                'Вложение «' . $att['name'] . '» удалено из сообщения',
+                (int)$topicId,
+                ['attachment_id' => $removeId, 'post_id' => (int)$postId, 'owner_id' => (int)$att['user_id']]
+            );
+        }
 
         if ($audited) {
             $author = User::find($authorId);
@@ -176,7 +198,7 @@ final class PostController extends Controller
         $oldBody = (string)($post['body'] ?? '');
         // Снапшот текущего текста — чтобы откат был обратим (предыдущий текст остаётся в истории)
         if ($body !== $oldBody) {
-            ContentRevision::savePostBody((int)$topicId, (int)$postId, $oldBody, $actorId);
+            ContentRevision::savePostBody((int)$topicId, (int)$postId, $oldBody, $actorId, Attachment::snapshotForPost((int)$topicId, (int)$postId));
         }
         Post::updateBody((int)$topicId, (int)$postId, $actorId, $body);
         // Восстановленная версия «съедается»: иначе она дублировалась бы с текущим
