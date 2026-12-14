@@ -100,8 +100,20 @@ final class Gate
         $role = self::findRole((string)($user['role'] ?? ''));
         if ($role === null) return null;
         $def = self::definitions()[$permission] ?? null;
+        if ($def === null) return null;
+
         $value = $role['permissions'][$permission] ?? null;
-        if ($def === null || $value === null) return null;
+        if ($value === null) {
+            // Право из реестра ещё не записано в роль (обновление кода без
+            // миграции): admin — включено, остальные — выключено. Семантика
+            // та же, что у Installer::syncRolePermissions(); при первом
+            // сохранении роли ключ фиксируется в БД.
+            $isAdmin = (string)($role['name'] ?? '') === 'admin';
+            $value = $def['type'] === 'level'
+                ? ($isAdmin ? 'all' : 'none')
+                : $isAdmin;
+        }
+
         if ($def['type'] === 'level') {
             return is_string($value) && isset(self::LEVELS[$value]) ? $value : 'none';
         }
