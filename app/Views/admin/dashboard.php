@@ -33,6 +33,8 @@ $categories = [
              'description' => 'Поведение тем и сообщений: горячие темы и их параметры.'],
             ['url' => '/admin/posts', 'title' => 'Сообщения', 'icon' => 'fa-message', 'can' => 'admin.content',
              'description' => 'Максимальный размер сообщения и время для редактирования.'],
+            ['url' => '/admin/attachments', 'title' => 'Вложения', 'icon' => 'fa-paperclip', 'can' => 'admin.content',
+             'description' => 'Загрузка файлов: лимиты и форматы, миниатюры и размеры изображений.'],
         ],
     ],
     'users' => [
