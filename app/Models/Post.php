@@ -27,6 +27,8 @@ use App\Core\RenderCache;
  * версию журнала), поэтому восстановленное сообщение встаёт на своё место.
  * v7: rows() кэшируется между запросами (logSorted); pageOf/find — бинарный
  * поиск по отсортированным id; excerpt — через RenderCache (кэш превью ленты).
+ * v8: листинг корзины — через append-only индекс trash/post_index.jsonl
+ * (без glob по каталогам); ленивая миграция и реконсиляция с gcTrash.
  */
 final class Post
 {
@@ -52,6 +54,10 @@ final class Post
     private static function chunkOf(int $postId): int { return intdiv(max(1, $postId) - 1, self::BODY_CHUNK); }
     private static function bodiesChunk(int $topicId, int $chunk): string { return 'posts/bodies_' . $topicId . '_' . $chunk; }
     private static function trashDir(int $topicId, int $postId): string { return 'trash/post_' . $topicId . '_' . $postId; }
+
+    /** Append-only индекс корзины сообщений (листинг без glob по каталогам). */
+    private const TRASH_INDEX = 'trash/post_index';
+    private static function trashKey(int $topicId, int $postId): int { return ($topicId << 32) | $postId; }
 
     /** Сброс per-request мемоизации темы (метаданные + тела). */
     private static function forget(int $topicId): void
@@ -335,6 +341,7 @@ final class Post
             FileDB::logAppend(self::bodiesChunk($topicId, self::chunkOf($postId)), ['id' => $postId, 'body' => $body]);
             FileDB::logAppend(self::log($topicId), $row); // повторная запись снимает tombstone
             FileDB::deleteDir($rel);
+            FileDB::logAppend(self::TRASH_INDEX, ['id' => self::trashKey($topicId, $postId), 'deleted' => true]);
             self::forget($topicId);
             User::adjustCounters((int)$row['author_id'], 0, 1);
             return $row;
@@ -344,16 +351,46 @@ final class Post
     /** @return array<int, array> записи корзины сообщений, свежие сверху */
     public static function trashed(): array
     {
+        self::ensureTrashIndex();
         $out = [];
-        foreach (glob(STORAGE_PATH . '/trash/post_*', GLOB_ONLYDIR) ?: [] as $sub) {
-            $rel = substr($sub, strlen(STORAGE_PATH) + 1);
-            $raw = FileDB::get($rel . '/meta.json');
-            if ($raw === null) continue;
-            $m = json_decode($raw, true);
-            if (is_array($m) && isset($m['post_id'])) $out[] = $m;
+        foreach (FileDB::logRead(self::TRASH_INDEX) as $r) {
+            $tid = (int)($r['topic_id'] ?? 0);
+            $pid = (int)($r['post_id'] ?? 0);
+            if ($tid <= 0 || $pid <= 0) continue;
+            // Каталог мог быть вычищен gcTrash (7 дней) — снимаем запись с индекса.
+            if (!is_dir(STORAGE_PATH . '/trash/post_' . $tid . '_' . $pid)) {
+                FileDB::logAppend(self::TRASH_INDEX, ['id' => self::trashKey($tid, $pid), 'deleted' => true]);
+                continue;
+            }
+            unset($r['id']);
+            $out[] = $r;
         }
         usort($out, static fn (array $a, array $b): int => (int)($b['deleted_at'] ?? 0) <=> (int)($a['deleted_at'] ?? 0));
         return $out;
+    }
+
+    /**
+     * Ленивая миграция индекса корзины: для установок, где корзина существовала
+     * до журнала, один раз собираем индекс из каталогов trash/post_*. Маркер
+     * отдельно от файла журнала: новая запись могла создать журнал раньше
+     * миграции; last-wins по ключу дедуплицирует повторные строки.
+     */
+    private static function ensureTrashIndex(): void
+    {
+        $marker = STORAGE_PATH . '/trash/.index_migrated';
+        if (is_file($marker)) return;
+        FileDB::withLock(self::TRASH_INDEX . '.jsonl', static function () use ($marker): void {
+            if (is_file($marker)) return;
+            foreach (glob(STORAGE_PATH . '/trash/post_*', GLOB_ONLYDIR) ?: [] as $sub) {
+                $rel = substr($sub, strlen(STORAGE_PATH) + 1);
+                $raw = FileDB::get($rel . '/meta.json');
+                if ($raw === null) continue;
+                $m = json_decode($raw, true);
+                if (!is_array($m) || !isset($m['post_id'], $m['topic_id'])) continue;
+                FileDB::logAppend(self::TRASH_INDEX, ['id' => self::trashKey((int)$m['topic_id'], (int)$m['post_id'])] + $m);
+            }
+            FileDB::put('trash/.index_migrated', '1', false);
+        });
     }
 
     /** Перенос тела в корзину + снапшот метаданных для восстановления и UI. */
@@ -368,7 +405,7 @@ final class Post
         [$actorId, $actorName] = ModerationLog::actor();
         $topic = Topic::find($topicId);
         $author = User::find((int)$row['author_id']);
-        FileDB::put($rel . '/meta.json', json_encode([
+        $meta = [
             'row'         => $row,
             'topic_id'    => $topicId,
             'post_id'     => $postId,
@@ -378,7 +415,10 @@ final class Post
             'actor_id'    => $actorId,
             'actor_name'  => $actorName,
             'excerpt'     => mb_substr($body, 0, 200),
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        ];
+        FileDB::put($rel . '/meta.json', json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        // Индекс корзины: одна append-строка на удаление (листинг читает журнал).
+        FileDB::logAppend(self::TRASH_INDEX, ['id' => self::trashKey($topicId, $postId)] + $meta);
     }
 
     public static function count(int $topicId): int
