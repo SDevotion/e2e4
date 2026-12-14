@@ -9,6 +9,11 @@ declare(strict_types=1);
  *
  * Bulk-запись (без fsync и без bcrypt на каждую сущность). Живое storage не
  * изменяется (защита + явный --allow-live).
+ *
+ * v5.1: тела пишутся в чанковые журналы posts/bodies_{id}_{chunk}.jsonl (а не в
+ * отдельные .md на каждое сообщение), темы/индекс содержат денормализованные
+ * поля last_post_* — раскладка соответствует приложению, бенч честный, файлов
+ * умеренное количество.
  */
 
 if (PHP_SAPI !== 'cli') { http_response_code(403); exit("CLI only\n"); }
@@ -109,8 +114,11 @@ for ($i = 1; $i <= $N_TOPICS; $i++) {
     $lastAuthor = $author;
     $pinned = ($i % 50 === 0);
 
-    FileDB::ensureDir(STORAGE_PATH . '/posts/topic_' . $id);
+    // Тела — в чанковых журналах posts/bodies_{id}_{chunk}.jsonl (раскладка
+    // v3.7+), а не в отдельных .md на каждое сообщение: умеренное число файлов
+    // и честный бенч (Post::bodyGet читает именно чанки).
     $journal = '';
+    $bodyChunks = [];
     for ($p = 1; $p <= $count; $p++) {
         $a = $userIds[array_rand($userIds)];
         $lastAuthor = $a;
@@ -118,25 +126,33 @@ for ($i = 1; $i <= $N_TOPICS; $i++) {
             ['id' => $p, 'topic_id' => $id, 'author_id' => $a, 'created_at' => $created + $p * 30],
             JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
         ) . "\n";
-        FileDB::atomicWrite(
-            STORAGE_PATH . '/posts/topic_' . $id . '/' . $p . '.md',
-            "Сообщение #$p в теме #$id.\n\nТекст для бенчмарка: **markdown**, `code`, список.\n\n- пункт один\n- пункт два\n",
-            false
-        );
+        $chunk = intdiv($p - 1, \App\Models\Post::BODY_CHUNK);
+        $bodyChunks[$chunk] = ($bodyChunks[$chunk] ?? '') . json_encode(
+            ['id' => $p, 'body' => "Сообщение #$p в теме #$id.\n\nТекст для бенчмарка: **markdown**, `code`, список.\n\n- пункт один\n- пункт два\n"],
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+        ) . "\n";
     }
     FileDB::put('posts/topic_' . $id . '.jsonl', $journal, false);
+    foreach ($bodyChunks as $chunk => $rows) {
+        FileDB::put('posts/bodies_' . $id . '_' . $chunk . '.jsonl', $rows, false);
+    }
     FileDB::put('posts/meta_' . $id . '.json', json_encode(['next_id' => $count]), false);
 
+    $lastPage = intdiv(max(0, $count - 1), \App\Core\Paginator::PER_PAGE) + 1;
     FileDB::put('topics/' . $id . '.json', json_encode([
         'id' => $id, 'section_id' => $sid, 'author_id' => $author,
         'title' => 'Бенч-тема #' . $id . ' о производительности файловой БД',
         'created_at' => $created, 'last_post_at' => $lastAt, 'last_post_user_id' => $lastAuthor,
         'posts_count' => $count, 'last_post_id' => $count, 'is_pinned' => $pinned, 'is_closed' => false,
+        'recent_posts' => [], 'hot_until' => 0,
+        // Денормализация v5: лента строит карточку без чтения журнала постов.
+        'last_post_author_id' => $lastAuthor, 'last_post_created_at' => $lastAt, 'last_post_page' => $lastPage,
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), false);
 
     $indexRows[$sid] = ($indexRows[$sid] ?? '') . json_encode([
         'id' => $id, 'last_post_at' => $lastAt, 'is_pinned' => $pinned,
-        'posts_count' => $count, 'last_post_id' => $count,
+        'posts_count' => $count, 'last_post_id' => $count, 'hot_until' => 0,
+        'last_post_author_id' => $lastAuthor, 'last_post_created_at' => $lastAt, 'last_post_page' => $lastPage,
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
 
     if ($i % 2 === 0) $readsMap[$id] = $count;
