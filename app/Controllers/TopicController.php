@@ -9,6 +9,7 @@ use App\Core\Paginator;
 use App\Core\Request;
 use App\Core\Session;
 use App\Core\ViewCounter;
+use App\Models\Attachment;
 use App\Models\Category;
 use App\Models\ModerationLog;
 use App\Models\Poll;
@@ -211,6 +212,9 @@ final class TopicController extends Controller
         $post = Post::create((int)$topic['id'], Auth::id(), $body);
         Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
 
+        // Вложения из модалки: свои черновики привязываются к первому сообщению.
+        Attachment::bind(Request::postArray('attachment_ids'), Auth::id(), (int)$topic['id'], (int)$post['id']);
+
         if ($pollData !== null) {
             $poll = Poll::create((int)$topic['id'], Auth::id(), $pollData);
             ModerationLog::record(
@@ -310,6 +314,9 @@ final class TopicController extends Controller
         $post = Post::create((int)$topic['id'], Auth::id(), $body);
         Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
 
+        // Вложения из модалки: свои черновики привязываются к ответу.
+        Attachment::bind(Request::postArray('attachment_ids'), Auth::id(), (int)$topic['id'], (int)$post['id']);
+
         Session::flash('success', 'Сообщение добавлено.');
         redirect(topic_url((int)$topic['id'], Post::pages((int)$topic['id']), 'post-' . (int)$post['id']));
     }
@@ -367,6 +374,7 @@ final class TopicController extends Controller
 
         $section = Section::find((int)$topic['section_id']);
         Topic::delete((int)$id);
+        Attachment::deleteForTopic((int)$id);
 
         $actor = Auth::user();
         ModerationLog::add(
