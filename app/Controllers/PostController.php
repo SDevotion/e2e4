@@ -88,37 +88,46 @@ final class PostController extends Controller
         $oldBody  = (string)($post['body'] ?? '');
         $audited  = $actorId !== $authorId || self::LOG_OWN_EDITS;
 
-        // Снапшот прежнего текста при ЛЮБОЙ правке (и своей, и чужой) — для
-        // истории и отката. Лог модерации ниже — только для чужих правок.
-        // Вложения снапшотим ДО применения правок — это состав архивируемой версии.
+        // Снапшот вложений ДО применения правок — это состав архивируемой версии.
         $attSnapshot = Attachment::snapshotForPost((int)$topicId, (int)$postId);
-        $revision = ($body !== $oldBody)
-            ? ContentRevision::savePostBody((int)$topicId, (int)$postId, $oldBody, $actorId, $attSnapshot)
-            : null;
 
-        Post::updateBody((int)$topicId, (int)$postId, $actorId, $body);
+        // Все изменения тела и вложений — атомарно: если что-то падает, ревизия
+        // НЕ создаётся (иначе история показала бы текст без соответствующих вложений).
+        $revision = null;
+        try {
+            Post::updateBody((int)$topicId, (int)$postId, $actorId, $body);
 
-        // Новые вложения из модалки привязываются к сообщению (свои черновики);
-        // уже привязанные id из списка формы молча пропускаются.
-        Attachment::bind(Request::postArray('attachment_ids'), Auth::id(), (int)$topicId, (int)$postId);
+            // Новые вложения из модалки привязываются к сообщению (свои черновики);
+            // уже привязанные id из списка формы молча пропускаются.
+            Attachment::bind(Request::postArray('attachment_ids'), Auth::id(), (int)$topicId, (int)$postId);
 
-        // Отложенное удаление прикреплённых файлов: крестик в модалке правки лишь
-        // помечает файл (attachment_remove_ids[]), реальное удаление — только здесь,
-        // при сохранении. Отмена правки ничего не удаляет. Право attachment.delete
-        // и принадлежность файла этому сообщению проверяются на сервере.
-        foreach (Request::postArray('attachment_remove_ids') as $removeId) {
-            $removeId = (int)$removeId;
-            if ($removeId <= 0) continue;
-            $att = Attachment::find($removeId);
-            if ($att === null || (int)$att['topic_id'] !== (int)$topicId || (int)$att['post_id'] !== (int)$postId) continue;
-            if (!Gate::allowsFor(Auth::user(), 'attachment.delete', (int)$att['user_id'])) continue;
-            Attachment::remove($removeId);
-            ModerationLog::record(
-                'attachment.delete',
-                'Вложение «' . $att['name'] . '» удалено из сообщения',
-                (int)$topicId,
-                ['attachment_id' => $removeId, 'post_id' => (int)$postId, 'owner_id' => (int)$att['user_id']]
-            );
+            // Отложенное удаление прикреплённых файлов: крестик в модалке правки лишь
+            // помечает файл (attachment_remove_ids[]), реальное удаление — только здесь,
+            // при сохранении. Отмена правки ничего не удаляет. Право attachment.delete
+            // и принадлежность файла этому сообщению проверяются на сервере.
+            foreach (Request::postArray('attachment_remove_ids') as $rawRemoveId) {
+                $removeId = (int)$rawRemoveId;
+                if ($removeId <= 0) continue;
+                $att = Attachment::find($removeId);
+                if ($att === null || (int)$att['topic_id'] !== (int)$topicId || (int)$att['post_id'] !== (int)$postId) continue;
+                if (!Gate::allowsFor(Auth::user(), 'attachment.delete', (int)$att['user_id'])) continue;
+                Attachment::remove($removeId);
+                ModerationLog::record(
+                    'attachment.delete',
+                    'Вложение «' . $att['name'] . '» удалено из сообщения',
+                    (int)$topicId,
+                    ['attachment_id' => $removeId, 'post_id' => (int)$postId, 'owner_id' => (int)$att['user_id']]
+                );
+            }
+
+            // Ревизия создаётся ТОЛЬКО после успешного применения всех изменений.
+            if ($body !== $oldBody) {
+                $revision = ContentRevision::savePostBody((int)$topicId, (int)$postId, $oldBody, $actorId, $attSnapshot);
+            }
+        } catch (\Throwable $e) {
+            error_log('[PostController::update] ' . $e->getMessage());
+            Session::flash('error', 'Не удалось сохранить изменения: ' . $e->getMessage());
+            redirect($editUrl);
         }
 
         if ($audited) {

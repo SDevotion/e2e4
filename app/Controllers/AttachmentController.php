@@ -106,11 +106,16 @@ final class AttachmentController extends Controller
         if ($raw === null) $this->abort(404, 'Файл вложения отсутствует.');
 
         $isImage = !empty($a['is_image']);
+        $len = strlen($raw);
         if (!headers_sent()) {
             header('Content-Type: ' . ($isImage ? Attachment::mime($a) : 'application/octet-stream'));
             header('X-Content-Type-Options: nosniff');
-            header('Content-Length: ' . strlen($raw));
+            header('Accept-Ranges: bytes');
+            header('Content-Length: ' . $len);
+            // filename* (RFC 5987, UTF-8) + ASCII-fallback для старых клиентов.
+            $asciiName = preg_replace('/[^A-Za-z0-9._-]/', '_', (string)$a['name']) ?: 'file';
             header('Content-Disposition: ' . ($isImage ? 'inline' : 'attachment')
+                . '; filename="' . $asciiName . '"'
                 . "; filename*=UTF-8''" . rawurlencode((string)$a['name']));
             header('Cache-Control: private, max-age=86400');
         }
