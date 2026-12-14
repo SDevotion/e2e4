@@ -18,7 +18,16 @@ if (empty($attSettings['enabled'])) return;
 // Форма правки сообщения передаёт уже прикреплённые файлы + черновики,
 // форма отложенной публикации — файлы, закреплённые за записью планировщика.
 $attRecords = $attachmentRecords ?? \App\Models\Attachment::forUser(auth_id());
-$attDrafts = array_map([\App\Models\Attachment::class, 'viewRow'], $attRecords);
+// bound — файл уже привязан к опубликованному сообщению (форма правки): его
+// удаление откладывается до сохранения формы. can_delete — право убрать файл.
+$attHasBound = false;
+$attDrafts = array_map(static function (array $r) use (&$attHasBound): array {
+    $row = \App\Models\Attachment::viewRow($r);
+    $row['bound'] = (int)$r['post_id'] > 0;
+    $row['can_delete'] = $row['bound'] ? can_for('attachment.delete', (int)$r['user_id']) : true;
+    if ($row['bound']) $attHasBound = true;
+    return $row;
+}, $attRecords);
 $attLimits = \App\Models\Attachment::jsLimits();
 $attJsonFlags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
 ?>
@@ -58,6 +67,7 @@ $attJsonFlags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
 
         <p class="px-4 pb-2 text-xs/5 text-black/50" data-attachment-empty<?= $attDrafts !== [] ? ' hidden' : '' ?>>Загруженных файлов пока нет.</p>
         <div data-attachment-list></div>
+        <p class="px-4 pb-2 text-xs/5 text-black/50" data-attachment-note<?= $attHasBound ? '' : ' hidden' ?>>Удаление прикреплённых файлов применится только после сохранения сообщения. Отмена правки ничего не удаляет.</p>
         <p class="alert alert--error" data-attachment-error hidden></p>
     </div>
 
@@ -72,3 +82,4 @@ $attJsonFlags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
         <input type="hidden" name="attachment_ids[]" value="<?= (int)$att['id'] ?>">
     <?php endforeach; ?>
 </div>
+<div data-attachment-remove-inputs hidden></div>
