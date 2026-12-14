@@ -14,10 +14,11 @@ if (!can('attachment.upload')) return;
 $attSettings = \App\Models\Settings::attachments();
 if (empty($attSettings['enabled'])) return;
 
-$attDrafts = array_map(
-    [\App\Models\Attachment::class, 'viewRow'],
-    \App\Models\Attachment::forUser(auth_id())
-);
+// Список инициализации: по умолчанию — свободные черновики пользователя.
+// Форма правки сообщения передаёт уже прикреплённые файлы + черновики,
+// форма отложенной публикации — файлы, закреплённые за записью планировщика.
+$attRecords = $attachmentRecords ?? \App\Models\Attachment::forUser(auth_id());
+$attDrafts = array_map([\App\Models\Attachment::class, 'viewRow'], $attRecords);
 $attLimits = \App\Models\Attachment::jsLimits();
 $attJsonFlags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
 ?>
