@@ -415,9 +415,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // ---- Вложения ----
     // Модалка внутри формы (composer/ответ): файлы загружаются сразу
     // (fetch /attachment/upload), их id живут скрытыми attachment_ids[]
-    // и уезжают на сервер вместе с сообщением. Крестик удаляет файл (черновик),
-    // «Вставить» добавляет markdown картинки (миниатюра со ссылкой на оригинал)
-    // в редактор формы. Ограничения проверяются здесь и повторно на сервере.
+    // и уезжают на сервер вместе с сообщением. Крестик удаляет черновик сразу,
+    // а привязанный к сообщению файл лишь помечает на удаление (применится при
+    // сохранении формы). «Вставить» добавляет markdown картинки в редактор.
     document.querySelectorAll('[data-attachment-modal]').forEach((modal) => {
         const form = modal.closest('form');
         if (!form) return;
@@ -429,6 +429,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const fileInput = modal.querySelector('[data-attachment-file]');
         const errorBox  = modal.querySelector('[data-attachment-error]');
         const emptyNote = modal.querySelector('[data-attachment-empty]');
+        const note      = modal.querySelector('[data-attachment-note]');
+        const removeInputs = form.querySelector('[data-attachment-remove-inputs]');
         if (!open || !inputs || !list || !drop || !fileInput) return;
 
         let limits = {};
@@ -438,6 +440,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const uploadUrl  = modal.getAttribute('data-upload-url') || '';
         const deleteBase = modal.getAttribute('data-delete-url') || '';
         let busy = false;
+        // Отложенное удаление привязанных файлов (форма правки): id копятся здесь
+        // и уезжают скрытыми attachment_remove_ids[] — сервер удалит их при сохранении.
+        let removeIds = [];
 
         const token = () => {
             const input = form.querySelector('input[name="_token"]');
@@ -463,6 +468,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 hidden.value = String(item.id);
                 inputs.appendChild(hidden);
             });
+            if (removeInputs) {
+                removeInputs.innerHTML = '';
+                removeIds.forEach((id) => {
+                    const hidden = document.createElement('input');
+                    hidden.type = 'hidden';
+                    hidden.name = 'attachment_remove_ids[]';
+                    hidden.value = String(id);
+                    removeInputs.appendChild(hidden);
+                });
+            }
             if (label) label.textContent = items.length ? 'Вложения (' + items.length + ')' : 'Вложения';
             if (emptyNote) emptyNote.hidden = items.length > 0;
         };
@@ -484,6 +499,15 @@ document.addEventListener('DOMContentLoaded', () => {
         };
 
         const removeItem = (item) => {
+            // Привязанный к сообщению файл не удаляем сразу: помечаем на удаление,
+            // которое применится только при сохранении формы (отмена — без потерь).
+            if (item.bound) {
+                if (removeIds.indexOf(item.id) === -1) removeIds.push(item.id);
+                items = items.filter((other) => other.id !== item.id);
+                if (note) note.hidden = false;
+                render();
+                return;
+            }
             const body = new FormData();
             body.append('_token', token());
             fetch(deleteBase + '/' + item.id + '/delete', {
@@ -531,13 +555,15 @@ document.addEventListener('DOMContentLoaded', () => {
                     row.appendChild(insert);
                 }
 
-                const remove = document.createElement('button');
-                remove.type = 'button';
-                remove.className = 'rounded-full border border-zinc-200 cursor-pointer text-xs/5 text-black/75 min-h-7 min-w-7 hover:border-yellow-500' + (item.is_image ? '' : ' ml-auto');
-                remove.setAttribute('aria-label', 'Удалить');
-                remove.textContent = '✕';
-                remove.addEventListener('click', () => removeItem(item));
-                row.appendChild(remove);
+                if (item.can_delete !== false) {
+                    const remove = document.createElement('button');
+                    remove.type = 'button';
+                    remove.className = 'rounded-full border border-zinc-200 cursor-pointer text-xs/5 text-black/75 min-h-7 min-w-7 hover:border-yellow-500' + (item.is_image ? '' : ' ml-auto');
+                    remove.setAttribute('aria-label', 'Удалить');
+                    remove.textContent = '✕';
+                    remove.addEventListener('click', () => removeItem(item));
+                    row.appendChild(remove);
+                }
 
                 list.appendChild(row);
             });
@@ -597,7 +623,10 @@ document.addEventListener('DOMContentLoaded', () => {
                         showError(data && data.errors ? data.errors.join(' ') : 'Не удалось загрузить файл «' + file.name + '».');
                         continue;
                     }
-                    items.push(data.attachment);
+                    const uploaded = data.attachment;
+                    uploaded.bound = false;
+                    uploaded.can_delete = true;
+                    items.push(uploaded);
                     render();
                 }
             } finally {
