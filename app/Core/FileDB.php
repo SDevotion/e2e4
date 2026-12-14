@@ -86,6 +86,12 @@ final class FileDB
         }
         if (preg_match('#^users/\d+\.json$#', $rel) === 1) return true;
         if (preg_match('#^posts/meta_\d+\.json$#', $rel) === 1) return true;
+        // Журналы тем и тел: блокировки всегда внутренние (под блокировкой темы
+        // либо из воркера compactLog под сырым worker.lock). Вложенные захваты
+        // под ними — только сайдкары очереди (scheduleCompact) и пул кэша (leaf),
+        // которые сами не ждут журналы posts/ → циклов ожидания не образуют.
+        if (preg_match('#^posts/topic_\d+\.jsonl$#', $rel) === 1) return true;
+        if (preg_match('#^posts/bodies_\d+(_\d+)?\.jsonl$#', $rel) === 1) return true;
         return false;
     }
 
