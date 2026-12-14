@@ -203,3 +203,44 @@ test('вложения: удаление темы удаляет привяза�
     assertTrue(Attachment::find((int)$a['id']) === null);
     assertTrue(FileDB::get(Attachment::fileRel((int)$a['id'], 'txt')) === null);
 });
+
+test('вложения: gc убирает устаревшие черновики и сирот, бережёт живые и закреплённые', function () {
+    [$topic, $reply] = attTopic(10);
+    $old = time() - 30 * 86400;
+
+    $liveBound = attMake(10, 'live.txt');                 // привязан к живому сообщению — остаться
+    Attachment::bind([$liveBound['id']], 10, (int)$topic['id'], (int)$reply['id']);
+    $freshDraft = attMake(10, 'fresh.txt');               // свежий черновик — остаться
+    $staleDraft = attMake(10, 'stale.txt', 64, $old);     // устаревший черновик — удалить
+
+    $orphanBound = attMake(10, 'orphan.txt');             // привязан к несуществующему сообщению — удалить
+    $rec = Attachment::find((int)$orphanBound['id']);
+    $rec['topic_id'] = 999; $rec['post_id'] = 999;
+    FileDB::recordPut('attachments', (int)$orphanBound['id'], $rec);
+
+    $user = User::create('author', 'a@example.com', 'secret123');
+    $pendingItem = ScheduledTopic::create([
+        'section_id' => 1, 'author_id' => (int)$user['id'], 'author_name' => 'author',
+        'title' => 'T', 'body' => 'B', 'publish_at' => time() + 3600,
+    ]);
+    $reservedLive = attMake((int)$user['id'], 'reserved-live.txt', 64, $old); // закреплён за pending — остаться
+    Attachment::reserve([$reservedLive['id']], (int)$user['id'], (int)$pendingItem['id']);
+    $reservedOrphan = attMake(10, 'reserved-orphan.txt', 64, $old);           // закреплён за несуществующей записью — удалить
+    Attachment::reserve([$reservedOrphan['id']], 10, 424242);
+
+    Attachment::gc(true);
+    resetLocalSnapshots();
+
+    assertTrue(Attachment::find((int)$liveBound['id']) !== null, 'живая привязка сохранена');
+    assertTrue(Attachment::find((int)$freshDraft['id']) !== null, 'свежий черновик сохранён');
+    assertTrue(Attachment::find((int)$reservedLive['id']) !== null, 'закреплённый за pending сохранён');
+    assertTrue(Attachment::find((int)$staleDraft['id']) === null, 'устаревший черновик удалён');
+    assertTrue(Attachment::find((int)$orphanBound['id']) === null, 'сирота привязки удалён');
+    assertTrue(Attachment::find((int)$reservedOrphan['id']) === null, 'сирота закрепления удалён');
+});
+
+test('вложения: категория бэкапа attachments включена по умолчанию', function () {
+    assertTrue(array_key_exists('attachments', \App\Models\Settings::BACKUP_CATEGORIES));
+    $backup = \App\Models\Settings::backup();
+    assertTrue(!empty($backup['include']['attachments']), 'вложения входят в копию по умолчанию');
+});
