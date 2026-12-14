@@ -97,7 +97,9 @@ final class Attachment
     public static function formatSize(int $bytes): string
     {
         if ($bytes >= 1048576) {
-            return rtrim(rtrim(number_format($bytes / 1048576, 1, '.', ''), '0'), '.') . ' МБ';
+            $mb = number_format($bytes / 1048576, 1, ',', '');
+            // Убираем «,0» для целых мегабайт: «5,0 МБ» → «5 МБ»
+            return rtrim(rtrim($mb, '0'), ',') . ' МБ';
         }
         return max(1, (int)round($bytes / 1024)) . ' КБ';
     }
@@ -108,6 +110,7 @@ final class Attachment
         return [
             'id'         => (int)$a['id'],
             'name'       => (string)$a['name'],
+            'ext'        => (string)($a['ext'] ?? ''),
             'size'       => (int)$a['size'],
             'size_human' => self::formatSize((int)$a['size']),
             'is_image'   => !empty($a['is_image']),
@@ -153,14 +156,16 @@ final class Attachment
     /**
      * Вложения под сообщением: все, кроме вставленных в текст — вставка
      * определяется по URL /attachment/{id} (и /thumb) в теле сообщения.
+     * @param string|null $body если передано — не читаем журнал тел повторно
+     *                          (оптимизация: рендер страницы уже имеет тело).
      * @return array<int, array> строки viewRow()
      */
-    public static function panelForPost(int $topicId, int $postId): array
+    public static function panelForPost(int $topicId, int $postId, ?string $body = null): array
     {
         $items = self::forPost($topicId, $postId);
         if ($items === []) return [];
 
-        $body = Post::bodyGet($topicId, $postId) ?? '';
+        if ($body === null) $body = Post::bodyGet($topicId, $postId) ?? '';
         $out = [];
         foreach ($items as $a) {
             $id = (int)$a['id'];
@@ -483,9 +488,15 @@ final class Attachment
     public static function gcDrafts(int $userId): void
     {
         $cutoff = time() - self::DRAFT_TTL;
+        $removed = false;
         foreach (self::forUser($userId) as $a) {
-            if ((int)$a['created_at'] < $cutoff) self::remove((int)$a['id']);
+            if ((int)$a['created_at'] < $cutoff) {
+                self::remove((int)$a['id']);
+                $removed = true;
+            }
         }
+        // Компакция журнала черновиков: убираем tombstone от удалённых записей.
+        if ($removed) FileDB::compactLog(self::drafts($userId));
     }
 
     /**
@@ -503,9 +514,15 @@ final class Attachment
         if (!$force && random_int(1, 500) !== 1) return 0;
         $cutoff = time() - self::DRAFT_TTL;
         $removed = 0;
-        FileDB::walkIncremental('cron/gc_attach_state', static function (string $path) use ($cutoff, &$removed): void {
+        $compactSet = [];
+        // Обходим ТОЛЬКО каталог attachments/ — не всё хранилище.
+        $attachRoot = STORAGE_PATH . '/attachments';
+        if (!is_dir($attachRoot)) return 0;
+        FileDB::walkIncremental('cron/gc_attach_state', static function (string $path) use ($cutoff, &$removed, &$compactSet, $attachRoot): void {
+            // walkIncremental обходит всё хранилище; пропускаем файлы вне attachments/
+            if (strpos($path, $attachRoot . '/') !== 0) return;
             $rel = substr($path, strlen(STORAGE_PATH) + 1);
-            // Только записи attachments/{id}.json: не журналы (*.jsonl) и не бинарники files/.
+            // Только записи attachments/{id}.json: не журналы (*.jsonl), не meta.json, не бинарники files/.
             if (preg_match('/^attachments\/(\d+)\.json$/', $rel, $m) !== 1) return;
             $id = (int)$m[1];
             $a = self::find($id);
@@ -513,17 +530,35 @@ final class Attachment
 
             $postId = (int)$a['post_id'];
             if ($postId > 0) {
-                if (Post::find((int)$a['topic_id'], $postId) === null) { self::remove($id); $removed++; }
+                if (Post::find((int)$a['topic_id'], $postId) === null) {
+                    self::remove($id);
+                    $removed++;
+                    $compactSet['post_' . $a['topic_id'] . '_' . $postId] = true;
+                    $compactSet['topic_' . $a['topic_id']] = true;
+                }
                 return;
             }
             $schedId = (int)($a['scheduled_id'] ?? 0);
             if ($schedId > 0) {
                 $item = ScheduledTopic::find($schedId);
-                if ($item === null || ($item['status'] ?? '') !== 'pending') { self::remove($id); $removed++; }
+                if ($item === null || ($item['status'] ?? '') !== 'pending') {
+                    self::remove($id);
+                    $removed++;
+                    $compactSet['scheduled_' . $schedId] = true;
+                }
                 return;
             }
-            if ((int)$a['created_at'] < $cutoff) { self::remove($id); $removed++; }
+            if ((int)$a['created_at'] < $cutoff) {
+                self::remove($id);
+                $removed++;
+                $compactSet['drafts_' . $a['user_id']] = true;
+            }
         }, 0.2);
+
+        // Компакция затронутых журналов: убираем накопленные tombstone.
+        foreach (array_keys($compactSet) as $journalSuffix) {
+            FileDB::compactLog('attachments/' . $journalSuffix);
+        }
         return $removed;
     }
 
