@@ -978,7 +978,7 @@ final class FileDB
         }
     }
 
-    private static function logSorted(string $name, ?callable $comparator, string $sortTag): array
+    public static function logSorted(string $name, ?callable $comparator, string $sortTag): array
     {
         $file = self::path($name . '.jsonl');
         $version = Cache::fileVersion($file);
