@@ -471,6 +471,45 @@ final class Attachment
     }
 
     /**
+     * Плановая уборка вложений (псевдо-cron / bin/cron.php, группа «Обслуживание»).
+     * Инкрементальный обход записей attachments/{id}.json с курсором и бюджетом:
+     *  - осиротевшие привязки (post_id > 0, сообщение исчезло без корзины);
+     *  - осиротевшие закрепления (scheduled_id > 0, запись планировщика исчезла
+     *    или уже не pending);
+     *  - устаревшие свободные черновики (старше DRAFT_TTL).
+     * Закреплённые за ожидающей публикацией и живые привязанные файлы не трогаются.
+     * Бинарники удалённых сообщений лежат в trash/ и убираются FileDB::gcTrash.
+     */
+    public static function gc(bool $force = false): int
+    {
+        if (!$force && random_int(1, 500) !== 1) return 0;
+        $cutoff = time() - self::DRAFT_TTL;
+        $removed = 0;
+        FileDB::walkIncremental('cron/gc_attach_state', static function (string $path) use ($cutoff, &$removed): void {
+            $rel = substr($path, strlen(STORAGE_PATH) + 1);
+            // Только записи attachments/{id}.json: не журналы (*.jsonl) и не бинарники files/.
+            if (preg_match('/^attachments\/(\d+)\.json$/', $rel, $m) !== 1) return;
+            $id = (int)$m[1];
+            $a = self::find($id);
+            if ($a === null) return;
+
+            $postId = (int)$a['post_id'];
+            if ($postId > 0) {
+                if (Post::find((int)$a['topic_id'], $postId) === null) { self::remove($id); $removed++; }
+                return;
+            }
+            $schedId = (int)($a['scheduled_id'] ?? 0);
+            if ($schedId > 0) {
+                $item = ScheduledTopic::find($schedId);
+                if ($item === null || ($item['status'] ?? '') !== 'pending') { self::remove($id); $removed++; }
+                return;
+            }
+            if ((int)$a['created_at'] < $cutoff) { self::remove($id); $removed++; }
+        }, 0.2);
+        return $removed;
+    }
+
+    /**
      * Обработка изображения: уменьшение до рамки resize_* (если больше
      * image_max_*) и миниатюра-кроп thumb_*. Без GD оригинал сохраняется как есть.
      * $raw/$width/$height обновляются при успешном уменьшении; возвращается
