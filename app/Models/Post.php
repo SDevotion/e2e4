@@ -25,6 +25,8 @@ use App\Core\RenderCache;
  * v6: удаление — мягкое: тело уезжает в trash/post_{topic}_{post}/ (7 дней),
  * восстановление возвращает его в журнал. page() сортирует по id (кэш на
  * версию журнала), поэтому восстановленное сообщение встаёт на своё место.
+ * v7: rows() кэшируется между запросами (logSorted); pageOf/find — бинарный
+ * поиск по отсортированным id; excerpt — через RenderCache (кэш превью ленты).
  */
 final class Post
 {
@@ -104,8 +106,13 @@ final class Post
     public static function rows(int $topicId): array
     {
         if (isset(self::$sorted[$topicId])) return self::$sorted[$topicId];
-        $rows = FileDB::logRead(self::log($topicId));
-        usort($rows, fn (array $a, array $b): int => (int)$a['id'] <=> (int)$b['id']);
+        // logSorted кэширует отсортированный журнал между запросами (версия файла):
+        // usort не на каждый запрос авторизованного (landing/pageOf/find/first).
+        $rows = FileDB::logSorted(
+            self::log($topicId),
+            static fn (array $a, array $b): int => (int)$a['id'] <=> (int)$b['id'],
+            'post'
+        );
         return self::$sorted[$topicId] = $rows;
     }
 
@@ -133,10 +140,14 @@ final class Post
 
     public static function pageOf(int $topicId, int $postId): int
     {
-        foreach (self::rows($topicId) as $index => $row) {
-            if ((int)$row['id'] === $postId) {
-                return intdiv($index, Paginator::PER_PAGE) + 1;
-            }
+        $rows = self::rows($topicId);
+        $lo = 0;
+        $hi = count($rows) - 1;
+        while ($lo <= $hi) {
+            $mid = intdiv($lo + $hi, 2);
+            $id = (int)$rows[$mid]['id'];
+            if ($id === $postId) return intdiv($mid, Paginator::PER_PAGE) + 1;
+            if ($id < $postId) $lo = $mid + 1; else $hi = $mid - 1;
         }
         return 1;
     }
@@ -173,11 +184,18 @@ final class Post
 
     public static function find(int $topicId, int $postId): ?array
     {
-        foreach (self::rows($topicId) as $row) {
-            if ((int)$row['id'] === $postId) {
+        $rows = self::rows($topicId);
+        $lo = 0;
+        $hi = count($rows) - 1;
+        while ($lo <= $hi) {
+            $mid = intdiv($lo + $hi, 2);
+            $id = (int)$rows[$mid]['id'];
+            if ($id === $postId) {
+                $row = $rows[$mid];
                 $row['body'] = self::bodyGet($topicId, $postId) ?? '';
                 return $row;
             }
+            if ($id < $postId) $lo = $mid + 1; else $hi = $mid - 1;
         }
         return null;
     }
@@ -192,7 +210,9 @@ final class Post
     /** Превью сообщения для ленты: ограниченный по длине HTML с форматированием. */
     public static function excerpt(int $topicId, int $postId, int $limit = 600): string
     {
-        return Markdown::excerpt(self::bodyGet($topicId, $postId) ?? '', $limit);
+        $html = RenderCache::excerpt($topicId, $postId, self::bodyGet($topicId, $postId) ?? '', $limit);
+        RenderCache::flush($topicId);
+        return $html;
     }
 
     public static function first(int $topicId): ?array
