@@ -37,11 +37,13 @@ use App\Core\Installer;
 use App\Core\Profiler;
 use App\Core\RateLimiter;
 use App\Core\StorageGC;
+use App\Models\Attachment;
 use App\Models\ModerationLog;
 
 Installer::run();          // guarantee storage/boot (дешёвый fast-path)
 StorageGC::run(true);      // осиротевшие lock-сайдкары
 FileDB::gcTmp(true);       // осиротевшие *.tmp
+Attachment::gc(true);      // устаревшие черновики и осиротевшие вложения
 
 // Старые/осиротевшие trash-каталоги: считаем, что реально исчезло, и пишем в лог
 $trashDir  = STORAGE_PATH . '/trash';
