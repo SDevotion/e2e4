@@ -84,7 +84,21 @@ final class Cache
         clearstatcache(true, $file);
         $mtime = @filemtime($file);
         if ($mtime === false) return null;
-        return $mtime . ':' . (int)@filesize($file) . ':' . (int)@fileinode($file);
+        $size = (int)@filesize($file);
+        $inode = (int)@fileinode($file);
+        // Отпечаток начала файла — защита от коллизии ключа: mtime точен до
+        // секунды, inode переиспользуется ФС, размер при правке числа не меняется
+        // ({"1":113} -> {"1":200}). Без отпечатка разные состояния файла получали
+        // ОДИН ключ, и jsonRead отдавал устаревшее значение (гонка конкурентных
+        // меток прочитанного). crc32(head) различает такие правки; для журналов
+        // append меняет размер, поэтому коллизия не возникает.
+        $head = '';
+        $h = @fopen($file, 'rb');
+        if ($h !== false) {
+            $head = (string)fread($h, 256);
+            fclose($h);
+        }
+        return $mtime . ':' . $size . ':' . $inode . ':' . crc32($head);
     }
 
     public static function fileKey(string $file, string $prefix): ?string

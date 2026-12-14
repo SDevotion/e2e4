@@ -263,40 +263,29 @@ final class FileDB
 
     private static function invalidate(string $file, string $prefix, ?string $oldKey = null): void
     {
+        if ($oldKey !== null) Cache::forget($oldKey);
+        $key = Cache::fileKey($file, $prefix);
+        if ($key !== null) Cache::forget($key);
         Cache::purgeLocal($prefix);
 
-        // APCu: forget/forgetGroup дешёвы (O(1) на ключ) и держат память чистой —
-        // сохраняем адресную инвалидацию групп производных кэшей (#8).
-        if (Cache::driver() === 'apcu') {
-            if ($oldKey !== null) Cache::forget($oldKey);
-            $key = Cache::fileKey($file, $prefix);
-            if ($key !== null) Cache::forget($key);
-
-            $root = STORAGE_PATH . '/';
-            if (str_starts_with($file, $root)) {
-                $rel = substr($file, strlen($root));
-                if (str_ends_with($rel, '.jsonl')) {
-                    $name = substr($rel, 0, -6);
-                    Cache::forgetGroup('log:' . $name);          // base/sorted/slice журнала
-                    if (str_starts_with($name, 'topics/section_')) {
-                        Cache::forgetGroup('agg');               // liveIndex + лента
-                    }
-                } elseif ($rel === 'stats/authors.json') {
-                    Cache::forgetGroup('authors');               // топ авторов
+        // Адресная инвалидация групп производных кэшей (#8): мусор версионных
+        // ключей убираем сразу при записи владельца, а не копим до часового GC.
+        // forget($newKey) — не только GC, но и корректность: он закрывает гонку
+        // чтения во время записи. Коллизии версионных ключей дополнительно
+        // устранены отпечатком содержимого в Cache::fileVersion().
+        $root = STORAGE_PATH . '/';
+        if (str_starts_with($file, $root)) {
+            $rel = substr($file, strlen($root));
+            if (str_ends_with($rel, '.jsonl')) {
+                $name = substr($rel, 0, -6);
+                Cache::forgetGroup('log:' . $name);          // base/sorted/slice журнала
+                if (str_starts_with($name, 'topics/section_')) {
+                    Cache::forgetGroup('agg');               // liveIndex + лента
                 }
+            } elseif ($rel === 'stats/authors.json') {
+                Cache::forgetGroup('authors');               // топ авторов
             }
-            return;
         }
-
-        // Файловый кэш (file/php): все общие ключи версионированы (mtime:size:inode
-        // либо структурная версия агрегата) — после записи старые версии НЕДОСТИЖИМЫ,
-        // а крупные blob-ключи (logbase/logsorted/http/live/feed/queue) перезаписывают
-        // тот же стабильный файл (Cache v5). Адресный forget/forgetGroup здесь стоил
-        // десятков полных чтений+перезаписей шардов на КАЖДУЮ строку журнала
-        // (O(размер шарда) × до 34 проходов). Мусор версионных ключей в шардах
-        // убирают TTL (600 с), size-GC при записи и Cache::gc из cron; осиротевшие
-        // blob-файлы — GC по mtime. Per-request консистентность обеспечена
-        // purgeLocal() выше и forgetLocalJson()/forgetLocalLog() у вызывающего.
     }
 
     private static function forgetLocalJson(string $name): void
