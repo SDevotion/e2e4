@@ -7,6 +7,7 @@ use App\Core\Auth;
 use App\Core\Controller;
 use App\Core\Request;
 use App\Core\Session;
+use App\Models\Attachment;
 use App\Models\ContentRevision;
 use App\Models\ModerationLog;
 use App\Models\Post;
@@ -93,6 +94,10 @@ final class PostController extends Controller
             : null;
 
         Post::updateBody((int)$topicId, (int)$postId, $actorId, $body);
+
+        // Новые вложения из модалки привязываются к сообщению (свои черновики);
+        // уже привязанные id из списка формы молча пропускаются.
+        Attachment::bind(Request::postArray('attachment_ids'), Auth::id(), (int)$topicId, (int)$postId);
 
         if ($audited) {
             $author = User::find($authorId);

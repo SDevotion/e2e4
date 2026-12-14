@@ -77,7 +77,7 @@ final class AttachmentController extends Controller
         if (Request::wantsJson()) $this->json(['ok' => true]);
 
         $return = Request::input('return_to', '/');
-        if (preg_match('#^/topic/\d+(\?page=\d+)?(#post-\d+)?$#', $return) !== 1) $return = '/';
+        if (preg_match('~^/topic/\d+(\?page=\d+)?(#post-\d+)?$~', $return) !== 1) $return = '/';
         Session::flash('success', 'Вложение удалено.');
         redirect($return);
     }

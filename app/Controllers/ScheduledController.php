@@ -8,6 +8,7 @@ use App\Core\Controller;
 use App\Core\Paginator;
 use App\Core\Request;
 use App\Core\Session;
+use App\Models\Attachment;
 use App\Models\Category;
 use App\Models\ModerationLog;
 use App\Models\Poll;
@@ -96,11 +97,13 @@ final class ScheduledController extends Controller
                 redirect($back);
             }
 
-            $updated = ScheduledTopic::replace((int)$id, ['body' => $body, 'publish_at' => (int)$publishAt]);
+            $attachmentIds = Request::postArray('attachment_ids');
+            $updated = ScheduledTopic::replace((int)$id, ['body' => $body, 'publish_at' => (int)$publishAt, 'attachments' => $attachmentIds]);
             if ($updated === null) {
                 Session::flash('error', 'Публикация уже обработана — изменения не сохранены.');
                 redirect($this->returnTo());
             }
+            Attachment::syncScheduled($attachmentIds, (int)$item['author_id'], (int)$id);
 
             $changes = ModerationLog::diff(
                 ['publish_at' => format_date((int)$item['publish_at']), 'body' => (string)$item['body']],
@@ -168,6 +171,7 @@ final class ScheduledController extends Controller
             redirect($back);
         }
 
+        $attachmentIds = Request::postArray('attachment_ids');
         $updated = ScheduledTopic::replace((int)$id, [
             'section_id' => $sectionId,
             'title'      => $title,
@@ -176,11 +180,13 @@ final class ScheduledController extends Controller
             'is_pinned'  => can('topic.pin') ? Request::input('is_pinned') === '1' : !empty($item['is_pinned']),
             'is_closed'  => can('topic.close') ? Request::input('is_closed') === '1' : !empty($item['is_closed']),
             'publish_at' => (int)$publishAt,
+            'attachments' => $attachmentIds,
         ]);
         if ($updated === null) {
             Session::flash('error', 'Публикация уже обработана — изменения не сохранены.');
             redirect($this->returnTo());
         }
+        Attachment::syncScheduled($attachmentIds, (int)$item['author_id'], (int)$id);
 
         $fromSection = Section::find((int)$item['section_id']);
         $changes = ModerationLog::diff(

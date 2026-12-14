@@ -194,7 +194,9 @@ final class TopicController extends Controller
                 'is_pinned'   => !empty($flags['is_pinned']),
                 'is_closed'   => !empty($flags['is_closed']),
                 'publish_at'  => (int)$publishAt,
+                'attachments' => Request::postArray('attachment_ids'),
             ]);
+            Attachment::syncScheduled(Request::postArray('attachment_ids'), Auth::id(), (int)$item['id']);
 
             ModerationLog::record(
                 'scheduled.create',
@@ -300,7 +302,9 @@ final class TopicController extends Controller
                 'title'           => '',
                 'body'            => $body,
                 'publish_at'      => (int)$publishAt,
+                'attachments'     => Request::postArray('attachment_ids'),
             ]);
+            Attachment::syncScheduled(Request::postArray('attachment_ids'), Auth::id(), (int)$item['id']);
             ModerationLog::record(
                 'scheduled.create',
                 'Сообщение в теме «' . $topic['title'] . '» запланировано на ' . format_date((int)$publishAt),
