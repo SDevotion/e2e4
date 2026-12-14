@@ -61,7 +61,6 @@ test('вложения: panelForPost скрывает вставленные в 
     $b = attMake(10, 'two.txt');
     Attachment::bind([$a['id'], $b['id']], 10, (int)$topic['id'], (int)$reply['id']);
 
-    // вставляем ссылку на первое вложение в тело
     Post::updateBody((int)$topic['id'], (int)$reply['id'], 10, 'смотри ![](' . Attachment::url((int)$a['id']) . ')');
     resetLocalSnapshots();
 
@@ -190,7 +189,6 @@ test('вложения: окончательная уборка корзины �
     assertTrue(!is_dir(STORAGE_PATH . '/' . $trashRel), 'каталог корзины удалён');
     assertTrue(FileDB::get(Attachment::fileRel((int)$a['id'], 'png')) === null);
     assertTrue(Attachment::find((int)$a['id']) === null);
-    // восстановление после истечения срока невозможно
     assertTrue(Post::restore((int)$topic['id'], (int)$reply['id']) === null);
 });
 
@@ -208,12 +206,12 @@ test('вложения: gc убирает устаревшие черновик�
     [$topic, $reply] = attTopic(10);
     $old = time() - 30 * 86400;
 
-    $liveBound = attMake(10, 'live.txt');                 // привязан к живому сообщению — остаться
+    $liveBound = attMake(10, 'live.txt');
     Attachment::bind([$liveBound['id']], 10, (int)$topic['id'], (int)$reply['id']);
-    $freshDraft = attMake(10, 'fresh.txt');               // свежий черновик — остаться
-    $staleDraft = attMake(10, 'stale.txt', 64, $old);     // устаревший черновик — удалить
+    $freshDraft = attMake(10, 'fresh.txt');
+    $staleDraft = attMake(10, 'stale.txt', 64, $old);
 
-    $orphanBound = attMake(10, 'orphan.txt');             // привязан к несуществующему сообщению — удалить
+    $orphanBound = attMake(10, 'orphan.txt');
     $rec = Attachment::find((int)$orphanBound['id']);
     $rec['topic_id'] = 999; $rec['post_id'] = 999;
     FileDB::recordPut('attachments', (int)$orphanBound['id'], $rec);
@@ -223,9 +221,9 @@ test('вложения: gc убирает устаревшие черновик�
         'section_id' => 1, 'author_id' => (int)$user['id'], 'author_name' => 'author',
         'title' => 'T', 'body' => 'B', 'publish_at' => time() + 3600,
     ]);
-    $reservedLive = attMake((int)$user['id'], 'reserved-live.txt', 64, $old); // закреплён за pending — остаться
+    $reservedLive = attMake((int)$user['id'], 'reserved-live.txt', 64, $old);
     Attachment::reserve([$reservedLive['id']], (int)$user['id'], (int)$pendingItem['id']);
-    $reservedOrphan = attMake(10, 'reserved-orphan.txt', 64, $old);           // закреплён за несуществующей записью — удалить
+    $reservedOrphan = attMake(10, 'reserved-orphan.txt', 64, $old);
     Attachment::reserve([$reservedOrphan['id']], 10, 424242);
 
     Attachment::gc(true);
@@ -243,4 +241,32 @@ test('вложения: категория бэкапа attachments включе
     assertTrue(array_key_exists('attachments', \App\Models\Settings::BACKUP_CATEGORIES));
     $backup = \App\Models\Settings::backup();
     assertTrue(!empty($backup['include']['attachments']), 'вложения входят в копию по умолчанию');
+});
+
+test('вложения: снапшот ревизии хранит состав вложений версии', function () {
+    [$topic, $reply] = attTopic(10);
+    $a = attMake(10, 'one.png');
+    $b = attMake(10, 'two.txt');
+    Attachment::bind([$a['id'], $b['id']], 10, (int)$topic['id'], (int)$reply['id']);
+
+    $snap = Attachment::snapshotForPost((int)$topic['id'], (int)$reply['id']);
+    assertSame(2, count($snap));
+    assertSame($a['id'], $snap[0]['id']);
+    assertTrue(array_key_exists('is_image', $snap[0]) && array_key_exists('thumb', $snap[0]));
+
+    // правка текста архивирует прежнюю версию вместе со снапшотом вложений
+    $file = \App\Models\ContentRevision::savePostBody((int)$topic['id'], (int)$reply['id'], 'старый текст', 10, $snap);
+    assertTrue($file !== null);
+    resetLocalSnapshots();
+
+    $revs = \App\Models\ContentRevision::forPost((int)$topic['id'], (int)$reply['id']);
+    assertSame(1, count($revs));
+    assertSame(2, count($revs[0]['attachments']));
+    assertSame($a['id'], $revs[0]['attachments'][0]['id']);
+
+    // удаляем файл после снапшота — ревизия всё равно помнит его имя/размер
+    Attachment::remove((int)$a['id']);
+    resetLocalSnapshots();
+    $revs = \App\Models\ContentRevision::forPost((int)$topic['id'], (int)$reply['id']);
+    assertSame('one.png', $revs[0]['attachments'][0]['name']);
 });
