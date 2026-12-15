@@ -4,16 +4,37 @@
  * (вставка определяется по URL /attachment/{id} в теле). Изображения —
  * миниатюрой со ссылкой на оригинал. Удаление — по праву attachment.delete.
  *
+ * Если вложения есть, но права attachment.view нет:
+ *  - гостю — заглушка-ссылка «Войдите, чтобы просматривать вложения»;
+ *  - авторизованному — «Ваша роль не позволяет просматривать вложения».
+ *
  * @var array       $post     сообщение (id обязателен)
  * @var int         $topicId  тема
  * @var string|null $postBody тело сообщения (опционально, чтобы не читать журнал повторно)
+ * @var string|null $returnTo адрес возврата после удаления (опционально)
  */
-if (!can('attachment.view')) return;
-
-// Передаём тело сообщения, если доступно (избегает повторного чтения журнала).
+$topicId   = (int)$topicId;
+$postId    = (int)$post['id'];
 $__attBody = $postBody ?? null;
-$attItems = \App\Models\Attachment::panelForPost($topicId, (int)$post['id'], $__attBody);
+$attItems  = \App\Models\Attachment::panelForPost($topicId, $postId, $__attBody);
 if ($attItems === []) return;
+
+// Нет права просмотра: гостю — ссылка на вход, авторизованному — сообщение о роли.
+if (!can('attachment.view')) {
+    ?>
+    <div class="px-4 pb-4 flex flex-col gap-2">
+        <p class="text-xs/5 text-black/50 font-medium"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> Вложения</p>
+        <?php if (!auth_check()): ?>
+            <a class="text-xs/5 text-yellow-600 hover:underline" href="<?= e(url('/login')) ?>" data-auth-open="login">Войдите, чтобы просматривать вложения</a>
+        <?php else: ?>
+            <span class="text-xs/5 text-black/50">Ваша роль не позволяет просматривать вложения</span>
+        <?php endif; ?>
+    </div>
+    <?php
+    return;
+}
+
+$returnTo = $returnTo ?? topic_url($topicId, \App\Core\Paginator::currentPage(), 'post-' . $postId);
 ?>
 <div class="px-4 pb-4 flex flex-col gap-2">
     <p class="text-xs/5 text-black/50 font-medium"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> Вложения</p>
@@ -32,7 +53,7 @@ if ($attItems === []) return;
                 <form method="post" action="<?= e(url('/attachment/' . (int)$att['id'] . '/delete')) ?>" class="inline"
                       onsubmit="return confirm('Удалить вложение? Действие необратимо.')">
                     <?= csrf_field() ?>
-                    <input type="hidden" name="return_to" value="<?= e(topic_url($topicId, \App\Core\Paginator::currentPage(), 'post-' . (int)$post['id'])) ?>">
+                    <input type="hidden" name="return_to" value="<?= e($returnTo) ?>">
                     <button type="submit" class="rounded-full border border-zinc-200 cursor-pointer text-xs/5 text-black/75 min-h-7 min-w-7 hover:border-yellow-500" title="Удалить вложение" aria-label="Удалить вложение">✕</button>
                 </form>
             <?php endif; ?>
