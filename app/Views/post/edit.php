@@ -6,8 +6,9 @@
         <?php if (!empty($isFirst)): ?>
             <div class="field">
                 <label for="title">Заголовок темы</label>
-                <input id="title" type="text" name="title" value="<?= old('title', (string)$topic['title']) ?>" required minlength="3" maxlength="150">
-                <small class="muted">От 3 до 150 символов. Заголовок меняется вместе с первым сообщением темы.</small>
+                <?php [$titleMin, $titleMax] = \App\Models\Post::titleLimits(); ?>
+                <input id="title" type="text" name="title" value="<?= old('title', (string)$topic['title']) ?>" required minlength="<?= (int)$titleMin ?>" maxlength="<?= (int)$titleMax ?>">
+                <small class="muted">От <?= (int)$titleMin ?> до <?= (int)$titleMax ?> символов. Заголовок меняется вместе с первым сообщением темы.</small>
             </div>
         <?php endif; ?>
         <div class="field">
