@@ -42,6 +42,25 @@ final class Post
         return Settings::posts()['max_length'];
     }
 
+    /** Минимальный размер сообщения (0 — без минимума). */
+    public static function minBody(): int
+    {
+        return Settings::posts()['min_length'];
+    }
+
+    /** Длина превью сообщения в ленте. */
+    public static function excerptLength(): int
+    {
+        return Settings::posts()['excerpt_length'];
+    }
+
+    /** @return array{0:int,1:int} [мин, макс] длина заголовка темы из настроек */
+    public static function titleLimits(): array
+    {
+        $s = Settings::posts();
+        return [$s['title_min_length'], $s['title_max_length']];
+    }
+
     /** @var array<int, array> отсортированные строки по topicId (на запрос) */
     private static array $sorted = [];
 
@@ -214,8 +233,9 @@ final class Post
     }
 
     /** Превью сообщения для ленты: ограниченный по длине HTML с форматированием. */
-    public static function excerpt(int $topicId, int $postId, int $limit = 600): string
+    public static function excerpt(int $topicId, int $postId, ?int $limit = null): string
     {
+        $limit ??= self::excerptLength();
         $html = RenderCache::excerpt($topicId, $postId, self::bodyGet($topicId, $postId) ?? '', $limit);
         RenderCache::flush($topicId);
         return $html;

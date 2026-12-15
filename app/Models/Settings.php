@@ -50,6 +50,24 @@ final class Settings
     public const POST_DEFAULT_EDIT_WINDOW = 0;
     public const POST_MAX_EDIT_WINDOW     = 525600; // год в минутах
 
+    /** Минимальный размер сообщения (символов): 0 — без минимума. */
+    public const POST_DEFAULT_MIN_LENGTH = 2;
+    public const POST_MIN_MIN_LENGTH     = 0;
+    public const POST_MAX_MIN_LENGTH     = 1000;
+
+    /** Длина заголовка темы (символов). */
+    public const POST_DEFAULT_TITLE_MIN_LENGTH = 3;
+    public const POST_MIN_TITLE_MIN_LENGTH     = 1;
+    public const POST_MAX_TITLE_MIN_LENGTH     = 500;
+    public const POST_DEFAULT_TITLE_MAX_LENGTH = 150;
+    public const POST_MIN_TITLE_MAX_LENGTH     = 10;
+    public const POST_MAX_TITLE_MAX_LENGTH     = 500;
+
+    /** Длина превью сообщения в ленте (символов). */
+    public const POST_DEFAULT_EXCERPT_LENGTH = 600;
+    public const POST_MIN_EXCERPT_LENGTH     = 100;
+    public const POST_MAX_EXCERPT_LENGTH     = 5000;
+
     /** Вложения: значения по умолчанию и границы формы админки. Размеры в МБ. */
     public const ATT_DEFAULT_MAX_FILE_MB  = 5;
     public const ATT_DEFAULT_MAX_TOTAL_MB = 25;
@@ -275,21 +293,49 @@ final class Settings
      * (лимит длины Post::MAX_BODY, редактирование бессрочно) — миграция не нужна.
      * Значения нормализуются при чтении: испорченный файл не должен ломать форум.
      *
-     * max_length  — предельная длина сообщения в символах;
-     * edit_window — сколько минут автор может править своё сообщение (0 — бессрочно).
+     * max_length       — предельная длина сообщения в символах;
+     * min_length       — минимальная длина сообщения (0 — без минимума);
+     * title_min_length — минимальная длина заголовка темы;
+     * title_max_length — предельная длина заголовка темы;
+     * excerpt_length   — длина превью сообщения в ленте;
+     * edit_window      — сколько минут автор может править своё сообщение (0 — бессрочно).
      *
-     * @return array{max_length: int, edit_window: int}
+     * @return array{max_length: int, min_length: int, title_min_length: int, title_max_length: int, excerpt_length: int, edit_window: int}
      */
     public static function posts(): array
     {
         $data = FileDB::jsonRead(self::POSTS_FILE);
+
+        $maxLength = self::clamp(
+            (int)($data['max_length'] ?? Post::MAX_BODY),
+            self::POST_MIN_MAX_LENGTH,
+            self::POST_MAX_MAX_LENGTH
+        );
+        $titleMax = self::clamp(
+            (int)($data['title_max_length'] ?? self::POST_DEFAULT_TITLE_MAX_LENGTH),
+            self::POST_MIN_TITLE_MAX_LENGTH,
+            self::POST_MAX_TITLE_MAX_LENGTH
+        );
+
         return [
-            'max_length'  => self::clamp(
-                (int)($data['max_length'] ?? Post::MAX_BODY),
-                self::POST_MIN_MAX_LENGTH,
-                self::POST_MAX_MAX_LENGTH
+            'max_length'       => $maxLength,
+            'min_length'       => self::clamp(
+                (int)($data['min_length'] ?? self::POST_DEFAULT_MIN_LENGTH),
+                self::POST_MIN_MIN_LENGTH,
+                min(self::POST_MAX_MIN_LENGTH, $maxLength)
             ),
-            'edit_window' => self::clamp(
+            'title_min_length' => self::clamp(
+                (int)($data['title_min_length'] ?? self::POST_DEFAULT_TITLE_MIN_LENGTH),
+                self::POST_MIN_TITLE_MIN_LENGTH,
+                $titleMax
+            ),
+            'title_max_length' => $titleMax,
+            'excerpt_length'   => self::clamp(
+                (int)($data['excerpt_length'] ?? self::POST_DEFAULT_EXCERPT_LENGTH),
+                self::POST_MIN_EXCERPT_LENGTH,
+                self::POST_MAX_EXCERPT_LENGTH
+            ),
+            'edit_window'      => self::clamp(
                 (int)($data['edit_window'] ?? self::POST_DEFAULT_EDIT_WINDOW),
                 0,
                 self::POST_MAX_EDIT_WINDOW
