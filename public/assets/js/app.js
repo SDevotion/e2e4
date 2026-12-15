@@ -448,9 +448,14 @@ document.addEventListener('DOMContentLoaded', () => {
             const input = form.querySelector('input[name="_token"]');
             return input ? input.value : '';
         };
-        const fmtSize = (bytes) => bytes >= 1048576
-            ? (bytes / 1048576).toFixed(1) + ' МБ'
-            : Math.max(1, Math.round(bytes / 1024)) + ' КБ';
+        const fmtSize = (bytes) => {
+            if (bytes >= 1048576) {
+                // Единый формат с PHP Attachment::formatSize: запятая, без «,0».
+                const mb = (bytes / 1048576).toFixed(1).replace('.', ',').replace(/0+$/, '').replace(/,$/, '');
+                return mb + ' МБ';
+            }
+            return Math.max(1, Math.round(bytes / 1024)) + ' КБ';
+        };
         const showError = (message) => {
             if (!errorBox) return;
             errorBox.textContent = message;
@@ -458,6 +463,30 @@ document.addEventListener('DOMContentLoaded', () => {
         };
         const clearError = () => { if (errorBox) errorBox.hidden = true; };
         const totalSize = () => items.reduce((sum, item) => sum + item.size, 0);
+
+        // Общий POST-хелпер (как ensureToken/419-refresh в ui.js): шлёт FormData
+        // с текущим токеном; при 419 обновляет токен (GET /auth/csrf) и повторяет
+        // запрос один раз. makeBody строит тело заново — повтор берёт свежий токен.
+        const csrfUrl = modal.getAttribute('data-csrf-url') || '';
+        const refreshToken = async () => {
+            if (!csrfUrl) return false;
+            try {
+                const r = await fetch(csrfUrl, {credentials: 'same-origin', headers: {'X-Requested-With': 'XMLHttpRequest'}});
+                if (!r.ok) return false;
+                const d = await r.json().catch(() => null);
+                if (!d || !d.token) return false;
+                const input = form.querySelector('input[name="_token"]');
+                if (input) input.value = String(d.token);
+                return true;
+            } catch (e) { return false; }
+        };
+        const postJson = async (url, makeBody) => {
+            const send = () => fetch(url, {method: 'POST', body: makeBody(), credentials: 'same-origin', headers: {'X-Requested-With': 'XMLHttpRequest'}});
+            let response = await send();
+            if (response.status === 419 && await refreshToken()) response = await send();
+            const data = await response.json().catch(() => null);
+            return {status: response.status, data};
+        };
 
         const syncInputs = () => {
             inputs.innerHTML = '';
@@ -508,14 +537,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 render();
                 return;
             }
-            const body = new FormData();
-            body.append('_token', token());
-            fetch(deleteBase + '/' + item.id + '/delete', {
-                method: 'POST',
-                body: body,
-                credentials: 'same-origin',
-                headers: {'X-Requested-With': 'XMLHttpRequest'}
-            }).then((response) => response.json().catch(() => null)).then((data) => {
+            postJson(deleteBase + '/' + item.id + '/delete', () => {
+                const body = new FormData();
+                body.append('_token', token());
+                return body;
+            }).then(({data}) => {
                 if (!data || data.ok === false) {
                     showError(data && data.errors ? data.errors.join(' ') : 'Не удалось удалить файл.');
                     return;
@@ -595,21 +621,17 @@ document.addEventListener('DOMContentLoaded', () => {
                     const problem = validate(file);
                     if (problem) { showError(problem); continue; }
 
-                    const body = new FormData();
-                    body.append('_token', token());
-                    body.append('file', file);
-
                     let data = null;
                     let status = 0;
                     try {
-                        const response = await fetch(uploadUrl, {
-                            method: 'POST',
-                            body: body,
-                            credentials: 'same-origin',
-                            headers: {'X-Requested-With': 'XMLHttpRequest'}
+                        const result = await postJson(uploadUrl, () => {
+                            const body = new FormData();
+                            body.append('_token', token());
+                            body.append('file', file);
+                            return body;
                         });
-                        status = response.status;
-                        data = await response.json().catch(() => null);
+                        status = result.status;
+                        data = result.data;
                     } catch (e) {
                         showError('Ошибка сети. Проверьте соединение и попробуйте ещё раз.');
                         break;
