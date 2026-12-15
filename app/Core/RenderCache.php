@@ -6,7 +6,7 @@ namespace App\Core;
 /**
  * Кэш рендера Markdown → HTML для сообщений темы.
  *
- * Один файл на тему cache/render_{topicId}.ser: карта postId →
+ * Один файл на тему cache/render_{topicId}.v2.ser: карта postId →
  * [sha1(body), html, excerpt, excerptLimit]. Content-addressed: правка тела
  * меняет хэш → перерендер только этого сообщения, остальные берутся готовыми.
  * Тёплая страница темы у вошедшего (без micro-cache) больше не гоняет
@@ -21,6 +21,12 @@ namespace App\Core;
  * он зависит от роли смотрящего, а карта content-addressed только по телу.
  * Такие запросы рендерятся заново; гостей дополнительно закрывает micro-cache.
  * Это исключает «дрожание» кэша между гостевым и авторизованным рендером.
+ *
+ * v2: производные значения (html/excerpt) переносятся между записями ТОЛЬКО
+ * при совпадении хэша тела. Раньше старое превью сохранялось под НОВЫМ хэшем,
+ * и лента после правки сообщения навсегда показывала прежний текст. Суффикс
+ * .v2 в имени файла сбрасывает карты, «отравленные» прежней логикой; старые
+ * файлы render_{id}.ser убирает Cache::gc (glob render_*.ser покрывает оба).
  */
 final class RenderCache
 {
@@ -31,7 +37,8 @@ final class RenderCache
 
     private static function rel(int $topicId): string
     {
-        return 'cache/render_' . $topicId . '.ser';
+        // v2 — новая версия формата карты (см. docblock класса).
+        return 'cache/render_' . $topicId . '.v2.ser';
     }
 
     /** @return array<int, array{0:string,1:?string,2:?string,3:?int}> */
@@ -66,8 +73,16 @@ final class RenderCache
             return $entry[1];
         }
         $html = Markdown::toHtml($body);
-        // Сохраняем уже посчитанное превью (если есть); правка тела сбросит его по хэшу.
-        $map[$postId] = [$hash, $html, $entry[2] ?? null, $entry[3] ?? null];
+        // Превью переносим ТОЛЬКО если оно посчитано для ТОГО ЖЕ хэша тела.
+        // Иначе старое превью сохранялось под новым хэшем, и excerpt() ниже
+        // считал его актуальным: главная после правки не обновлялась.
+        $sameBody = $entry !== null && $entry[0] === $hash;
+        $map[$postId] = [
+            $hash,
+            $html,
+            $sameBody ? ($entry[2] ?? null) : null,
+            $sameBody ? ($entry[3] ?? null) : null,
+        ];
         self::$maps[$topicId] = $map;
         self::$dirty[$topicId] = true;
         return $html;
@@ -90,8 +105,10 @@ final class RenderCache
             return $entry[2];
         }
         $excerpt = Markdown::excerpt($body, $limit);
-        // Сохраняем уже посчитанный полный HTML (если есть).
-        $map[$postId] = [$hash, $entry[1] ?? null, $excerpt, $limit];
+        // Полный HTML переносим только для того же хэша тела (симметрично render()):
+        // иначе устаревший HTML прежней версии тела выдавался бы за актуальный.
+        $sameBody = $entry !== null && $entry[0] === $hash;
+        $map[$postId] = [$hash, $sameBody ? ($entry[1] ?? null) : null, $excerpt, $limit];
         self::$maps[$topicId] = $map;
         self::$dirty[$topicId] = true;
         return $excerpt;
