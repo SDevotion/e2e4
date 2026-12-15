@@ -43,8 +43,9 @@ if ($section === null && $grouped === []) return;
         <?php endif; ?>
 
         <div class="flex items-center gap-2 p-4 border-b border-zinc-200">
+            <?php [$titleMin, $titleMax] = \App\Models\Post::titleLimits(); ?>
             <input id="composer-title" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white" type="text" name="title" value="<?= old('title') ?>"
-                       required minlength="3" maxlength="150"
+                       required minlength="<?= (int)$titleMin ?>" maxlength="<?= (int)$titleMax ?>"
                        placeholder="Что нового, <?= e($username) ?>?"
                        aria-label="Заголовок темы" data-composer-title>
         </div>
