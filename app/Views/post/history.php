@@ -3,6 +3,7 @@
  * История правок сообщения. @var array $topic @var array $post @var array $revisions
  * @var array $editors @var bool $canRollback @var int $page
  */
+$canViewAtt = can('attachment.view');
 ?>
 <div class="flex items-center px-4 pb-4 justify-between">
     <h1 class="font-medium text-sm/5 text-black/75">История правок сообщения #<?= (int)$post['id'] ?></h1>
@@ -28,18 +29,19 @@
                 </div>
                 <?php if ($canRollback): ?>
                     <form method="post" action="<?= url('/topic/' . $topic['id'] . '/post/' . $post['id'] . '/rollback') ?>" class="flex gap-2 items-center"
-                          onsubmit="return confirm('Откатить сообщение к этой версии? Текущий текст сохранится в истории, а восстановленная версия будет убрана из списка.')">
+                          onsubmit="return confirm('Откатить ТЕКСТ сообщения к этой версии? Текущий текст сохранится в истории, а восстановленная версия будет убрана из списка. Состав вложений при откате не восстанавливается.')">
                         <?= csrf_field() ?>
                         <input type="hidden" name="file" value="<?= e($rev['file']) ?>">
                         <button class="flex items-center gap-2 rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 hover:no-underline" type="submit">Откатить к этой версии</button>
                     </form>
                 <?php endif; ?>
             </div>
-            <div class="relative p-4 text-xs/5 text-black/75 overflow-hidden markdown"><?= markdown($rev['body']) ?></div>
-            <?php $revAtt = can('attachment.view') ? ($rev['attachments'] ?? []) : []; ?>
+            <div class="relative p-4 text-xs/5 text-black/75 overflow-hidden markdown"><?= $canViewAtt ? markdown($rev['body']) : \App\Core\Markdown::hideAttachments(markdown($rev['body'])) ?></div>
+            <?php $revAtt = $canViewAtt ? ($rev['attachments'] ?? []) : []; ?>
             <?php if ($revAtt !== []): ?>
                 <div class="px-4 pb-4 pt-3 border-t border-zinc-200 flex flex-col gap-2">
                     <p class="text-xs/5 text-black/50 font-medium"><i class="fa-solid fa-paperclip text-black/50" aria-hidden="true"></i> Вложения этой версии</p>
+                    <p class="text-xs/5 text-black/50">Состав показан справочно — откат восстанавливает только текст.</p>
                     <?php foreach ($revAtt as $ra):
                         $live  = \App\Models\Attachment::find((int)$ra['id']);
                         $aUrl  = $live !== null ? \App\Models\Attachment::url((int)$ra['id']) : null;
