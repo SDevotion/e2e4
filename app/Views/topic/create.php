@@ -5,8 +5,9 @@
         <?= csrf_field() ?>
         <div class="field">
             <label for="title">Заголовок</label>
+            <?php [$titleMin, $titleMax] = \App\Models\Post::titleLimits(); ?>
             <input id="title" type="text" name="title" value="<?= old('title') ?>"
-                   required minlength="3" maxlength="150" placeholder="О чём тема?">
+                   required minlength="<?= (int)$titleMin ?>" maxlength="<?= (int)$titleMax ?>" placeholder="О чём тема?">
         </div>
         <div class="field">
             <label for="body">Первое сообщение</label>
