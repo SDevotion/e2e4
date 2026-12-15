@@ -381,6 +381,7 @@ final class Cron
         if (microtime(true) < $deadline) Cache::gc(true);
         if (microtime(true) < $deadline) Profiler::gc(true);
         if (microtime(true) < $deadline) RateLimiter::gc(true);
+        if (microtime(true) < $deadline) ModerationLog::gc(true);
         if ($allowBackup && microtime(true) < $deadline) Backup::maybeRun(true);
 
         return ['purged' => count($purged)];
