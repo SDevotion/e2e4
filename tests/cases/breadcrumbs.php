@@ -175,3 +175,11 @@ test('крошки: резервное копирование в админке'
     assertSame('/admin', $crumbs[0]['url']);
     assertSame(null, $crumbs[1]['url']);
 });
+
+test('крошки: вложения в админке', function () {
+    seedForum();
+    $crumbs = Breadcrumbs::build('/admin/attachments');
+    assertSame(['Панель администрации', 'Вложения'], array_column($crumbs, 'title'));
+    assertSame('/admin', $crumbs[0]['url']);
+    assertSame(null, $crumbs[1]['url'], 'текущая страница не ссылка');
+});
