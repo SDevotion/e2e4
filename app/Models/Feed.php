@@ -17,6 +17,10 @@ use App\Core\ViewCounter;
  * а не полный HTML сообщения. Список главной кэшируется между
  * запросами по структурной версии индексов + минутный бакет горячести. Темы до
  * денормализации обслуживаются запасным путём (чтение журнала) — без миграции.
+ *
+ * v5.1: карточка несёт данные опроса (Poll::panel) — лента рисует секцию опроса
+ * тем же партиалом poll/panel, что и страница темы. Вложения рисует партиал
+ * post/attachments по post_id (данные он берёт сам).
  */
 final class Feed
 {
@@ -130,6 +134,10 @@ final class Feed
         // Превью — ограниченный HTML с форматированием; toHtml экранирует ввод сам.
         $excerpt = $hasLast ? Post::excerpt($topicId, $postId) : '';
 
+        // Секция опроса — те же данные, что на странице темы (Poll::panel);
+        // null — опроса нет. Карточка ленты рисует её партиалом poll/panel.
+        $pollPanel = Poll::panel($topicId, $topic);
+
         return [
             'topic'         => $topic,
             'topic_id'      => $topicId,
@@ -146,8 +154,9 @@ final class Feed
             'url'           => $url,
             'is_pinned'     => !empty($topic['is_pinned']),
             'is_hot'        => HotTopics::isHot($topic),
-            'is_poll'       => Poll::exists($topicId),
+            'is_poll'       => $pollPanel !== null,
             'is_closed'     => !empty($topic['is_closed']),
+            'poll'          => $pollPanel,
         ];
     }
 }

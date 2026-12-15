@@ -15,6 +15,10 @@ use App\Core\Paginator;
  * v3.9: покрываются ВСЕ действия модераторов/админов: правки чужого контента,
  * роли и права, блокировки, структура форума, настройки почты, а также
  * фоновые каскады удаления (актор передаётся через payload очереди).
+ *
+ * v3.10: журнал не растёт вечно — gc() снимает записи старше RETENTION_DAYS
+ * и всё сверх MAX_ENTRIES (самые свежие остаются), затем компактирует журнал.
+ * Вызывается из Cron::runMaintenance.
  */
 final class ModerationLog
 {
@@ -89,6 +93,11 @@ final class ModerationLog
     private const META = 'moderation/meta';
     private const MAX_DETAILS = 2000;
     private const MAX_VALUE   = 80;
+
+    /** Срок хранения записей лога (дней): старше — выметает фоновая уборка. */
+    public const RETENTION_DAYS = 90;
+    /** Жёсткий потолок числа записей: даже в пределах срока храним только свежие. */
+    public const MAX_ENTRIES = 10000;
 
     /**
      * Низкоуровневая запись с явным актором (совместима со старыми вызовами).
@@ -202,6 +211,51 @@ final class ModerationLog
     public static function label(string $action): string
     {
         return self::ACTIONS[$action] ?? $action;
+    }
+
+    /**
+     * Уборка лога: записи старше RETENTION_DAYS и всё сверх MAX_ENTRIES
+     * (самые свежие по id остаются) снимаются tombstone-строками, журнал
+     * компактируется — иначе он растёт вечно и page() перечитывает мёртвую
+     * историю. Вызывается из Cron::runMaintenance($force=true); без $force —
+     * вероятностный триггер. Возвращает число удалённых записей.
+     */
+    public static function gc(bool $force = false): int
+    {
+        if (!$force && random_int(1, 100) !== 1) return 0;
+
+        $rows = FileDB::logRead(self::LOG);
+        if ($rows === []) return 0;
+
+        usort($rows, static fn (array $a, array $b): int => (int)$b['id'] <=> (int)$a['id']);
+        $cutoff  = time() - self::RETENTION_DAYS * 86400;
+        $expired = [];
+        foreach ($rows as $i => $row) {
+            if ($i >= self::MAX_ENTRIES || (int)($row['created_at'] ?? 0) < $cutoff) {
+                $expired[] = (int)$row['id'];
+            }
+        }
+        if ($expired === []) return 0;
+
+        // Tombstone'ы одной пачкой (append-only семантика), затем компакция:
+        // одна запись на диск вместо fsync на каждую строку.
+        $block = '';
+        foreach ($expired as $id) {
+            $block .= json_encode(['id' => $id, 'deleted' => true], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+        }
+        FileDB::append(self::LOG . '.jsonl', $block);
+        FileDB::compactLog(self::LOG);
+
+        self::add(
+            'storage.gc',
+            self::SYSTEM_ID,
+            '',
+            'Лог модерации: удалено устаревших записей — ' . count($expired)
+                . ' (хранится ' . self::RETENTION_DAYS . ' дней, не более ' . self::MAX_ENTRIES . ')',
+            0,
+            ['removed' => count($expired)]
+        );
+        return count($expired);
     }
 
     /** Страница лога, свежие записи сверху */
