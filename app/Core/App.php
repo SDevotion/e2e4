@@ -35,6 +35,22 @@ final class App
             return;
         }
 
+        // Лёгкая раздача вложений: бинарник отдаётся потоком напрямую, без
+        // HTML-обёртки (ob_start + HttpCache::finalize), которая буферизовала бы
+        // файл в памяти и переопределяла Cache-Control/ETag. В отличие от бикона,
+        // раздача требует права attachment.view и видимости объекта, поэтому
+        // вызывается контроллер (Auth/Gate/Post); cron не триггерим загрузками.
+        if ($method === 'GET' && preg_match('#^/attachment/\d+(/thumb)?$#', $path) === 1) {
+            try {
+                $router->invoke($method, $route);
+            } catch (\Throwable $e) {
+                error_log('[forum] attachment: ' . $e->getMessage());
+                if (!headers_sent()) http_response_code(500);
+            }
+            Session::close();
+            return;
+        }
+
         Profiler::start();
         Installer::run();
 

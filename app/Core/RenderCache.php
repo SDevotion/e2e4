@@ -16,6 +16,11 @@ namespace App\Core;
  *
  * Запись — один раз на тему за запрос (flush после рендера страницы), не на каждое
  * сообщение. Карта мемоизируется на запрос.
+ *
+ * Вариант «без права attachment.view» (inline-вложения заглушены) НЕ кэшируется:
+ * он зависит от роли смотрящего, а карта content-addressed только по телу.
+ * Такие запросы рендерятся заново; гостей дополнительно закрывает micro-cache.
+ * Это исключает «дрожание» кэша между гостевым и авторизованным рендером.
  */
 final class RenderCache
 {
@@ -42,9 +47,18 @@ final class RenderCache
         return self::$maps[$topicId] = $map;
     }
 
+    /** Нужно ли заглушать inline-вложения для текущего смотрящего. */
+    private static function hideAttachments(): bool
+    {
+        return !Gate::allows(Auth::user(), 'attachment.view');
+    }
+
     /** HTML сообщения: из кэша по хэшу тела, иначе рендер + обновление карты. */
     public static function render(int $topicId, int $postId, string $body): string
     {
+        if (self::hideAttachments()) {
+            return Markdown::hideAttachments(Markdown::toHtml($body));
+        }
         $hash = sha1($body);
         $map = self::map($topicId);
         $entry = $map[$postId] ?? null;
@@ -66,6 +80,9 @@ final class RenderCache
      */
     public static function excerpt(int $topicId, int $postId, string $body, int $limit = 600): string
     {
+        if (self::hideAttachments()) {
+            return Markdown::hideAttachments(Markdown::excerpt($body, $limit));
+        }
         $hash = sha1($body);
         $map = self::map($topicId);
         $entry = $map[$postId] ?? null;

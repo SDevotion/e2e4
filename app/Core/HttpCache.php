@@ -10,6 +10,9 @@ namespace App\Core;
  * v5 (perf): guard() — замок рендера против stampede (App::run);
  * посущностный ключ: главная — глобальный ContentVersion, тема/раздел —
  * версии своих файлов (пост в теме A не сбрасывает кэш темы B).
+ * v6: в версию темы добавлен журнал вложений attachments/topic_{id}.jsonl —
+ * привязка/удаление файла меняет страницу темы и должно сбрасывать её кэш
+ * мгновенно (как posts/polls), а не ждать TTL.
  *
  *  - Micro-cache только для гостей без session-cookie: GET '/'|'/section/{id}'|'/topic/{id}'.
  *  - ETag/304 для всех GET-200 HTML; авторизованным — private, no-cache.
@@ -45,6 +48,10 @@ final class HttpCache
      * пост в теме A больше не сбрасывает кэш темы B и раздела C. Боковой сайдбар
      * (недавние/статистика) на закэшированных страницах тем/разделов может
      * отставать до TTL (60 с); основной контент обновляется мгновенно.
+     *
+     * Тема учитывает и журнал вложений: bind/remove/moveToTrash/restore пишут
+     * в attachments/topic_{id}.jsonl, поэтому состав вложений под сообщениями
+     * инвалидируется сразу (и закрывается гонка «пост записан, файлы ещё нет»).
      */
     private static function scopeVersion(string $path): string
     {
@@ -54,6 +61,7 @@ final class HttpCache
                 Cache::fileVersion(STORAGE_PATH . '/topics/' . $id . '.json') ?? '0',
                 Cache::fileVersion(STORAGE_PATH . '/posts/topic_' . $id . '.jsonl') ?? '0',
                 Cache::fileVersion(STORAGE_PATH . '/polls/topic_' . $id . '.json') ?? '0',
+                Cache::fileVersion(STORAGE_PATH . '/attachments/topic_' . $id . '.jsonl') ?? '0',
             ]);
         }
         if (preg_match('#^/section/(\d+)$#', $path, $m) === 1) {

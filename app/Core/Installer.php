@@ -27,8 +27,9 @@ final class Installer
      * 6: право poll.vote («Участие в голосованиях»).
      * 7: права отложенных публикаций (scheduled.create / scheduled.edit / scheduled.delete).
      * 8: право scheduled.publish («Досрочная публикация») отделено от scheduled.edit.
+     * 9: права вложений (attachment.view / attachment.upload / attachment.delete).
      */
-    private const BOOT_VERSION = 8;
+    private const BOOT_VERSION = 9;
 
     public static function run(): void
     {
@@ -289,6 +290,11 @@ final class Installer
     {
         if (FileDB::all('roles') !== []) return;
 
+        // Дефолтные права ролей намеренно минимальны: возможности сверх базовых
+        // (опросы, вложения, отложенные публикации) выдаёт администратор в «Ролях».
+        // Это единое правило для всех фич — poll.vote и attachment.* не входят в
+        // стартовый набор, чтобы новая установка не включала их без явного решения
+        // владельца. Существующим ролям новые права дописывает syncRolePermissions().
         $base = Gate::emptyPermissions();
 
         FileDB::insert('roles', [

@@ -8,6 +8,8 @@ namespace App\Core;
  * v3: запускается из cron ($force=true); вероятностный триггер из запросов убран.
  * v5.1: убирает и устаревшие сайдкары файлов, переведённых в пул блокировок
  * (reads/views/ratelimit, users/{id}, posts/meta_{id}) — после обновления кода.
+ * v5.2: вложения (attachments/ записи, журналы и бинарники files/) переведены
+ * в пул; сайдкары бинарников не имеют «данного» суффикса и обрабатываются отдельно.
  */
 final class StorageGC
 {
@@ -32,6 +34,11 @@ final class StorageGC
             $isDataSidecar = false;
             foreach ($suffixes as $suffix) {
                 if (str_ends_with($dataPath, $suffix)) { $isDataSidecar = true; break; }
+            }
+            // Сайдкары бинарников вложений (attachments/files/{id}.ext) не несут
+            // «данного» суффикса (.json/.jsonl/.md/.html), но тоже подлежат уборке.
+            if (!$isDataSidecar && str_starts_with($dataPath, STORAGE_PATH . '/attachments/files/')) {
+                $isDataSidecar = true;
             }
             if (!$isDataSidecar) return;
 

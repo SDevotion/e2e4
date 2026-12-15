@@ -13,6 +13,9 @@ namespace App\Core;
  *
  * v4: улучшен парсинг цитат.
  * v5: списки получают Tailwind-классы маркеров.
+ * v6: hideAttachments() — заглушка inline-вложений для смотрящих без права
+ *     attachment.view (панель и так скрыта, но inline-вставки в теле иначе
+ *     давали бы битые картинки/ссылки на закрытые файлы).
  */
 final class Markdown
 {
@@ -186,6 +189,21 @@ final class Markdown
 
         $html = implode("\n", $blocks);
         return preg_replace_callback('/\x00IC(\d+)\x00/', static fn (array $m): string => $inlineCode[(int)$m[1]] ?? '', $html);
+    }
+
+    /**
+     * Заглушить inline-вложения в уже отрендеренном HTML для смотрящих без
+     * права attachment.view. Картинки и ссылки на /attachment/{id} (включая
+     * /thumb) заменяются нейтральной пометкой, чтобы не было битых изображений
+     * и ссылок на закрытые файлы. Применяется поверх toHtml()/excerpt().
+     */
+    public static function hideAttachments(string $html): string
+    {
+        if ($html === '' || stripos($html, '/attachment/') === false) return $html;
+        $placeholder = '<span class="attachment-hidden text-black/50">[вложение скрыто]</span>';
+        $html = preg_replace('~<img\b[^>]*\bsrc="[^"]*/attachment/\d+[^"]*"[^>]*>~i', $placeholder, $html);
+        $html = preg_replace('~<a\b[^>]*\bhref="[^"]*/attachment/\d+[^"]*"[^>]*>.*?</a>~is', $placeholder, $html);
+        return $html;
     }
 
     private static function inline(string $text): string

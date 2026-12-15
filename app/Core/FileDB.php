@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace App\Core;
 
 /**
- * Единый I/O-шлюз. Версия 3.8.
+ * Единый I/O-шлюз. Версия 3.9.
  *
  * Принципы: атомарность tmp+rename, fail-closed, проверка I/O, реентерабельные
  * блокировки с таймаутом, защита от переиспользования id, валидация путей.
@@ -25,8 +25,11 @@ namespace App\Core;
  *       перезаписывал весь кэш-шард на каждое чтение). invalidate() для файлового
  *       драйвера не делает адресные forget/forgetGroup: общие ключи версионированы,
  *       старые версии недостижимы, мусор убирают TTL/size-GC/cron (см. Cache v5).
+ * v3.9: вложения — массовые leaf (записи attachments/{id}.json, журналы
+ *       attachments/*.jsonl, бинарники attachments/files/*) переведены в пул
+ *       блокировок; attachments/meta — компактный JSON (счётчик id).
  *
- * Порядок блокировок: topics/{id}.json → posts/… → views → reports → users → reads → stats → content_version.
+ * Порядок блокировок: topics/{id}.json → posts/… → attachments/… → views → reports → users → reads → stats → content_version.
  */
 final class FileDB
 {
@@ -65,7 +68,7 @@ final class FileDB
     /**
      * Файл блокируется из пула (256), а не сайдкаром? Пул — для массовых leaf:
      * .md/.html, весь cache/, а также leaf-данные reads/views/ratelimit, записи
-     * users/{id} и posts/meta_{id}. Их блокировки всегда внутренние (захватываются
+     * users/{id}, posts/meta_{id} и вложения (attachments/). Их блокировки всегда внутренние (захватываются
      * под блокировкой сущности либо автономно и не держатся при захвате других
      * блокировок) → коллизии пула не создают циклов ожидания. Внешние блокировки
      * (topics/{id}, users/index, шарды name/email, журналы posts/, queue, коллекции)
@@ -92,6 +95,14 @@ final class FileDB
         // которые сами не ждут журналы posts/ → циклов ожидания не образуют.
         if (preg_match('#^posts/topic_\d+\.jsonl$#', $rel) === 1) return true;
         if (preg_match('#^posts/bodies_\d+(_\d+)?\.jsonl$#', $rel) === 1) return true;
+        // Вложения — массовые leaf, как users/{id} и posts/meta_{id}: записи
+        // attachments/{id}.json, журналы attachments/*.jsonl и бинарники
+        // attachments/files/*. Блокировки записей/бинарников — лист (освобождаются
+        // до следующего захвата); журналы допускают вложенные захваты только
+        // сайдкаров очереди (scheduleCompact) и пула кэша — как posts/ журналы.
+        if (preg_match('#^attachments/\d+\.json$#', $rel) === 1) return true;
+        if (preg_match('#^attachments/(drafts_\d+|post_\d+_\d+|topic_\d+|scheduled_\d+)\.jsonl$#', $rel) === 1) return true;
+        if (str_starts_with($rel, 'attachments/files/')) return true;
         return false;
     }
 
@@ -279,7 +290,7 @@ final class FileDB
             if (str_starts_with($name, $prefix)) return true;
         }
         if ($name === 'content_version') return true;
-        if (in_array($name, ['users/index', 'topics/meta', 'reports/meta', 'moderation/meta'], true)) return true;
+        if (in_array($name, ['users/index', 'topics/meta', 'reports/meta', 'moderation/meta', 'attachments/meta'], true)) return true;
         return str_starts_with($name, 'posts/meta_');
     }
 
