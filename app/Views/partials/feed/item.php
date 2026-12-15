@@ -5,6 +5,9 @@
  * Значки закрепления/горячести/опроса/закрытия и бейдж «Новое» — слева,
  * вне белой карточки (2 колонки).
  *
+ * Под превью — секция вложений последнего сообщения и секция опроса темы:
+ * те же партиалы, что на странице темы (post/attachments, poll/panel).
+ *
  * @var array  $item
  * @var array  $reads
  * @var int    $readsBaseline
@@ -62,6 +65,22 @@ $hasFlags      = $isUnread || !empty($item['is_pinned']) || !empty($item['is_hot
 
     <?php if ($item['excerpt'] !== ''): ?>
         <div class="relative max-h-50 px-4 mb-4 text-xs/5 text-black/75 overflow-hidden markdown"><?= $item['excerpt'] ?></div>
+    <?php endif; ?>
+
+    <?php if ((int)$item['post_id'] > 0): ?>
+        <?= \App\Core\View::partial('partials/post/attachments', [
+            'post'     => ['id' => (int)$item['post_id']],
+            'topicId'  => (int)$item['topic_id'],
+            'returnTo' => (string)$item['url'],
+        ]) ?>
+    <?php endif; ?>
+
+    <?php if (!empty($item['poll'])): ?>
+        <?= \App\Core\View::partial('partials/poll/panel', [
+            'panel'   => $item['poll'],
+            'topicId' => (int)$item['topic_id'],
+            'domId'   => 'poll-' . (int)$item['topic_id'],
+        ]) ?>
     <?php endif; ?>
 
     <footer class="flex items-center gap-4 p-4 text-xs/5 text-black/75 border-t border-zinc-200">
