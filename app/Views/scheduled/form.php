@@ -33,8 +33,9 @@ $target     = $isPost ? \App\Models\Topic::find((int)$item['target_topic_id']) :
         <?php else: ?>
             <div class="field">
                 <label for="scheduled-title">Заголовок</label>
+                <?php [$titleMin, $titleMax] = \App\Models\Post::titleLimits(); ?>
                 <input id="scheduled-title" type="text" name="title" value="<?= old('title', (string)$item['title']) ?>"
-                       required minlength="3" maxlength="150">
+                       required minlength="<?= (int)$titleMin ?>" maxlength="<?= (int)$titleMax ?>">
             </div>
 
             <div class="field">
