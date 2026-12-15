@@ -32,8 +32,6 @@ use App\Core\RenderCache;
  */
 final class Post
 {
-    public const MAX_BODY = 20000;
-
     /** Сообщений в одном чанке журнала тел. >= PER_PAGE: страница задевает ≤ 2 чанков. */
     public const BODY_CHUNK = 256;
 

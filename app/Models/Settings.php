@@ -45,6 +45,7 @@ final class Settings
     public const HOT_MAX_DURATION     = 10080; // неделя
 
     /** Сообщения: границы формы админки. edit_window в минутах, 0 — бессрочно. */
+    public const POST_DEFAULT_MAX_LENGTH = 20000;
     public const POST_MIN_MAX_LENGTH     = 100;
     public const POST_MAX_MAX_LENGTH     = 1000000;
     public const POST_DEFAULT_EDIT_WINDOW = 0;
@@ -290,7 +291,7 @@ final class Settings
 
     /**
      * Раздел «Сообщения». Отсутствующий файл = значения по умолчанию
-     * (лимит длины Post::MAX_BODY, редактирование бессрочно) — миграция не нужна.
+     * (20 000 символов, редактирование бессрочно) — миграция не нужна.
      * Значения нормализуются при чтении: испорченный файл не должен ломать форум.
      *
      * max_length       — предельная длина сообщения в символах;
@@ -307,7 +308,7 @@ final class Settings
         $data = FileDB::jsonRead(self::POSTS_FILE);
 
         $maxLength = self::clamp(
-            (int)($data['max_length'] ?? Post::MAX_BODY),
+            (int)($data['max_length'] ?? self::POST_DEFAULT_MAX_LENGTH),
             self::POST_MIN_MAX_LENGTH,
             self::POST_MAX_MAX_LENGTH
         );
