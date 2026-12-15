@@ -36,27 +36,31 @@ if (!can('attachment.view')) {
 
 $returnTo = $returnTo ?? topic_url($topicId, \App\Core\Paginator::currentPage(), 'post-' . $postId);
 ?>
-<div class="px-4 pb-4 flex flex-col gap-2">
-    <p class="text-xs/5 text-black/50 font-medium"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> Вложения</p>
-    <?php foreach ($attItems as $att): ?>
-        <div class="flex items-center gap-3 text-xs/5 text-black/75">
-            <?php if ($att['is_image']): ?>
-                <a href="<?= e($att['url']) ?>" target="_blank" rel="noopener">
-                    <img src="<?= e($att['thumb_url']) ?>" alt="<?= e($att['name']) ?>" class="max-h-24 rounded-md border border-zinc-200" loading="lazy">
-                </a>
-            <?php else: ?>
-                <i class="fa-solid fa-file text-black/50" aria-hidden="true"></i>
-            <?php endif; ?>
-            <a class="hover:underline" href="<?= e($att['url']) ?>" target="_blank" rel="noopener"><?= e($att['name']) ?></a>
-            <span class="text-black/50 whitespace-nowrap"><?= e($att['size_human']) ?></span>
-            <?php if (can_for('attachment.delete', (int)$att['user_id'])): ?>
-                <form method="post" action="<?= e(url('/attachment/' . (int)$att['id'] . '/delete')) ?>" class="inline"
-                      onsubmit="return confirm('Удалить вложение? Действие необратимо.')">
-                    <?= csrf_field() ?>
-                    <input type="hidden" name="return_to" value="<?= e($returnTo) ?>">
-                    <button type="submit" class="rounded-full border border-zinc-200 cursor-pointer text-xs/5 text-black/75 min-h-7 min-w-7 hover:border-yellow-500" title="Удалить вложение" aria-label="Удалить вложение">✕</button>
-                </form>
-            <?php endif; ?>
-        </div>
-    <?php endforeach; ?>
+<div class="flex flex-col border-t border-zinc-200">
+    <p class="flex items-center gap-2 text-xs/5 text-black/50 font-medium p-4"><i class="fa-solid fa-paperclip" aria-hidden="true"></i>Вложения</p>
+    <div class="grid grid-cols-2 gap-4 px-4 pb-4">
+        <?php foreach ($attItems as $att): ?>
+            <div class="flex items-center gap-4 p-4 border border-zinc-200 rounded-lg bg-white hover:border-yellow-500">
+                <?php if ($att['is_image']): ?>
+                    <a href="<?= e($att['url']) ?>" target="_blank" rel="noopener">
+                        <img src="<?= e($att['thumb_url']) ?>" alt="<?= e($att['name']) ?>" class="max-h-16 rounded-lg" loading="lazy">
+                    </a>
+                <?php else: ?>
+                    <i class="fa-solid fa-file text-black/50" aria-hidden="true"></i>
+                <?php endif; ?>
+                <div class="flex flex-col">
+                    <a class="text-xs/5 text-black/75 hover:underline" href="<?= e($att['url']) ?>" target="_blank" rel="noopener"><?= e($att['name']) ?></a>
+                    <span class="text-xs/5 text-black/50 whitespace-nowrap"><?= e($att['size_human']) ?></span>
+                </div>
+                <?php if (can_for('attachment.delete', (int)$att['user_id'])): ?>
+                    <form method="post" action="<?= e(url('/attachment/' . (int)$att['id'] . '/delete')) ?>" class="flex self-center ml-auto"
+                          onsubmit="return confirm('Удалить вложение? Действие необратимо.')">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="return_to" value="<?= e($returnTo) ?>">
+                        <button type="submit" class="rounded-full border border-zinc-200 cursor-pointer text-xs/5 text-black/75 min-h-7 min-w-7 hover:border-yellow-500" title="Удалить вложение" aria-label="Удалить вложение">✕</button>
+                    </form>
+                <?php endif; ?>
+            </div>
+        <?php endforeach; ?>
+    </div>
 </div>
