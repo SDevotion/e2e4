@@ -40,6 +40,7 @@ $attJsonFlags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
 <dialog data-attachment-modal
         data-upload-url="<?= e(url('/attachment/upload')) ?>"
         data-delete-url="<?= e(url('/attachment')) ?>"
+        data-csrf-url="<?= e(url('/auth/csrf')) ?>"
         data-limits="<?= e(json_encode($attLimits, $attJsonFlags)) ?>"
         data-initial="<?= e(json_encode($attDrafts, $attJsonFlags)) ?>"
         class="w-full max-w-140 rounded-xl shadow-sm bg-white m-auto backdrop:bg-black/50">
