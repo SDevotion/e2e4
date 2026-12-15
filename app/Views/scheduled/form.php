@@ -81,7 +81,12 @@ $target     = $isPost ? \App\Models\Topic::find((int)$item['target_topic_id']) :
                 ]) ?>
             <?php endif; ?>
             <?= \App\Core\View::partial('partials/attachment/button', [
-                'attachmentRecords' => \App\Models\Attachment::forScheduled((int)$item['id']),
+                // Единый контракт с формой правки сообщения: закреплённые файлы
+                // публикации + свободные черновики редактора (он может добавить свои).
+                'attachmentRecords' => array_merge(
+                    \App\Models\Attachment::forScheduled((int)$item['id']),
+                    \App\Models\Attachment::forUser(auth_id())
+                ),
             ]) ?>
             <?= \App\Core\View::partial('partials/schedule/picker', [
                 'required'  => true,
