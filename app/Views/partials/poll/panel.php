@@ -3,16 +3,18 @@
  * Опрос в теме: варианты, результаты, голосование и снятие голоса.
  * Показывается внутри карточки первого сообщения (partials/post/lead).
  *
- * @var array $panel   данные Poll::panel()
- * @var int   $topicId
+ * @var array       $panel   данные Poll::panel()
+ * @var int         $topicId
+ * @var string|null $domId   id блока-якоря (в ленте уникальный на тему; по умолчанию 'poll')
  */
 $poll     = $panel['poll'];
 $options  = $panel['options'];
 $multiple = !empty($poll['multiple']);
 $canVote  = !empty($panel['can_vote']);
 $topicId  = (int)$topicId;
+$domId    = $domId ?? 'poll';
 ?>
-<div class="p-4 border-t border-zinc-200 bg-zinc-50" id="poll">
+<div class="p-4 border-t border-zinc-200 bg-zinc-50" id="<?= e($domId) ?>">
     <div class="flex items-center gap-2 mb-3">
         <i class="fa-solid fa-square-poll-vertical text-black/50" aria-hidden="true"></i>
         <span class="text-sm/5 font-medium text-black/75"><?= e((string)$poll['question']) ?></span>
