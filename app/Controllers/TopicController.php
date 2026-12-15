@@ -153,10 +153,12 @@ final class TopicController extends Controller
         $wantSchedule  = Request::input('schedule_enabled') === '1' && can('scheduled.create');
         $publishAt     = null;
 
+        [$titleMin, $titleMax] = Post::titleLimits();
+        $minBody = Post::minBody();
         $errors = [];
-        if (mb_strlen($title) < 3 || mb_strlen($title) > 150) $errors[] = 'Заголовок: от 3 до 150 символов.';
-        if (mb_strlen(trim($body)) < 2)                       $errors[] = 'Напишите текст сообщения.';
-        if (mb_strlen($body) > Post::maxBody())                $errors[] = 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.';
+        if (mb_strlen($title) < $titleMin || mb_strlen($title) > $titleMax) $errors[] = 'Заголовок: от ' . $titleMin . ' до ' . $titleMax . ' символов.';
+        if ($minBody > 0 && mb_strlen(trim($body)) < $minBody)              $errors[] = 'Сообщение слишком короткое: минимум ' . $minBody . ' символов.';
+        if (mb_strlen($body) > Post::maxBody())                             $errors[] = 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.';
 
         if ($wantPoll) {
             $poll = Poll::normalize($pollInput);
@@ -270,8 +272,9 @@ final class TopicController extends Controller
             redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
         }
 
-        if (mb_strlen(trim($body)) < 2) {
-            Session::flash('error', 'Напишите текст сообщения.');
+        $minBody = Post::minBody();
+        if ($minBody > 0 && mb_strlen(trim($body)) < $minBody) {
+            Session::flash('error', 'Сообщение слишком короткое: минимум ' . $minBody . ' символов.');
             Session::flashOld([
                 'body' => $body,
                 'schedule_enabled' => Request::input('schedule_enabled'),

@@ -63,11 +63,13 @@ final class PostController extends Controller
             redirect($editUrl);
         }
 
+        [$titleMin, $titleMax] = Post::titleLimits();
+        $minBody = Post::minBody();
         $errors = [];
-        if ($isFirst && (mb_strlen($title) < 3 || mb_strlen($title) > 150)) {
-            $errors[] = 'Заголовок: от 3 до 150 символов.';
+        if ($isFirst && (mb_strlen($title) < $titleMin || mb_strlen($title) > $titleMax)) {
+            $errors[] = 'Заголовок: от ' . $titleMin . ' до ' . $titleMax . ' символов.';
         }
-        if (mb_strlen(trim($body)) < 2)        $errors[] = 'Напишите текст сообщения.';
+        if ($minBody > 0 && mb_strlen(trim($body)) < $minBody) $errors[] = 'Сообщение слишком короткое: минимум ' . $minBody . ' символов.';
         if (mb_strlen($body) > Post::maxBody()) $errors[] = 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.';
 
         if ($errors) {
@@ -147,7 +149,7 @@ final class PostController extends Controller
                     . '; символов: ' . mb_strlen($oldBody) . ' → ' . mb_strlen($body)
                     . ($revision !== null ? '; прежний текст: ' . $revision : '; снапшот не сохранён'),
                 (int)$topicId,
-                ['post_id' => (int)$postId, 'author_id' => $authorId, 'revision' => $revision]
+                ['post_id' => (int)$postId, 'author_id' => (int)$authorId, 'revision' => $revision]
             );
         }
 

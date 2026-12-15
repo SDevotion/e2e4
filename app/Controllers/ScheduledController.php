@@ -87,7 +87,8 @@ final class ScheduledController extends Controller
 
             $errors = [];
             if (Request::invalidText() !== [])     $errors[] = self::ENCODING_ERROR;
-            if (mb_strlen(trim($body)) < 2)        $errors[] = 'Напишите текст сообщения.';
+            $minBody = Post::minBody();
+            if ($minBody > 0 && mb_strlen(trim($body)) < $minBody) $errors[] = 'Сообщение слишком короткое: минимум ' . $minBody . ' символов.';
             if (mb_strlen($body) > Post::maxBody()) $errors[] = 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.';
             $timeError = ScheduledTopic::timeError($publishAt);
             if ($timeError !== null)               $errors[] = $timeError;
@@ -159,9 +160,11 @@ final class ScheduledController extends Controller
         $errors = [];
         if (Request::invalidText() !== [])                     $errors[] = self::ENCODING_ERROR;
         if ($section === null)                                 $errors[] = 'Выберите раздел для публикации.';
-        if (mb_strlen($title) < 3 || mb_strlen($title) > 150)  $errors[] = 'Заголовок: от 3 до 150 символов.';
-        if (mb_strlen(trim($body)) < 2)                        $errors[] = 'Напишите текст сообщения.';
-        if (mb_strlen($body) > Post::maxBody())                 $errors[] = 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.';
+        [$titleMin, $titleMax] = Post::titleLimits();
+        $minBody = Post::minBody();
+        if (mb_strlen($title) < $titleMin || mb_strlen($title) > $titleMax) $errors[] = 'Заголовок: от ' . $titleMin . ' до ' . $titleMax . ' символов.';
+        if ($minBody > 0 && mb_strlen(trim($body)) < $minBody)              $errors[] = 'Сообщение слишком короткое: минимум ' . $minBody . ' символов.';
+        if (mb_strlen($body) > Post::maxBody())                             $errors[] = 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.';
         $timeError = ScheduledTopic::timeError($publishAt);
         if ($timeError !== null)                               $errors[] = $timeError;
         foreach ($pollErrors as $error)                        $errors[] = $error;
