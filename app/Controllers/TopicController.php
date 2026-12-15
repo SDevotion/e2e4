@@ -5,6 +5,7 @@ namespace App\Controllers;
 
 use App\Core\Auth;
 use App\Core\Controller;
+use App\Core\FileDB;
 use App\Core\Paginator;
 use App\Core\Request;
 use App\Core\Session;
@@ -196,7 +197,7 @@ final class TopicController extends Controller
                 'publish_at'  => (int)$publishAt,
                 'attachments' => Request::postArray('attachment_ids'),
             ]);
-            Attachment::syncScheduled(Request::postArray('attachment_ids'), Auth::id(), (int)$item['id']);
+            // Файлы закреплены внутри ScheduledTopic::create (под блокировкой записи).
 
             ModerationLog::record(
                 'scheduled.create',
@@ -211,11 +212,17 @@ final class TopicController extends Controller
         }
 
         $topic = Topic::create((int)$section['id'], Auth::id(), $title);
-        $post = Post::create((int)$topic['id'], Auth::id(), $body);
-        Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
 
-        // Вложения из модалки: свои черновики привязываются к первому сообщению.
-        Attachment::bind(Request::postArray('attachment_ids'), Auth::id(), (int)$topic['id'], (int)$post['id']);
+        // Создание первого сообщения и привязка вложений — под одной блокировкой
+        // темы, чтобы состав вложений не отставал от сообщения (единое правило
+        // атомарности, как в Post::delete / ScheduledTopic::publishOne).
+        $attachmentIds = Request::postArray('attachment_ids');
+        $post = FileDB::withLock('topics/' . (int)$topic['id'] . '.json', function () use ($topic, $body, $attachmentIds): array {
+            $post = Post::create((int)$topic['id'], Auth::id(), $body);
+            Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
+            Attachment::bind($attachmentIds, Auth::id(), (int)$topic['id'], (int)$post['id']);
+            return $post;
+        });
 
         if ($pollData !== null) {
             $poll = Poll::create((int)$topic['id'], Auth::id(), $pollData);
@@ -304,7 +311,7 @@ final class TopicController extends Controller
                 'publish_at'      => (int)$publishAt,
                 'attachments'     => Request::postArray('attachment_ids'),
             ]);
-            Attachment::syncScheduled(Request::postArray('attachment_ids'), Auth::id(), (int)$item['id']);
+            // Файлы закреплены внутри ScheduledTopic::create (под блокировкой записи).
             ModerationLog::record(
                 'scheduled.create',
                 'Сообщение в теме «' . $topic['title'] . '» запланировано на ' . format_date((int)$publishAt),
@@ -315,11 +322,14 @@ final class TopicController extends Controller
             redirect('/scheduled');
         }
 
-        $post = Post::create((int)$topic['id'], Auth::id(), $body);
-        Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
-
-        // Вложения из модалки: свои черновики привязываются к ответу.
-        Attachment::bind(Request::postArray('attachment_ids'), Auth::id(), (int)$topic['id'], (int)$post['id']);
+        // Ответ и привязка вложений — под одной блокировкой темы (атомарность).
+        $attachmentIds = Request::postArray('attachment_ids');
+        $post = FileDB::withLock('topics/' . (int)$topic['id'] . '.json', function () use ($topic, $body, $attachmentIds): array {
+            $post = Post::create((int)$topic['id'], Auth::id(), $body);
+            Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
+            Attachment::bind($attachmentIds, Auth::id(), (int)$topic['id'], (int)$post['id']);
+            return $post;
+        });
 
         Session::flash('success', 'Сообщение добавлено.');
         redirect(topic_url((int)$topic['id'], Post::pages((int)$topic['id']), 'post-' . (int)$post['id']));
@@ -377,8 +387,9 @@ final class TopicController extends Controller
         $this->requirePermissionFor('topic.delete', (int)$topic['author_id']);
 
         $section = Section::find((int)$topic['section_id']);
+        // Вложения удаляются внутри Topic::delete (под блокировкой темы) —
+        // единообразно с каскадом user.purge; отдельный вызов здесь не нужен.
         Topic::delete((int)$id);
-        Attachment::deleteForTopic((int)$id);
 
         $actor = Auth::user();
         ModerationLog::add(

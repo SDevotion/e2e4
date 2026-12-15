@@ -5,12 +5,12 @@ namespace App\Controllers;
 
 use App\Core\Auth;
 use App\Core\Controller;
-use App\Core\FileDB;
 use App\Core\Gate;
 use App\Core\Request;
 use App\Core\Session;
 use App\Models\Attachment;
 use App\Models\ModerationLog;
+use App\Models\Post;
 use App\Models\Settings;
 
 /**
@@ -18,6 +18,11 @@ use App\Models\Settings;
  * flash+редирект из формы под сообщением), раздача файлов и миниатюр с
  * проверкой права attachment.view. Файлы лежат в закрытом storage и отдаются
  * только здесь; не-изображения — всегда как скачивание (octet-stream).
+ *
+ * Раздача проверяет ДВА контура: право attachment.view и видимость объекта-
+ * владельца (живой пост / владелец черновика / право правки publication).
+ * Тело отдаётся потоком (fread), не буферизуется в памяти; App::run выделяет
+ * для этого лёгкую ветку без HTML-обёртки. Поддержан одиночный Range (206).
  */
 final class AttachmentController extends Controller
 {
@@ -53,10 +58,12 @@ final class AttachmentController extends Controller
         }
 
         $isDraft = (int)$a['post_id'] === 0;
-        // Черновик в модалке автор убирает всегда (часть сценария загрузки);
-        // опубликованное вложение — по праву attachment.delete (нет/свои/все).
+        // Черновик в модалке автор убирает ВСЕГДА (часть сценария загрузки) —
+        // это согласовано с описанием права attachment.delete в реестре и не
+        // зависит от того, отозвано ли право attachment.upload.
+        // Опубликованное вложение — по праву attachment.delete (нет/свои/все).
         $allowed = $isDraft
-            ? ((int)$a['user_id'] === Auth::id() && can('attachment.upload'))
+            ? ((int)$a['user_id'] === Auth::id())
             : Gate::allowsFor(Auth::user(), 'attachment.delete', (int)$a['user_id']);
         if (!$allowed) {
             if (Request::wantsJson()) $this->json(['ok' => false, 'errors' => ['Недостаточно прав для удаления вложения.']], 403);
@@ -98,20 +105,73 @@ final class AttachmentController extends Controller
 
         $a = Attachment::find($id);
         if ($a === null) $this->abort(404, 'Вложение не найдено.');
+        if (!$this->attachmentVisible($a)) $this->abort(404, 'Вложение не найдено.');
 
         $ext = (string)$a['ext'];
         $useThumb = $thumb && !empty($a['thumb']);
-        $raw = FileDB::get(Attachment::fileRel($id, $ext, $useThumb));
-        if ($raw === null && $useThumb) $raw = FileDB::get(Attachment::fileRel($id, $ext));
-        if ($raw === null) $this->abort(404, 'Файл вложения отсутствует.');
+        $path = STORAGE_PATH . '/' . Attachment::fileRel($id, $ext, $useThumb);
+        clearstatcache(true, $path);
+        if (!is_file($path) && $useThumb) {
+            $path = STORAGE_PATH . '/' . Attachment::fileRel($id, $ext);
+            clearstatcache(true, $path);
+        }
+        if (!is_file($path)) $this->abort(404, 'Файл вложения отсутствует.');
 
         $isImage = !empty($a['is_image']);
-        $len = strlen($raw);
+        $len = (int)@filesize($path);
+        $etag = '"att-' . $id . '-' . $len . '-' . ($useThumb ? 't' : 'f') . '"';
+        $lastModified = (int)($a['created_at'] ?? 0);
+
+        // Условный GET: стабильный ETag (файл по id неизменяем) + Last-Modified.
+        $inm = trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''));
+        $ims = (int)strtotime((string)($_SERVER['HTTP_IF_MODIFIED_SINCE'] ?? ''));
+        $notModified = ($inm !== '' && $inm === $etag)
+            || ($inm === '' && $lastModified > 0 && $ims > 0 && $ims >= $lastModified);
+        if ($notModified) {
+            http_response_code(304);
+            if (!headers_sent()) {
+                header('ETag: ' . $etag);
+                header('Cache-Control: private, max-age=86400');
+            }
+            return;
+        }
+
+        // Одиночный Range (докачка). Мультидиапазоны не поддерживаем — отдаём 200.
+        $start = 0;
+        $end = $len - 1;
+        $isRange = false;
+        $rangeHeader = trim((string)($_SERVER['HTTP_RANGE'] ?? ''));
+        if ($rangeHeader !== '' && preg_match('/^bytes=(\d*)-(\d*)$/', $rangeHeader, $rm) === 1) {
+            $s = $rm[1];
+            $e = $rm[2];
+            if ($s === '' && $e !== '') {
+                $suffix = (int)$e;
+                if ($suffix > 0) { $start = max(0, $len - $suffix); $isRange = true; }
+            } elseif ($s !== '') {
+                $start = (int)$s;
+                $end = ($e === '') ? $len - 1 : (int)$e;
+                $isRange = true;
+            }
+            if ($isRange && ($start > $end || $start >= $len)) {
+                http_response_code(416);
+                if (!headers_sent()) header('Content-Range: bytes */' . $len);
+                return;
+            }
+            if ($isRange) $end = min($end, $len - 1);
+        }
+
+        $fh = @fopen($path, 'rb');
+        if ($fh === false) $this->abort(404, 'Файл вложения отсутствует.');
+
+        http_response_code($isRange ? 206 : 200);
         if (!headers_sent()) {
             header('Content-Type: ' . ($isImage ? Attachment::mime($a) : 'application/octet-stream'));
             header('X-Content-Type-Options: nosniff');
             header('Accept-Ranges: bytes');
-            header('Content-Length: ' . $len);
+            header('ETag: ' . $etag);
+            if ($lastModified > 0) header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $lastModified) . ' GMT');
+            header('Content-Length: ' . ($end - $start + 1));
+            if ($isRange) header('Content-Range: bytes ' . $start . '-' . $end . '/' . $len);
             // filename* (RFC 5987, UTF-8) + ASCII-fallback для старых клиентов.
             $asciiName = preg_replace('/[^A-Za-z0-9._-]/', '_', (string)$a['name']) ?: 'file';
             header('Content-Disposition: ' . ($isImage ? 'inline' : 'attachment')
@@ -119,6 +179,35 @@ final class AttachmentController extends Controller
                 . "; filename*=UTF-8''" . rawurlencode((string)$a['name']));
             header('Cache-Control: private, max-age=86400');
         }
-        echo $raw;
+
+        // Потоковая отдача: файл не держим в памяти (важно для крупных вложений).
+        if ($start > 0) fseek($fh, $start);
+        $remaining = $end - $start + 1;
+        while ($remaining > 0 && !feof($fh)) {
+            $chunk = fread($fh, min(262144, $remaining));
+            if ($chunk === false || $chunk === '') break;
+            echo $chunk;
+            $remaining -= strlen($chunk);
+        }
+        fclose($fh);
+    }
+
+    /**
+     * Видимость объекта-владельца (право attachment.view проверено выше).
+     * Опубликованный файл — только если сообщение живо; черновик/закреплённый —
+     * владелец, а для закреплённых ещё и тот, кто вправе править publication.
+     */
+    private function attachmentVisible(array $a): bool
+    {
+        $postId = (int)$a['post_id'];
+        if ($postId > 0) {
+            return Post::find((int)$a['topic_id'], $postId) !== null;
+        }
+        $owner = (int)$a['user_id'];
+        if (Auth::id() === $owner) return true;
+        if ((int)$a['scheduled_id'] > 0) {
+            return Gate::allowsFor(Auth::user(), 'scheduled.edit', $owner);
+        }
+        return false;
     }
 }

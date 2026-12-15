@@ -5,6 +5,7 @@ namespace App\Controllers;
 
 use App\Core\Auth;
 use App\Core\Controller;
+use App\Core\FileDB;
 use App\Core\Paginator;
 use App\Core\Request;
 use App\Core\Session;
@@ -98,12 +99,21 @@ final class ScheduledController extends Controller
             }
 
             $attachmentIds = Request::postArray('attachment_ids');
-            $updated = ScheduledTopic::replace((int)$id, ['body' => $body, 'publish_at' => (int)$publishAt, 'attachments' => $attachmentIds]);
+            // replace + синхронизация вложений — под одной блокировкой записи,
+            // чтобы созревшая публикация не выпустилась между правкой и закреплением
+            // файлов. Владелец операций — редактор (Auth::id()): модератор, правящий
+            // чужую публикацию, добавляет СВОИ черновики (как при правке сообщения).
+            $updated = FileDB::withLock('scheduled/' . (int)$id . '.json', function () use ($id, $body, $publishAt, $attachmentIds): ?array {
+                $updated = ScheduledTopic::replace((int)$id, ['body' => $body, 'publish_at' => (int)$publishAt, 'attachments' => $attachmentIds]);
+                if ($updated !== null) {
+                    Attachment::syncScheduled($attachmentIds, Auth::id(), (int)$id);
+                }
+                return $updated;
+            });
             if ($updated === null) {
                 Session::flash('error', 'Публикация уже обработана — изменения не сохранены.');
                 redirect($this->returnTo());
             }
-            Attachment::syncScheduled($attachmentIds, (int)$item['author_id'], (int)$id);
 
             $changes = ModerationLog::diff(
                 ['publish_at' => format_date((int)$item['publish_at']), 'body' => (string)$item['body']],
@@ -172,7 +182,7 @@ final class ScheduledController extends Controller
         }
 
         $attachmentIds = Request::postArray('attachment_ids');
-        $updated = ScheduledTopic::replace((int)$id, [
+        $replaceData = [
             'section_id' => $sectionId,
             'title'      => $title,
             'body'       => $body,
@@ -181,12 +191,20 @@ final class ScheduledController extends Controller
             'is_closed'  => can('topic.close') ? Request::input('is_closed') === '1' : !empty($item['is_closed']),
             'publish_at' => (int)$publishAt,
             'attachments' => $attachmentIds,
-        ]);
+        ];
+        // replace + синхронизация вложений — под одной блокировкой записи (атомарность),
+        // владелец операций — редактор (Auth::id()), как при правке сообщения.
+        $updated = FileDB::withLock('scheduled/' . (int)$id . '.json', function () use ($id, $replaceData, $attachmentIds): ?array {
+            $updated = ScheduledTopic::replace((int)$id, $replaceData);
+            if ($updated !== null) {
+                Attachment::syncScheduled($attachmentIds, Auth::id(), (int)$id);
+            }
+            return $updated;
+        });
         if ($updated === null) {
             Session::flash('error', 'Публикация уже обработана — изменения не сохранены.');
             redirect($this->returnTo());
         }
-        Attachment::syncScheduled($attachmentIds, (int)$item['author_id'], (int)$id);
 
         $fromSection = Section::find((int)$item['section_id']);
         $changes = ModerationLog::diff(
