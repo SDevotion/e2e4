@@ -371,7 +371,8 @@ final class Settings
     /**
      * Нормализация списка расширений: строка «jpg, png, zip» или массив;
      * нижний регистр, без точки, только латиница/цифры до 10 символов,
-     * дедупликация, не больше 40 штук.
+     * дедупликация, не больше 40 штук. Заведомо запрещённые форматы
+     * (Attachment::DENIED_EXT) отбрасываются, чтобы не показывать их как «разрешённые».
      *
      * @param array<int, mixed>|string $value
      * @return array<int, string>
@@ -383,6 +384,9 @@ final class Settings
         foreach ($parts as $ext) {
             $ext = ltrim(strtolower(trim((string)$ext)), '.');
             if ($ext === '' || preg_match('/^[a-z0-9]{1,10}$/', $ext) !== 1) continue;
+            // Заведомо запрещённые форматы не показываем как «разрешённые»:
+            // create() всё равно их отклонит (Attachment::DENIED_EXT).
+            if (in_array($ext, Attachment::DENIED_EXT, true)) continue;
             $out[$ext] = true;
             if (count($out) >= 40) break;
         }

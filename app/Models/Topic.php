@@ -15,6 +15,10 @@ use App\Core\Queue;
  * сообщения (last_post_author_id/created_at/page) — лента строит карточку без
  * чтения журнала posts/topic_{id}. liveIndex() кэшируется между запросами по
  * структурной версии индексов (liveVersion).
+ *
+ * v6: удаление темы каскадно убирает вложения (Attachment::deleteForTopic)
+ * под блокировкой темы — единообразно для всех путей удаления (контроллер и
+ * фоновый каскад user.purge), а не отдельным вызовом в контроллере.
  */
 final class Topic
 {
@@ -299,6 +303,12 @@ final class Topic
             FileDB::jsonDelete('posts/meta_' . $id);
             FileDB::jsonDelete('views/topic_' . $id);
             Poll::forget($id);
+
+            // Вложения темы убираем здесь же, под блокировкой темы: это единое
+            // правило каскада для всех путей удаления (контроллер, user.purge).
+            // Файлы мягко удалённых сообщений уже лежат в trash/post_* и будут
+            // вычищены gcTrash — deleteForTopic их не трогает (tombstone в индексе).
+            Attachment::deleteForTopic($id);
 
             // Журналы тел — в корзину темы (7 дней), затем topic.purge дочистит.
             // Тела лежат в чанках posts/bodies_{id}_{c}.jsonl (+ legacy без чанка).

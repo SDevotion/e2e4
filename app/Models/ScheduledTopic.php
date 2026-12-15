@@ -21,6 +21,9 @@ use App\Core\Paginator;
  *
  * Публикацию в срок выполняют bin/worker.php и tick(); publishOne() идемпотентен.
  * Права общие для тем и сообщений (scheduled.*), проверяются в контроллерах.
+ *
+ * Вложения закрепляются за записью сразу при create() под её блокировкой
+ * (Attachment::reserve) — между созданием и закреплением нет окна.
  */
 final class ScheduledTopic
 {
@@ -93,6 +96,10 @@ final class ScheduledTopic
             FileDB::recordCreate(self::DIR, $id, $item);
             FileDB::logAppend(self::INDEX, self::indexRow($item));
             self::forgetTick();
+            // Закрепляем файлы за записью сразу, под её блокировкой: между
+            // созданием и закреплением не должно быть окна (единое правило
+            // атомарности вложений, как в Post::delete / publishOne).
+            Attachment::reserve($item['attachments'], (int)$item['author_id'], $id);
             return $item;
         });
     }

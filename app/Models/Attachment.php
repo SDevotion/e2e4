@@ -27,15 +27,12 @@ use App\Core\FileDB;
  * Изображения (GD): если разрешение больше image_max_width/height — картинка
  * пропорционально уменьшается до рамки resize_width × resize_height;
  * миниатюра — центральный кроп до точного thumb_width × thumb_height.
+ * Перед декодированием в GD действует лимит числа пикселей (MAX_IMAGE_PIXELS).
+ * Лимиты «на сообщение» (max_files / max_total_mb) проверяются и при привязке
+ * (bind/reserve), учитывая уже прикреплённые файлы.
  */
 final class Attachment
 {
-    /** Расширения, которые считаем изображениями (растровые, безопасные для inline). */
-    public const IMAGE_MIME = [
-        'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
-        'png' => 'image/png', 'gif' => 'image/gif', 'webp' => 'image/webp',
-    ];
-
     private const MIME = [
         'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png',
         'gif' => 'image/gif', 'webp' => 'image/webp',
@@ -51,7 +48,7 @@ final class Attachment
     ];
 
     /** Запрещены всегда, даже если администратор добавит их в список форматов. */
-    private const DENIED_EXT = [
+    public const DENIED_EXT = [
         'php', 'php3', 'php4', 'php5', 'php7', 'phtml', 'phar', 'cgi', 'pl', 'py',
         'sh', 'exe', 'bat', 'cmd', 'js', 'html', 'htm', 'xhtml', 'svg', 'svgz', 'htaccess',
     ];
@@ -60,6 +57,9 @@ final class Attachment
     private const DIR       = 'attachments';
     private const FILES     = 'attachments/files';
     private const DRAFT_TTL = 604800; // 7 дней
+
+    /** Предел числа пикселей загружаемого изображения (до декодирования в GD). */
+    private const MAX_IMAGE_PIXELS = 40000000; // 40 Мпикс
 
     /** Относительный путь бинарника (используется и контроллером раздачи). */
     public static function fileRel(int $id, string $ext, bool $thumb = false): string
@@ -155,7 +155,8 @@ final class Attachment
 
     /**
      * Вложения под сообщением: все, кроме вставленных в текст — вставка
-     * определяется по URL /attachment/{id} (и /thumb) в теле сообщения.
+     * определяется по markdown-ссылке/картинке [...](.../attachment/{id}...) в теле
+     * (голое упоминание URL в коде/цитате вложение из панели не убирает).
      * @param string|null $body если передано — не читаем журнал тел повторно
      *                          (оптимизация: рендер страницы уже имеет тело).
      * @return array<int, array> строки viewRow()
@@ -169,7 +170,7 @@ final class Attachment
         $out = [];
         foreach ($items as $a) {
             $id = (int)$a['id'];
-            if ($body !== '' && preg_match('#/attachment/' . $id . '(?!\d)#', $body) === 1) continue;
+            if ($body !== '' && preg_match('#\[[^\]]*\]\([^)]*/attachment/' . $id . '(?!\d)[^)]*\)#', $body) === 1) continue;
             $out[] = self::viewRow($a);
         }
         return $out;
@@ -191,6 +192,13 @@ final class Attachment
             'is_image' => !empty($a['is_image']),
             'thumb'    => !empty($a['thumb']),
         ], self::forPost($topicId, $postId));
+    }
+
+    /** Лимиты «на сообщение/публикацию»: [max_files, max_total_bytes]. */
+    private static function limits(): array
+    {
+        $s = Settings::attachments();
+        return [(int)$s['max_files'], (int)$s['max_total_mb'] * 1048576];
     }
 
     /** Ограничения для клиентской проверки в модалке (сервер проверяет повторно). */
@@ -231,8 +239,12 @@ final class Attachment
         }
 
         $name = trim((string)($file['name'] ?? ''));
-        $name = (string)preg_replace('/[\x00-\x1F\x7F]/u', '', $name);
-        $name = mb_substr(basename(str_replace('\\', '/', $name)), 0, 120);
+        $name = basename(str_replace('\\', '/', $name));
+        // Байтовая очистка control-символов (без /u — не даёт null на битом UTF-8)
+        // и замена невалидных UTF-8 последовательностей, чтобы имя не «схлопывалось».
+        $name = (string)preg_replace('/[\x00-\x1F\x7F]/', '', $name);
+        $name = mb_convert_encoding($name, 'UTF-8', 'UTF-8');
+        $name = mb_substr(trim($name), 0, 120);
         if ($name === '') $name = 'file';
 
         $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
@@ -256,7 +268,7 @@ final class Attachment
         $raw = @file_get_contents($tmp);
         if ($raw === false) return $fail('Не удалось прочитать загруженный файл.');
 
-        $isImage = isset(self::IMAGE_MIME[$ext]);
+        $isImage = isset(self::MIME[$ext]) && str_starts_with(self::MIME[$ext], 'image/');
         $width = 0;
         $height = 0;
         $thumbData = null;
@@ -265,6 +277,11 @@ final class Attachment
             if ($info === false) return $fail('Файл «' . $name . '» не является корректным изображением.');
             $width = (int)$info[0];
             $height = (int)$info[1];
+            // Защита от decompression-bomb: лимит пикселей проверяем ДО декодирования
+            // в GD (imagecreatefromstring выделил бы width*height*4 байт памяти).
+            if ($width * $height > self::MAX_IMAGE_PIXELS) {
+                return $fail('Разрешение изображения слишком велико (максимум ' . (int)(self::MAX_IMAGE_PIXELS / 1000000) . ' Мпикс).');
+            }
             $thumbData = self::processImage($raw, $ext, $width, $height, $s);
             $size = strlen($raw);
         }
@@ -305,11 +322,19 @@ final class Attachment
      * Выпуск отложенной публикации ($scheduledId > 0): только файлы, закреплённые
      * именно за этой записью планировщика (владелец не важен — список проверен
      * при закреплении). Чужие/уже привязанные id молча пропускаются.
-     * Возвращает число привязанных.
+     * Лимиты «на сообщение» учитывают уже привязанные файлы (повторные правки
+     * не накапливают сверх max_files / max_total_mb). Возвращает число привязанных.
      */
     public static function bind(array $ids, int $userId, int $topicId, int $postId, int $scheduledId = 0): int
     {
         $ids = array_values(array_unique(array_map('intval', $ids)));
+        [$maxFiles, $maxTotal] = self::limits();
+        $count = 0;
+        $total = 0;
+        foreach (self::forPost($topicId, $postId) as $e) {
+            $count++;
+            $total += (int)$e['size'];
+        }
         $n = 0;
         foreach ($ids as $id) {
             if ($id <= 0) continue;
@@ -323,6 +348,10 @@ final class Attachment
                 continue;
             }
 
+            if ($count >= $maxFiles) break;
+            $size = (int)$a['size'];
+            if ($total + $size > $maxTotal) continue;
+
             $a['topic_id'] = $topicId;
             $a['post_id'] = $postId;
             $a['scheduled_id'] = 0;
@@ -334,15 +363,27 @@ final class Attachment
             } else {
                 FileDB::logAppend(self::drafts($userId), ['id' => $id, 'deleted' => true]);
             }
+            $count++;
+            $total += $size;
             $n++;
         }
         return $n;
     }
 
-    /** Закрепление своих свободных черновиков за отложенной публикацией. */
+    /**
+     * Закрепление своих свободных черновиков за отложенной публикацией.
+     * Лимиты «на публикацию» учитывают уже закреплённые файлы.
+     */
     public static function reserve(array $ids, int $userId, int $scheduledId): int
     {
         $ids = array_values(array_unique(array_map('intval', $ids)));
+        [$maxFiles, $maxTotal] = self::limits();
+        $count = 0;
+        $total = 0;
+        foreach (self::forScheduled($scheduledId) as $e) {
+            $count++;
+            $total += (int)$e['size'];
+        }
         $n = 0;
         foreach ($ids as $id) {
             if ($id <= 0 || $scheduledId <= 0) continue;
@@ -350,10 +391,16 @@ final class Attachment
             if ($a === null || (int)$a['user_id'] !== $userId || (int)$a['post_id'] !== 0
                 || (int)($a['scheduled_id'] ?? 0) !== 0) continue;
 
+            if ($count >= $maxFiles) break;
+            $size = (int)$a['size'];
+            if ($total + $size > $maxTotal) continue;
+
             $a['scheduled_id'] = $scheduledId;
             FileDB::recordPut(self::DIR, $id, $a);
             FileDB::logAppend(self::scheduledIndex($scheduledId), ['id' => $id]);
             FileDB::logAppend(self::drafts($userId), ['id' => $id, 'deleted' => true]);
+            $count++;
+            $total += $size;
             $n++;
         }
         return $n;
@@ -501,7 +548,8 @@ final class Attachment
 
     /**
      * Плановая уборка вложений (псевдо-cron / bin/cron.php, группа «Обслуживание»).
-     * Инкрементальный обход записей attachments/{id}.json с курсором и бюджетом:
+     * Покадровый обход ТОЛЬКО записей attachments/{id}.json (не всего хранилища):
+     * курсор + бюджет времени, как в остальных инкрементальных GC (#1):
      *  - осиротевшие привязки (post_id > 0, сообщение исчезло без корзины);
      *  - осиротевшие закрепления (scheduled_id > 0, запись планировщика исчезла
      *    или уже не pending);
@@ -515,45 +563,60 @@ final class Attachment
         $cutoff = time() - self::DRAFT_TTL;
         $removed = 0;
         $compactSet = [];
-        // Обходим ТОЛЬКО каталог attachments/ — не всё хранилище.
-        $attachRoot = STORAGE_PATH . '/attachments';
-        if (!is_dir($attachRoot)) return 0;
-        FileDB::walkIncremental('cron/gc_attach_state', static function (string $path) use ($cutoff, &$removed, &$compactSet, $attachRoot): void {
-            // walkIncremental обходит всё хранилище; пропускаем файлы вне attachments/
-            if (strpos($path, $attachRoot . '/') !== 0) return;
-            $rel = substr($path, strlen(STORAGE_PATH) + 1);
-            // Только записи attachments/{id}.json: не журналы (*.jsonl), не meta.json, не бинарники files/.
-            if (preg_match('/^attachments\/(\d+)\.json$/', $rel, $m) !== 1) return;
-            $id = (int)$m[1];
-            $a = self::find($id);
-            if ($a === null) return;
 
-            $postId = (int)$a['post_id'];
-            if ($postId > 0) {
-                if (Post::find((int)$a['topic_id'], $postId) === null) {
-                    self::remove($id);
-                    $removed++;
-                    $compactSet['post_' . $a['topic_id'] . '_' . $postId] = true;
-                    $compactSet['topic_' . $a['topic_id']] = true;
+        $dir = STORAGE_PATH . '/attachments';
+        if (!is_dir($dir)) return 0;
+
+        // Курсор прошлого прохода (имя последнего обработанного файла). Журналы
+        // (*.jsonl), meta.json и бинарники files/ в выборку не попадают.
+        $stateRel = 'cron/gc_attach_dir_state';
+        $cursor = (string)(FileDB::jsonRead($stateRel)['cursor'] ?? '');
+        $files = glob($dir . '/*.json') ?: [];
+        sort($files);
+
+        $deadline = microtime(true) + 0.2;
+        $last = null;
+        $done = true;
+        foreach ($files as $file) {
+            if ($cursor !== '' && $file <= $cursor) continue;
+            $last = $file;
+            if (preg_match('/^(\d+)\.json$/', basename($file), $m) === 1) {
+                $id = (int)$m[1];
+                $a = self::find($id);
+                if ($a !== null) {
+                    $postId = (int)$a['post_id'];
+                    if ($postId > 0) {
+                        if (Post::find((int)$a['topic_id'], $postId) === null) {
+                            self::remove($id);
+                            $removed++;
+                            $compactSet['post_' . $a['topic_id'] . '_' . $postId] = true;
+                            $compactSet['topic_' . $a['topic_id']] = true;
+                        }
+                    } else {
+                        $schedId = (int)($a['scheduled_id'] ?? 0);
+                        if ($schedId > 0) {
+                            $item = ScheduledTopic::find($schedId);
+                            if ($item === null || ($item['status'] ?? '') !== 'pending') {
+                                self::remove($id);
+                                $removed++;
+                                $compactSet['scheduled_' . $schedId] = true;
+                            }
+                        } elseif ((int)$a['created_at'] < $cutoff) {
+                            self::remove($id);
+                            $removed++;
+                            $compactSet['drafts_' . $a['user_id']] = true;
+                        }
+                    }
                 }
-                return;
             }
-            $schedId = (int)($a['scheduled_id'] ?? 0);
-            if ($schedId > 0) {
-                $item = ScheduledTopic::find($schedId);
-                if ($item === null || ($item['status'] ?? '') !== 'pending') {
-                    self::remove($id);
-                    $removed++;
-                    $compactSet['scheduled_' . $schedId] = true;
-                }
-                return;
-            }
-            if ((int)$a['created_at'] < $cutoff) {
-                self::remove($id);
-                $removed++;
-                $compactSet['drafts_' . $a['user_id']] = true;
-            }
-        }, 0.2);
+            if (microtime(true) >= $deadline) { $done = false; break; }
+        }
+
+        if ($done) {
+            FileDB::deleteFile($stateRel . '.json');
+        } else {
+            FileDB::put($stateRel . '.json', json_encode(['cursor' => $last]), false);
+        }
 
         // Компакция затронутых журналов: убираем накопленные tombstone.
         foreach (array_keys($compactSet) as $journalSuffix) {

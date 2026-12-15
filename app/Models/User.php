@@ -21,6 +21,11 @@ use App\Core\RateLimiter;
  * Каскад также убирает отложенные публикации автора (ScheduledTopic::
  * forgetForUser) — ДО каскада по темам, чтобы созревший черновик не
  * опубликовался посреди уборки; каждая запись логируется как scheduled.delete.
+ *
+ * v6: каскад убирает и вложения — привязанные уходят вместе с темами/сообщениями
+ * (Topic::delete / Post::deleteMany), закреплённые — с отложенными публикациями,
+ * свободные черновики удаляются в финале purge(); счётчик attachment.upload
+ * очищается вместе с прочими rate-limit счётчиками.
  */
 final class User
 {
@@ -351,7 +356,7 @@ final class User
 
         // Быстрая личная уборка (O(1))
         Reads::forgetForUser($id);
-        foreach (['topic.create', 'post.create', 'post.edit', 'profile.update', 'profile.password', 'unread.markAll', 'mail.test'] as $action) {
+        foreach (['topic.create', 'post.create', 'post.edit', 'attachment.upload', 'profile.update', 'profile.password', 'unread.markAll', 'mail.test'] as $action) {
             RateLimiter::clear($action, (string)$id);
         }
 
@@ -422,7 +427,7 @@ final class User
                 $title = (string)$topic['title'];
                 $count = (int)$topic['posts_count'];
 
-                Topic::delete($topicId, $actorId, $actorName); // сам поставит topic.purge
+                Topic::delete($topicId, $actorId, $actorName); // сам поставит topic.purge и уберёт вложения
                 $topicsDeleted++;
                 $postsDeleted += $count;
 
@@ -489,6 +494,13 @@ final class User
         PasswordReset::forgetForUser($id);
         EmailVerification::forgetForUser($id);
 
+        // Свободные черновики вложений автора убираем сразу: привязанные файлы
+        // уже ушли в каскаде тем/сообщений, закреплённые — в каскаде отложенных
+        // публикаций выше. Иначе они оставались бы жить и раздаваться до TTL GC.
+        foreach (Attachment::forUser($id) as $draft) {
+            Attachment::remove((int)$draft['id']);
+        }
+
         $ownReports = Report::forgetForUser($id);
         if ($ownReports !== []) {
             $reportsRemovedCnt += count($ownReports);
@@ -502,7 +514,7 @@ final class User
             );
         }
 
-        foreach (['topic.create', 'post.create', 'post.edit', 'profile.update', 'profile.password', 'unread.markAll', 'mail.test'] as $action) {
+        foreach (['topic.create', 'post.create', 'post.edit', 'attachment.upload', 'profile.update', 'profile.password', 'unread.markAll', 'mail.test'] as $action) {
             RateLimiter::clear($action, (string)$id);
         }
 
