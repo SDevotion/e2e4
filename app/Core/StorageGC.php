@@ -14,10 +14,18 @@ namespace App\Core;
  * (5D), файловые шарды cache/* не читаются; каталог удаляется один раз под маркером.
  * v5.4: мьютексы сущностей (topics/{id}.json.lock, scheduled/{id}.json.lock)
  * живут без файла данных и не вычищаются как сироты — замок живой, путь прежний.
+ * v6.2 (perf, F3): замки рендера micro-cache (locks/http_*.lock) версионно-
+ * независимы и убираются отдельным детерминированным проходом gcHttpLocks():
+ * glob по каталогу locks/ (не зависит от курсора/бюджета инкрементального обхода),
+ * собственный короткий TTL (замок рендера живёт секунды), сброс stat-кэша перед
+ * чтением mtime и flock-гард от удаления удерживаемого замка. Пул locks/ и
+ * мьютексы сущностей этим проходом не трогаются.
  */
 final class StorageGC
 {
     private const SIDE_TTL = 7 * 86400;
+    /** Замок рендера живёт секунды (guard ждёт до 2 с); час без касания — брошенный. */
+    private const HTTP_LOCK_TTL = 3600;
     private const PROBABILITY = 500;
     private const DATA_SUFFIXES = ['.json', '.jsonl', '.md', '.html'];
 
@@ -38,6 +46,9 @@ final class StorageGC
             }
             Db::metaSet('legacy_cache_cleaned', (string)time());
         }
+
+        // Замки рендера micro-cache — отдельным детерминированным проходом.
+        self::gcHttpLocks();
 
         $cutoff = time() - self::SIDE_TTL;
         $suffixes = self::DATA_SUFFIXES;
@@ -82,5 +93,37 @@ final class StorageGC
             fclose($fh);
             @unlink($lockPath);
         });
+    }
+
+    /**
+     * Протухшие замки рендера micro-cache (locks/http_*.lock).
+     *
+     * Детерминированный проход glob по каталогу locks/ — в отличие от
+     * инкрементального обхода сайдкаров он всегда завершается за один вызов и не
+     * зависит от курсора/бюджета. Каталог http-локов ограничен (имя не зависит
+     * от версии контента, F3), поэтому glob дешёвый.
+     *
+     * Перед чтением mtime сбрасывается stat-кэш: иначе после touch() в том же
+     * процессе PHP мог бы отдать закэшированное «свежее» время, и протухший замок
+     * не удалился бы. flock-гард не даёт убрать замок, который прямо сейчас
+     * удерживает рендерящий процесс. Пул (locks/{xx}.lock) и свежие замки целы.
+     */
+    private static function gcHttpLocks(): void
+    {
+        $dir = STORAGE_PATH . '/locks';
+        if (!is_dir($dir)) return;
+
+        $cutoff = time() - self::HTTP_LOCK_TTL;
+        foreach (glob($dir . '/http_*.lock') ?: [] as $lockPath) {
+            clearstatcache(true, $lockPath);
+            if ((int)@filemtime($lockPath) >= $cutoff) continue;
+
+            $fh = @fopen($lockPath, 'c+');
+            if ($fh === false) continue;
+            if (!@flock($fh, LOCK_EX | LOCK_NB)) { fclose($fh); continue; }
+            @flock($fh, LOCK_UN);
+            fclose($fh);
+            @unlink($lockPath);
+        }
     }
 }

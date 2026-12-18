@@ -24,6 +24,13 @@ namespace App\Core;
  * v6.2 (perf): вероятностная уборка выполняется после отдачи ответа
  * (shutdown-хук), а не внутри запроса. Принудительная уборка ($force=true,
  * вызов из cron) остаётся синхронной — задача должна отработать в своём бюджете.
+ *
+ * v6.3 (perf, F12): дедуп сравнивает длину и sha1 значения (колонка value_hash),
+ * а не сам блоб — SQLite не читает и не сравнивает сотни КБ на каждом set, и
+ * блоб больше не передаётся вторым параметром. Длина отсекает большинство
+ * изменений даром, хэш подтверждает совпадение без полного сравнения.
+ * v6.3 (perf, F15): set() принимает только массивы; скаляр — полный no-op
+ * (раньше он оседал в per-request мемо, создавая фантомное «попадание»).
  */
 final class Cache
 {
@@ -107,27 +114,32 @@ final class Cache
 
     public static function set(string $key, mixed $value): void
     {
-        self::$local[$key] = $value;
+        // Кэшируются только массивы (F15): скаляр не создаёт фантом в local-мемо.
         if (!is_array($value)) return;
+
+        self::$local[$key] = $value;
 
         if (self::driver() === 'apcu') { apcu_store($key, $value, self::ENTRY_TTL); return; }
 
         $blob = serialize($value);
+        $hash = sha1($blob);
         $now  = time();
 
         // Дедупликация: идентичное живое значение уже хранится — не перезаписываем.
-        // Длина проверяется первой: при другом размере SQLite не сравнивает блоб.
+        // Длина отсекает изменения даром, хэш подтверждает совпадение без чтения
+        // и сравнения самого блоба (F12). Блоб вторым параметром не передаётся.
         if (Db::scalar(
-            'SELECT 1 FROM cache WHERE key = ? AND expires_at > ? AND length(value) = ? AND value = ?',
-            [$key, $now, strlen($blob), $blob]
+            'SELECT 1 FROM cache WHERE key = ? AND expires_at > ? AND length(value) = ? AND value_hash = ?',
+            [$key, $now, strlen($blob), $hash]
         ) !== null) {
             return;
         }
 
         Db::run(
-            'INSERT INTO cache(key, grp, value, expires_at) VALUES(?, ?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET grp = excluded.grp, value = excluded.value, expires_at = excluded.expires_at',
-            [$key, self::groupForKey($key), $blob, $now + self::ENTRY_TTL]
+            'INSERT INTO cache(key, grp, value, value_hash, expires_at) VALUES(?, ?, ?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET grp = excluded.grp, value = excluded.value,
+                value_hash = excluded.value_hash, expires_at = excluded.expires_at',
+            [$key, self::groupForKey($key), $blob, $hash, $now + self::ENTRY_TTL]
         );
     }
 

@@ -13,6 +13,15 @@ namespace App\Core;
  * v6: в версию темы добавлен журнал вложений attachments/topic_{id}.jsonl —
  * привязка/удаление файла меняет страницу темы и должно сбрасывать её кэш
  * мгновенно (как posts/polls), а не ждать TTL.
+ * v6.2 (perf, F3): имя замка рендера больше не зависит от версии контента —
+ * замок защищает рендер страницы, а не конкретную ревизию. После захвата
+ * serveHit() перепроверяет кэш, поэтому смена версии во время ожидания
+ * корректна; версионно-независимое имя не плодит lock-файл на каждую запись.
+ * v6.3 (perf, F7): ключ ЗАПИСи фиксируется на момент промаха (до чтения данных
+ * контроллером), а не на момент конца рендера. Иначе запись, пришедшая во время
+ * рендера, сохранила бы устаревшее тело под НОВОЙ версией и отдавала его гостям
+ * до TTL. Под зафиксированной (старой) версии такое тело просто осиротеет:
+ * читатели считают ключ от текущей ревизии и его не увидят, TTL уберёт запись.
  *
  *  - Micro-cache только для гостей без session-cookie: GET '/'|'/section/{id}'|'/topic/{id}'.
  *  - ETag/304 для всех GET-200 HTML; авторизованным — private, no-cache.
@@ -24,6 +33,13 @@ final class HttpCache
     private static int $hits = 0;
     private static int $misses = 0;
     private static int $notModified = 0;
+
+    /**
+     * Ключ, под которым будет сохранён результат текущего рендера. Фиксируется
+     * на промахе serveHit() (версия до чтения данных) и потребляется finalize().
+     * @var string|null
+     */
+    private static ?string $renderKey = null;
 
     public static function eligible(): bool
     {
@@ -78,6 +94,16 @@ final class HttpCache
         return 'g:' . ContentVersion::get();
     }
 
+    /**
+     * Идентификатор замка рендера: только адрес и страница, без версии контента.
+     * Версионно-независимое имя не создаёт новый lock-файл на каждую запись (F3).
+     */
+    private static function lockId(): string
+    {
+        $page = max(1, (int)($_GET['page'] ?? 1));
+        return Request::path() . '|p=' . $page;
+    }
+
     private static function clientHas(string $etag): bool
     {
         $header = (string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? '');
@@ -103,13 +129,20 @@ final class HttpCache
     {
         if (!self::eligible()) return false;
 
-        $entry = Cache::get(self::key());
+        $key = self::key();
+        $entry = Cache::get($key);
         if (!is_array($entry) || (int)($entry['expires'] ?? 0) < time()) {
             self::$misses++;
+            // Промах: фиксируем ключ (версию) до чтения данных контроллером (F7).
+            // Повторный промах после захвата замка перезафиксирует более свежую
+            // версию — рендер начнётся после неё, значит тело ей соответствует.
+            self::$renderKey = $key;
             return false;
         }
 
         self::$hits++;
+        // Отдаём из кэша — запись в finalize не понадобится.
+        self::$renderKey = null;
         $etag = (string)$entry['etag'];
         if (!headers_sent()) {
             header('ETag: ' . $etag);
@@ -127,6 +160,11 @@ final class HttpCache
 
     public static function finalize(string $body, bool $cacheable): void
     {
+        // Ключ записи — зафиксированный на промахе (F7); если промаха не было
+        // (прямой вызов finalize), falls back на текущий ключ — прежнее поведение.
+        $storeKey = self::$renderKey;
+        self::$renderKey = null;
+
         $status = http_response_code();
         if ($status !== 200) {
             echo $body;
@@ -152,7 +190,7 @@ final class HttpCache
         }
 
         if ($cacheable && !self::hasSetCookie()) {
-            Cache::set(self::key(), [
+            Cache::set($storeKey ?? self::key(), [
                 'body'    => $body,
                 'etag'    => $etag,
                 'expires' => time() + self::TTL,
@@ -173,7 +211,7 @@ final class HttpCache
         if (!self::eligible()) return null;
         $dir = STORAGE_PATH . '/locks';
         if (!is_dir($dir)) @mkdir($dir, 0775, true);
-        $file = $dir . '/http_' . sha1(self::key()) . '.lock';
+        $file = $dir . '/http_' . sha1(self::lockId()) . '.lock';
         $fh = @fopen($file, 'c+');
         if ($fh === false) return null;
 

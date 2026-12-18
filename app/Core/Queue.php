@@ -8,10 +8,17 @@ namespace App\Core;
  * Обработчики идемпотентны; при сбое задача повторяется до MAX_ATTEMPTS.
  * Уникальные id — AUTOINCREMENT; готовые к выполнению — индекс (status, id).
  * complete() удаляет строку; fail() инкрементит attempts и помечает failed.
+ *
+ * v6.2 (perf, F14): мёртвые задачи (failed, attempts >= MAX_ATTEMPTS) больше не
+ * копятся вечно — gc() убирает их по сроку хранения DEAD_TTL от failed_at.
+ * Окно хранения даёт администратору время разобрать инцидент в диспетчере.
  */
 final class Queue
 {
     public const MAX_ATTEMPTS = 5;
+
+    /** Срок хранения мёртвой задачи для разбора инцидента (7 дней). */
+    private const DEAD_TTL = 604800;
 
     public static function enqueue(string $type, array $payload): int
     {
@@ -54,6 +61,23 @@ final class Queue
         return (int)Db::scalar(
             'SELECT COUNT(*) FROM queue WHERE status = ? OR (status = ? AND attempts < ?)',
             ['pending', 'failed', self::MAX_ATTEMPTS]
+        );
+    }
+
+    /**
+     * Уборка мёртвых задач (F14): failed с исчерпанными попытками, старше
+     * DEAD_TTL от failed_at. Живые (pending) и повторяемые (failed, attempts <
+     * MAX_ATTEMPTS) не трогаются. $force=true — из cron; иначе вероятностно.
+     * @return int число удалённых строк
+     */
+    public static function gc(bool $force = false): int
+    {
+        if (!$force && random_int(1, 100) !== 1) return 0;
+
+        return Db::run(
+            'DELETE FROM queue
+              WHERE status = ? AND attempts >= ? AND failed_at IS NOT NULL AND failed_at < ?',
+            ['failed', self::MAX_ATTEMPTS, time() - self::DEAD_TTL]
         );
     }
 

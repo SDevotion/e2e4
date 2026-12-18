@@ -31,14 +31,20 @@ namespace App\Core;
  * строки читаются только для страницы.
  * v21 (perf): sql_q/sql_ms в cpu_log — число SQL-запросов и их время на запрос;
  * сводка админки показывает стоимость SQL рядом с CPU.
+ * v22 (perf, F12): value_hash в cache — дедуп записи сравнивает длину и хэш,
+ * а не сам блоб: SQLite больше не читает/сравнивает сотни КБ на каждом set.
  *
  * v6 (perf): подготовленные запросы кэшируются на процесс, курсоры закрываются
  * сразу после выборки, ведутся счётчики запросов/времени SQL (stats()).
  * optimize() — обновление статистики планировщика, вызывается из cron.
+ * v6.3 (perf, F8): version() мемоизируется на запрос; bumpVersion() сбрасывает
+ * мемо ключа, чтобы запись в том же процессе была видна сразу. Кросс-процессная
+ * свежесть сохраняется: мемо живёт только в пределах запроса (как снапшоты
+ * Settings/Section/Stats), а ключ записи HttpCache фиксируется на промахе (F7).
  */
 final class Db
 {
-    public const SCHEMA_VERSION = 21;
+    public const SCHEMA_VERSION = 22;
 
     private const DB_FILE         = 'database.sqlite';
     private const BUSY_TIMEOUT_MS = 10000;
@@ -53,6 +59,9 @@ final class Db
 
     /** @var array<string, \PDOStatement> подготовленные запросы процесса */
     private static array $stmts = [];
+
+    /** @var array<string, int> per-request мемо ревизий (F8) */
+    private static array $versions = [];
 
     private static int $queries = 0;
     private static float $sqlMs = 0.0;
@@ -524,6 +533,12 @@ final class Db
             'ALTER TABLE cpu_log ADD COLUMN sql_q INTEGER NOT NULL DEFAULT 0',
             'ALTER TABLE cpu_log ADD COLUMN sql_ms REAL NOT NULL DEFAULT 0',
         ],
+        22 => [
+            // Хэш значения кэша (F12): дедуп записи сравнивает длину и sha1, а не
+            // сам блоб. Старые строки получают пустой хэш и при первой перезаписи
+            // наполняют его; кэш восстановимый, вне бэкапа, ContentVersion не бампит.
+            'ALTER TABLE cache ADD COLUMN value_hash TEXT NOT NULL DEFAULT \'\'',
+        ],
     ];
 
     public static function path(): string
@@ -713,11 +728,13 @@ final class Db
 
     /**
      * Ревизия сущности для ключей кэша (0 — сущность ещё не менялась).
-     * Замена Cache::fileVersion() для доменов, переехавших в БД.
+     * Per-request мемо (F8): повторные чтения одной ревизии в пределах запроса
+     * не ходят в БД. Бамп в том же процессе сбрасывает мемо ключа.
      */
     public static function version(string $key): int
     {
-        return (int)(self::scalar('SELECT rev FROM versions WHERE key = ?', [$key]) ?? 0);
+        if (isset(self::$versions[$key])) return self::$versions[$key];
+        return self::$versions[$key] = (int)(self::scalar('SELECT rev FROM versions WHERE key = ?', [$key]) ?? 0);
     }
 
     /** Бамп ревизии; вызывать в одной транзакции с записью сущности. */
@@ -727,6 +744,8 @@ final class Db
             'INSERT INTO versions(key, rev) VALUES(?, 1) ON CONFLICT(key) DO UPDATE SET rev = rev + 1',
             [$key]
         );
+        // Запись в этом же процессе должна быть видна сразу (F8).
+        unset(self::$versions[$key]);
     }
 
     public static function lock(string $name, int $ttl): bool
@@ -762,6 +781,7 @@ final class Db
         self::$txDepth = 0;
         self::$queries = 0;
         self::$sqlMs = 0.0;
+        self::$versions = [];
     }
 
     private static function migrate(\PDO $pdo): void

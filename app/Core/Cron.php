@@ -32,6 +32,15 @@ use App\Models\User;
  * Db::optimize() — статистика планировщика после уборок. Метки прочитанного
  * убираются не чаще раза в час: таблица reads растёт как «читатели × темы».
  * Форма результата группы не изменилась — шаблон диспетчера прежний.
+ *
+ * v6.2 (perf, F2): уборка протухших PHP-сессий. Штатный GC PHP на типовом
+ * php.ini отключён (session.gc_probability=0, рассчитан на файловые сессии и
+ * системный cron), поэтому с SQLite-handler таблица sessions иначе росла бы
+ * без предела. Активные сессии не трогаются — условие строго по expires_at.
+ *
+ * v6.3 (perf, F14): операционная гигиена — мёртвые задачи очереди по сроку
+ * хранения, протухшие advisory-локи и истёкшие токены активации/сброса. Всё это
+ * восстановимо/неusable по истечении срока, поэтому удаление безопасно.
  */
 final class Cron
 {
@@ -284,6 +293,8 @@ final class Cron
         if (microtime(true) < $deadline) Profiler::gc(true);
         if (microtime(true) < $deadline) RateLimiter::gc(true);
         if (microtime(true) < $deadline) ModerationLog::gc(true);
+        if (microtime(true) < $deadline) self::gcSessions();
+        if (microtime(true) < $deadline) self::gcOperational();
 
         // Уборки, которые раньше случайно попадали в пользовательский запрос.
         if (microtime(true) < $deadline) self::gcDerived();
@@ -301,6 +312,47 @@ final class Cron
         }
 
         return ['purged' => count($purged)];
+    }
+
+    /**
+     * Протухшие PHP-сессии (F2). Штатный GC PHP на типовом php.ini отключён,
+     * поэтому чистим сами. Условие строго по expires_at — активные сессии целы.
+     */
+    private static function gcSessions(): void
+    {
+        try {
+            (new SessionStore())->gc(0);
+        } catch (\Throwable $e) {
+            error_log('[Cron] sessions gc: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Операционная гигиена (F14). Каждая уборка независима и безопасна:
+     *  - мёртвые задачи очереди старше срока хранения (Queue::gc);
+     *  - протухшие advisory-локи: истёкший лок и так перехватываем (Db::lock),
+     *    удаление строки ничего не меняет в семантике, только чистит таблицу;
+     *  - истёкшие токены активации/сброса: по expires_at они уже неusable.
+     */
+    private static function gcOperational(): void
+    {
+        try {
+            Queue::gc(true);
+        } catch (\Throwable $e) {
+            error_log('[Cron] queue gc: ' . $e->getMessage());
+        }
+
+        try {
+            Db::run('DELETE FROM locks WHERE expires_at < ?', [time()]);
+        } catch (\Throwable $e) {
+            error_log('[Cron] locks gc: ' . $e->getMessage());
+        }
+
+        try {
+            Db::run('DELETE FROM auth_tokens WHERE expires_at < ?', [time()]);
+        } catch (\Throwable $e) {
+            error_log('[Cron] auth_tokens gc: ' . $e->getMessage());
+        }
     }
 
     /**
