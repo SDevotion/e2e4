@@ -1,0 +1,345 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Models;
+
+use App\Core\ContentVersion;
+use App\Core\Db;
+
+/**
+ * Настройки форума в таблице settings базы SQLite (этап 0 миграции).
+ * Одна строка на группу: name — ключ группы, value — JSON с полями.
+ *
+ *  - mail         — почтовый сервер (раздел «Почта»);
+ *  - content      — «Темы и сообщения»: горячие темы;
+ *  - registration — «Регистрация»: метод и запрещённые домены;
+ *  - posts        — «Сообщения»: размер и окно редактирования;
+ *  - attachments  — «Вложения»: лимиты, форматы, изображения;
+ *  - backup       — «Резервное копирование».
+ *
+ * Per-request снапшот строк (self::$local) — по одному чтению на запрос.
+ * ЗАПИСЬ СБРАСЫВАЕТ снапшот, а не кэширует записанное:
+ * следующее чтение идёт в БД и видит записи других процессов (воркер/дочерние).
+ */
+final class Settings
+{
+    public const ENCRYPTIONS = [
+        'ssl'  => 'SSL/TLS (обычно порт 465)',
+        'tls'  => 'STARTTLS (обычно порт 587)',
+        'none' => 'Без шифрования (обычно порт 25)',
+    ];
+
+    public const REG_METHODS = [
+        'full'   => 'Полноценная регистрация',
+        'simple' => 'Упрощённая регистрация',
+    ];
+
+    public const HOT_DEFAULT_WINDOW   = 60;
+    public const HOT_DEFAULT_POSTS    = 10;
+    public const HOT_DEFAULT_DURATION = 60;
+    public const HOT_MIN_WINDOW       = 5;
+    public const HOT_MAX_WINDOW       = 1440;
+    public const HOT_MIN_POSTS        = 1;
+    public const HOT_MAX_POSTS        = 1000;
+    public const HOT_MIN_DURATION     = 5;
+    public const HOT_MAX_DURATION     = 10080;
+
+    public const POST_DEFAULT_MAX_LENGTH = 20000;
+    public const POST_MIN_MAX_LENGTH     = 100;
+    public const POST_MAX_MAX_LENGTH     = 1000000;
+    public const POST_DEFAULT_EDIT_WINDOW = 0;
+    public const POST_MAX_EDIT_WINDOW     = 525600;
+
+    public const POST_DEFAULT_MIN_LENGTH = 2;
+    public const POST_MIN_MIN_LENGTH     = 0;
+    public const POST_MAX_MIN_LENGTH     = 1000;
+
+    public const POST_DEFAULT_TITLE_MIN_LENGTH = 3;
+    public const POST_MIN_TITLE_MIN_LENGTH     = 1;
+    public const POST_MAX_TITLE_MIN_LENGTH     = 500;
+    public const POST_DEFAULT_TITLE_MAX_LENGTH = 150;
+    public const POST_MIN_TITLE_MAX_LENGTH     = 10;
+    public const POST_MAX_TITLE_MAX_LENGTH     = 500;
+
+    public const POST_DEFAULT_EXCERPT_LENGTH = 600;
+    public const POST_MIN_EXCERPT_LENGTH     = 100;
+    public const POST_MAX_EXCERPT_LENGTH     = 5000;
+
+    public const ATT_DEFAULT_MAX_FILE_MB  = 5;
+    public const ATT_DEFAULT_MAX_TOTAL_MB = 25;
+    public const ATT_DEFAULT_MAX_FILES    = 5;
+    public const ATT_MIN_FILE_MB          = 1;
+    public const ATT_MAX_FILE_MB          = 100;
+    public const ATT_MAX_TOTAL_MB         = 1000;
+    public const ATT_MIN_FILES            = 1;
+    public const ATT_MAX_FILES            = 20;
+    public const ATT_DIM_MIN              = 16;
+    public const ATT_DIM_MAX              = 8000;
+    public const ATT_DEFAULT_EXTENSIONS   = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'pdf', 'txt', 'zip'];
+
+    public const BACKUP_KEEP_MIN     = 1;
+    public const BACKUP_KEEP_MAX     = 30;
+    public const BACKUP_PERIOD_MIN_H = 1;
+    public const BACKUP_PERIOD_MAX_H = 168;
+
+    public const BACKUP_CATEGORIES = [
+        'content'    => ['label' => 'Темы, сообщения, опросы', 'default' => true],
+        'attachments' => ['label' => 'Вложения (файлы сообщений)', 'default' => true],
+        'users'      => ['label' => 'Пользователи и роли', 'default' => true],
+        'settings'   => ['label' => 'Настройки форума', 'default' => true],
+        'revisions'  => ['label' => 'Ревизии правок и снапшоты опросов', 'default' => true],
+        'trash'      => ['label' => 'Корзина (удалённые данные)', 'default' => true],
+        'moderation' => ['label' => 'Лог модерации', 'default' => true],
+        'reports'    => ['label' => 'Жалобы', 'default' => true],
+        'service'    => ['label' => 'Служебные (прочитанное, просмотры, счётчики)', 'default' => false],
+    ];
+
+    /** @var array<string, array> per-request снапшот строк settings */
+    private static array $local = [];
+
+    private static function read(string $name): array
+    {
+        if (isset(self::$local[$name])) return self::$local[$name];
+        $data = [];
+        $raw = Db::scalar('SELECT value FROM settings WHERE name = ?', [$name]);
+        if (is_string($raw) && $raw !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) $data = $decoded;
+        }
+        return self::$local[$name] = $data;
+    }
+
+    private static function write(string $name, array $fields): void
+    {
+        $json = json_encode($fields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        Db::run(
+            'INSERT INTO settings(name, value) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value',
+            [$name, $json]
+        );
+        // Сбрасываем снапшот, а не кэшируем записанное —
+        // следующее чтение идёт в БД (видно записи других процессов).
+        unset(self::$local[$name]);
+    }
+
+    public static function mail(): array
+    {
+        $data = self::read('mail');
+        $encryption = (string)($data['encryption'] ?? 'ssl');
+        return [
+            'enabled'    => !empty($data['enabled']),
+            'host'       => (string)($data['host'] ?? ''),
+            'port'       => (int)($data['port'] ?? 465),
+            'encryption' => isset(self::ENCRYPTIONS[$encryption]) ? $encryption : 'ssl',
+            'username'   => (string)($data['username'] ?? ''),
+            'password'   => (string)($data['password'] ?? ''),
+            'from_email' => (string)($data['from_email'] ?? ''),
+            'from_name'  => (string)($data['from_name'] ?? 'Форум'),
+            'site_url'   => (string)($data['site_url'] ?? ''),
+        ];
+    }
+
+    public static function saveMail(array $fields): void
+    {
+        self::write('mail', $fields);
+    }
+
+    public static function mailReady(?array $settings = null): bool
+    {
+        $s = $settings ?? self::mail();
+        return !empty($s['enabled'])
+            && (string)($s['host'] ?? '') !== ''
+            && filter_var((string)($s['from_email'] ?? ''), FILTER_VALIDATE_EMAIL) !== false
+            && self::validSiteUrl((string)($s['site_url'] ?? ''));
+    }
+
+    public static function validSiteUrl(string $url): bool
+    {
+        if ($url === '' || mb_strlen($url) > 300) return false;
+        if (!preg_match('~^https?://~i', $url)) return false;
+        return filter_var($url, FILTER_VALIDATE_URL) !== false;
+    }
+
+    /**
+     * @return array{hot_enabled: bool, hot_window: int, hot_posts: int, hot_duration: int}
+     */
+    public static function content(): array
+    {
+        $data = self::read('content');
+        return [
+            'hot_enabled'  => array_key_exists('hot_enabled', $data) ? !empty($data['hot_enabled']) : true,
+            'hot_window'   => self::clamp((int)($data['hot_window'] ?? self::HOT_DEFAULT_WINDOW), self::HOT_MIN_WINDOW, self::HOT_MAX_WINDOW),
+            'hot_posts'    => self::clamp((int)($data['hot_posts'] ?? self::HOT_DEFAULT_POSTS), self::HOT_MIN_POSTS, self::HOT_MAX_POSTS),
+            'hot_duration' => self::clamp(self::durationMinutes($data), self::HOT_MIN_DURATION, self::HOT_MAX_DURATION),
+        ];
+    }
+
+    public static function saveContent(array $fields): void
+    {
+        self::write('content', $fields);
+        ContentVersion::bump();
+    }
+
+    private static function durationMinutes(array $data): int
+    {
+        $minutes = (int)($data['hot_duration'] ?? 0);
+        if ($minutes > 0) return $minutes;
+        $hours = (int)($data['hot_hours'] ?? 0);
+        return $hours > 0 ? $hours * 60 : self::HOT_DEFAULT_DURATION;
+    }
+
+    private static function clamp(int $value, int $min, int $max): int
+    {
+        return max($min, min($max, $value));
+    }
+
+    /**
+     * @return array{method: string, blocked_domains: array<int, string>}
+     */
+    public static function registration(): array
+    {
+        $data = self::read('registration');
+        $method = (string)($data['method'] ?? 'full');
+        return [
+            'method'          => isset(self::REG_METHODS[$method]) ? $method : 'full',
+            'blocked_domains' => self::normalizeDomains((array)($data['blocked_domains'] ?? [])),
+        ];
+    }
+
+    public static function saveRegistration(array $fields): void
+    {
+        self::write('registration', $fields);
+        ContentVersion::bump();
+    }
+
+    public static function registrationMethod(): string
+    {
+        return self::registration()['method'] === 'full' && self::mailReady() ? 'full' : 'simple';
+    }
+
+    public static function registrationRequiresActivation(): bool
+    {
+        return self::registrationMethod() === 'full';
+    }
+
+    public static function isBlockedEmailDomain(string $email): bool
+    {
+        $at = strrpos($email, '@');
+        if ($at === false) return false;
+        $domain = mb_strtolower(substr($email, $at + 1));
+        if ($domain === '') return false;
+        foreach (self::registration()['blocked_domains'] as $blocked) {
+            if ($domain === $blocked || str_ends_with($domain, '.' . $blocked)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * @param array<int, mixed> $domains
+     * @return array<int, string>
+     */
+    public static function normalizeDomains(array $domains): array
+    {
+        $out = [];
+        foreach ($domains as $domain) {
+            $domain = ltrim(mb_strtolower(trim((string)$domain)), '@');
+            if ($domain === '' || mb_strlen($domain) > 253) continue;
+            if (!preg_match('/^[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?)*$/', $domain)) continue;
+            $out[$domain] = true;
+        }
+        return array_keys($out);
+    }
+
+    /**
+     * @return array{max_length: int, min_length: int, title_min_length: int, title_max_length: int, excerpt_length: int, edit_window: int}
+     */
+    public static function posts(): array
+    {
+        $data = self::read('posts');
+        $maxLength = self::clamp((int)($data['max_length'] ?? self::POST_DEFAULT_MAX_LENGTH), self::POST_MIN_MAX_LENGTH, self::POST_MAX_MAX_LENGTH);
+        $titleMax = self::clamp((int)($data['title_max_length'] ?? self::POST_DEFAULT_TITLE_MAX_LENGTH), self::POST_MIN_TITLE_MAX_LENGTH, self::POST_MAX_TITLE_MAX_LENGTH);
+        return [
+            'max_length'       => $maxLength,
+            'min_length'       => self::clamp((int)($data['min_length'] ?? self::POST_DEFAULT_MIN_LENGTH), self::POST_MIN_MIN_LENGTH, min(self::POST_MAX_MIN_LENGTH, $maxLength)),
+            'title_min_length' => self::clamp((int)($data['title_min_length'] ?? self::POST_DEFAULT_TITLE_MIN_LENGTH), self::POST_MIN_TITLE_MIN_LENGTH, $titleMax),
+            'title_max_length' => $titleMax,
+            'excerpt_length'   => self::clamp((int)($data['excerpt_length'] ?? self::POST_DEFAULT_EXCERPT_LENGTH), self::POST_MIN_EXCERPT_LENGTH, self::POST_MAX_EXCERPT_LENGTH),
+            'edit_window'      => self::clamp((int)($data['edit_window'] ?? self::POST_DEFAULT_EDIT_WINDOW), 0, self::POST_MAX_EDIT_WINDOW),
+        ];
+    }
+
+    public static function savePosts(array $fields): void
+    {
+        self::write('posts', $fields);
+        ContentVersion::bump();
+    }
+
+    public static function attachments(): array
+    {
+        $data = self::read('attachments');
+        $extensions = self::normalizeExtensions($data['extensions'] ?? self::ATT_DEFAULT_EXTENSIONS);
+        if ($extensions === []) $extensions = self::ATT_DEFAULT_EXTENSIONS;
+        $dim = static fn (string $key, int $default): int => self::clamp((int)($data[$key] ?? $default), self::ATT_DIM_MIN, self::ATT_DIM_MAX);
+        return [
+            'enabled'          => array_key_exists('enabled', $data) ? !empty($data['enabled']) : true,
+            'max_file_mb'      => self::clamp((int)($data['max_file_mb'] ?? self::ATT_DEFAULT_MAX_FILE_MB), self::ATT_MIN_FILE_MB, self::ATT_MAX_FILE_MB),
+            'max_total_mb'     => self::clamp((int)($data['max_total_mb'] ?? self::ATT_DEFAULT_MAX_TOTAL_MB), self::ATT_MIN_FILE_MB, self::ATT_MAX_TOTAL_MB),
+            'max_files'        => self::clamp((int)($data['max_files'] ?? self::ATT_DEFAULT_MAX_FILES), self::ATT_MIN_FILES, self::ATT_MAX_FILES),
+            'extensions'       => $extensions,
+            'thumbs'           => array_key_exists('thumbs', $data) ? !empty($data['thumbs']) : true,
+            'thumb_width'      => $dim('thumb_width', 240),
+            'thumb_height'     => $dim('thumb_height', 160),
+            'image_max_width'  => $dim('image_max_width', 1920),
+            'image_max_height' => $dim('image_max_height', 1080),
+            'resize_width'     => $dim('resize_width', 1280),
+            'resize_height'    => $dim('resize_height', 720),
+        ];
+    }
+
+    public static function saveAttachments(array $fields): void
+    {
+        self::write('attachments', $fields);
+        ContentVersion::bump();
+    }
+
+    /**
+     * @param array<int, mixed>|string $value
+     * @return array<int, string>
+     */
+    public static function normalizeExtensions(array|string $value): array
+    {
+        $parts = is_array($value) ? $value : (preg_split('/[\s,;]+/', $value) ?: []);
+        $out = [];
+        foreach ($parts as $ext) {
+            $ext = ltrim(strtolower(trim((string)$ext)), '.');
+            if ($ext === '' || preg_match('/^[a-z0-9]{1,10}$/', $ext) !== 1) continue;
+            if (in_array($ext, Attachment::DENIED_EXT, true)) continue;
+            $out[$ext] = true;
+            if (count($out) >= 40) break;
+        }
+        return array_keys($out);
+    }
+
+    /**
+     * @return array{enabled: bool, keep: int, period_hours: int, include: array<string, bool>}
+     */
+    public static function backup(): array
+    {
+        $data = self::read('backup');
+        $raw  = (array)($data['include'] ?? []);
+        $include = [];
+        foreach (self::BACKUP_CATEGORIES as $key => $meta) {
+            $include[$key] = array_key_exists($key, $raw) ? !empty($raw[$key]) : (bool)$meta['default'];
+        }
+        return [
+            'enabled'      => array_key_exists('enabled', $data) ? !empty($data['enabled']) : true,
+            'keep'         => self::clamp((int)($data['keep'] ?? 7), self::BACKUP_KEEP_MIN, self::BACKUP_KEEP_MAX),
+            'period_hours' => self::clamp((int)($data['period_hours'] ?? 24), self::BACKUP_PERIOD_MIN_H, self::BACKUP_PERIOD_MAX_H),
+            'include'      => $include,
+        ];
+    }
+
+    public static function saveBackup(array $fields): void
+    {
+        self::write('backup', $fields);
+    }
+}

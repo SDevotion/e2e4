@@ -1,0 +1,280 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Models;
+
+use App\Core\Cache;
+use App\Core\Db;
+use App\Core\Paginator;
+use App\Core\RenderCache;
+use App\Core\ViewCounter;
+
+/**
+ * Карточка темы — единый источник данных для всех списков (главная, раздел,
+ * непрочитанные). Разметка одна: partials/feed/item.php.
+ *
+ * v5 (perf): карточка последнего сообщения строится по денормализованным полям
+ * записи темы (last_post_author_id/created_at/page) — БЕЗ чтения журнала
+ * posts/topic_{id}. Превью — ограниченный по длине HTML (Post::excerpt),
+ * а не полный HTML сообщения. Темы без денормализации обслуживаются запасным
+ * путём (чтение журнала) — без миграции.
+ *
+ * v5.1: карточка несёт данные опроса (Poll::panel) — лента рисует секцию опроса
+ * тем же партиалом poll/panel, что и страница темы.
+ *
+ * v6 (perf): страница главной берётся SQL-запросом ORDER BY … LIMIT/OFFSET,
+ * кэшируется срез страницы (15 id + total). Записи тем страницы добираются
+ * одним запросом (Topic::findMany), карточки строятся на общем контексте:
+ * имена авторов, разделы, просмотры, тела+рендер последних сообщений, вложения
+ * и определения опросов — по одному запросу на страницу. Персональные данные
+ * (мой голос в опросе, права на вложения) не батчатся.
+ */
+final class Feed
+{
+    private const HOT_SORT_BUCKET = 60;
+
+    /** Страница ленты главной: закреплённые → горячие → остальные по свежести. */
+    public static function page(int $page): array
+    {
+        $now   = time();
+        $rules = HotTopics::rules();
+        $page  = max(1, $page);
+
+        // Ключ среза: версия агрегата тем + минутный бакет угасания + правила.
+        // Версия ключа поднята (feed:v2) — формат значения изменился.
+        $key = Cache::prefix() . ':feed:v2:' . Topic::liveVersion()
+            . ':' . intdiv($now, self::HOT_SORT_BUCKET)
+            . ':' . md5(serialize($rules))
+            . ':' . $page;
+
+        $slice = Cache::get($key);
+        if (!is_array($slice) || !isset($slice['ids'], $slice['total'], $slice['page'], $slice['pages'])) {
+            $slice = self::slice($page, $now, $rules);
+            Cache::set($key, $slice);
+        }
+
+        return [
+            'items' => self::forTopics(Topic::findMany((array)$slice['ids'])),
+            'total' => (int)$slice['total'],
+            'page'  => (int)$slice['page'],
+            'pages' => (int)$slice['pages'],
+        ];
+    }
+
+    /**
+     * Срез страницы в SQL: порядок совпадает с прежним array_multisort
+     * (ранг ↓, свежесть ↓, id ↓), темы без сообщений не участвуют.
+     * @return array{ids: array<int,int>, total: int, page: int, pages: int}
+     */
+    private static function slice(int $page, int $now, array $rules): array
+    {
+        $enabled = $rules['enabled'] ? 1 : 0;
+        $cutoff  = $now - (int)$rules['window'];
+
+        $total = (int)(Db::scalar('SELECT COUNT(*) FROM topics WHERE last_post_id > 0') ?? 0);
+        $pages = max(1, (int)ceil($total / Paginator::PER_PAGE));
+        $page  = min(max(1, $page), $pages);
+        $limit = Paginator::PER_PAGE;
+        $offset = ($page - 1) * Paginator::PER_PAGE;
+
+        $ids = [];
+        foreach (Db::rows(
+            "SELECT id FROM topics WHERE last_post_id > 0
+              ORDER BY (CASE WHEN is_pinned = 1 THEN 2
+                             WHEN {$enabled} = 1 AND hot_until > {$now} AND last_post_at > {$cutoff} THEN 1
+                             ELSE 0 END) DESC,
+                       last_post_at DESC, id DESC
+              LIMIT {$limit} OFFSET {$offset}"
+        ) as $row) {
+            $ids[] = (int)$row['id'];
+        }
+
+        return ['ids' => $ids, 'total' => $total, 'page' => $page, 'pages' => $pages];
+    }
+
+    /**
+     * Записи тем (Topic::forSection / Reads::unreadPage) → карточки.
+     * Контекст страницы строится один раз, рендер сбрасывается один раз.
+     * @param array[] $topics
+     * @return array[]
+     */
+    public static function forTopics(array $topics, bool $landing = false): array
+    {
+        if ($topics === []) return [];
+
+        $ctx   = self::context($topics);
+        $items = [];
+        foreach ($topics as $topic) {
+            $item = self::forTopic($topic, $landing, $ctx);
+            if ($item !== null) $items[] = $item;
+        }
+
+        // Один flush на страницу вместо flush на каждую карточку.
+        RenderCache::flushAll();
+
+        return $items;
+    }
+
+    public static function item(int $topicId): ?array
+    {
+        $topic = Topic::find($topicId);
+        if ($topic === null) return null;
+
+        $items = self::forTopics([$topic]);
+        return $items[0] ?? null;
+    }
+
+    /**
+     * Карточка по записи темы. Тема без сообщений показывает автора темы и пустое превью.
+     * Без контекста (одиночный вызов) он строится для одной темы — поведение прежнее.
+     */
+    public static function forTopic(array $topic, bool $landing = false, ?array $ctx = null): ?array
+    {
+        $topicId = (int)($topic['id'] ?? 0);
+        if ($topicId <= 0) return null;
+
+        $ctx ??= self::context([$topic]);
+
+        $postId = (int)($topic['last_post_id'] ?? 0);
+
+        $authorId  = (int)$topic['author_id'];
+        $createdAt = (int)$topic['created_at'];
+        $lastPage  = 1;
+        $hasLast   = false;
+
+        if ($postId > 0) {
+            if (!empty($topic['last_post_author_id'])) {
+                // Быстрый путь: денормализованные поля записи темы.
+                $authorId  = (int)$topic['last_post_author_id'];
+                $createdAt = (int)($topic['last_post_created_at'] ?? $topic['created_at']);
+                $lastPage  = max(1, (int)($topic['last_post_page'] ?? 1));
+                $hasLast   = true;
+            } else {
+                // Запасной путь для тем без денормализации.
+                foreach (Post::rows($topicId) as $row) {
+                    if ((int)$row['id'] === $postId) {
+                        $authorId  = (int)$row['author_id'];
+                        $createdAt = (int)$row['created_at'];
+                        $lastPage  = Post::pageOf($topicId, $postId);
+                        $hasLast   = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        $sectionId = (int)$topic['section_id'];
+
+        // Имя автора и заголовок раздела — из контекста; запасной точечный
+        // запрос нужен только для автора, найденного запасным путём.
+        $authorName = $ctx['users'][$authorId] ?? null;
+        if ($authorName === null) {
+            $author = User::find($authorId);
+            $authorName = (string)($author['username'] ?? '—');
+        }
+
+        $sectionTitle = $ctx['sections'][$sectionId] ?? null;
+        if ($sectionTitle === null) {
+            $section = Section::find($sectionId);
+            $sectionTitle = (string)($section['title'] ?? '');
+        }
+
+        $url = '/topic/' . $topicId;
+        if (!$landing && $hasLast) {
+            $url = topic_url($topicId, $lastPage, 'post-' . $postId);
+        }
+
+        // Тело и строка рендер-кэша уже в памяти (Post::primeExcerpts), поэтому
+        // здесь нет ни одного запроса на тёплой ленте; flush — общий на страницу.
+        $excerpt = $hasLast ? Post::excerpt($topicId, $postId, null, false) : '';
+
+        // Определение опроса прогрето пакетно; мой голос и права — индивидуально.
+        $pollPanel = Poll::panel($topicId, $topic);
+
+        return [
+            'topic'         => $topic,
+            'topic_id'      => $topicId,
+            'post_id'       => $postId,
+            'title'         => (string)$topic['title'],
+            'author_id'     => $authorId,
+            'author_name'   => $authorName,
+            'created_at'    => $createdAt,
+            'excerpt'       => $excerpt,
+            'views'         => ViewCounter::get($topicId),
+            'replies'       => max(0, (int)$topic['posts_count'] - 1),
+            'section_id'    => $sectionId,
+            'section_title' => $sectionTitle,
+            'url'           => $url,
+            'is_pinned'     => !empty($topic['is_pinned']),
+            'is_hot'        => $ctx['rules']['enabled'] && HotTopics::active($topic, $ctx['now'], $ctx['rules']),
+            'is_poll'       => $pollPanel !== null,
+            'is_closed'     => !empty($topic['is_closed']),
+            'poll'          => $pollPanel,
+        ];
+    }
+
+    /**
+     * Общие данные страницы: один запрос на сущность вместо запроса на карточку.
+     * @param array[] $topics
+     * @return array{users: array<int,string>, sections: array<int,string>, rules: array, now: int}
+     */
+    private static function context(array $topics): array
+    {
+        $authorIds = [];
+        $topicIds  = [];
+        $pairs     = [];
+
+        foreach ($topics as $topic) {
+            $topicId = (int)($topic['id'] ?? 0);
+            if ($topicId <= 0) continue;
+
+            $topicIds[$topicId] = true;
+
+            $postId = (int)($topic['last_post_id'] ?? 0);
+            if ($postId > 0 && !empty($topic['last_post_author_id'])) {
+                $authorIds[(int)$topic['last_post_author_id']] = true;
+                $pairs[] = [$topicId, $postId];
+            } else {
+                $authorIds[(int)($topic['author_id'] ?? 0)] = true;
+            }
+        }
+
+        $users = [];
+        foreach (self::inRows('SELECT id, username FROM users WHERE id IN (%s)', array_keys($authorIds)) as $row) {
+            $users[(int)$row['id']] = (string)$row['username'];
+        }
+
+        // Разделы — справочник целиком: один запрос наполняет и карточки,
+        // и снапшот Section (шапка/крошки/сайдбар читают уже из памяти).
+        $sections = [];
+        foreach (Section::all() as $section) {
+            $sections[(int)$section['id']] = (string)$section['title'];
+        }
+
+        ViewCounter::getMany(array_keys($topicIds));
+        Post::primeExcerpts($pairs);
+        Attachment::primeForPosts($pairs);
+        Poll::primeForTopics(array_keys($topicIds));
+
+        return [
+            'users'    => $users,
+            'sections' => $sections,
+            'rules'    => HotTopics::rules(),
+            'now'      => time(),
+        ];
+    }
+
+    /**
+     * SELECT … IN (…) одним запросом. Проекция только тех полей, что нужны
+     * карточке (имя автора) — полные записи не читаются.
+     * @param array<int,int> $ids
+     * @return array<int,array>
+     */
+    private static function inRows(string $sql, array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), static fn (int $id): bool => $id > 0)));
+        if ($ids === []) return [];
+
+        return Db::rows(sprintf($sql, implode(',', array_fill(0, count($ids), '?'))), $ids);
+    }
+}

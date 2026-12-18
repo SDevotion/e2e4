@@ -1,0 +1,247 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Models;
+
+use App\Core\Db;
+use App\Core\Paginator;
+
+/**
+ * Непрочитанное (этап 3B): водяные метки в таблицах reads / read_baseline.
+ *
+ * reads(user_id, topic_id, last_post_id) — метка на тему;
+ * read_baseline(user_id, ts)             — отметка «прочитано всё».
+ * markAll остаётся O(1)-записью: удаляем per-topic строки и ставим baseline,
+ * карту всех тем не материализуем.
+ *
+ * v6 (perf): подсчёт и страница непрочитанного считаются SQL-запросом
+ * (topics LEFT JOIN reads по PK + baseline), а не проходом по ВСЕМУ индексу
+ * живых тем в PHP. Семантика та же:
+ *   last_post_id > 0, last_post_at > baseline, last_post_id > метки.
+ * Прежний кэш countUnread по ключу «версия всех тем + ревизия меток» убран:
+ * он сбрасывался любым сообщением в любой теме и на живом форуме почти всегда
+ * был холодным, то есть каждый запрос шапки стоил O(всех тем). Теперь значение
+ * всегда свежее и стоит один индексный запрос.
+ *
+ * v6.2 (perf): ленивая уборка меток в unreadPage сохранена (контракт прежний:
+ * после листания меток удалённых тем и тем старше baseline не остаётся), но
+ * выполняется дешевле: одна read-only проверка «есть ли что убирать» и один
+ * DELETE вместо цикла удалений в транзакции. Когда чистить нечего — записи
+ * в БД нет вовсе. mark — один UPSERT с условием «метка движется только вперёд».
+ * Уборка меток по всему форуму — Reads::gcOrphans() из cron.
+ */
+final class Reads
+{
+    /** @var array<int, array<int,int>> per-request карта меток пользователя */
+    private static array $maps = [];
+
+    /** @var array<int, int> per-request baseline пользователя */
+    private static array $baselines = [];
+
+    private static function versionKey(int $userId): string
+    {
+        return 'reads:' . $userId;
+    }
+
+    /** Карта topic_id => последний прочитанный post_id. */
+    public static function map(int $userId): array
+    {
+        if ($userId <= 0) return [];
+        if (isset(self::$maps[$userId])) return self::$maps[$userId];
+
+        $map = [];
+        foreach (Db::rows('SELECT topic_id, last_post_id FROM reads WHERE user_id = ?', [$userId]) as $row) {
+            $tid = (int)$row['topic_id'];
+            if ($tid <= 0) continue;
+            $map[$tid] = (int)$row['last_post_id'];
+        }
+        return self::$maps[$userId] = $map;
+    }
+
+    public static function baseline(int $userId): int
+    {
+        if ($userId <= 0) return 0;
+        if (isset(self::$baselines[$userId])) return self::$baselines[$userId];
+
+        $ts = (int)(Db::scalar('SELECT ts FROM read_baseline WHERE user_id = ?', [$userId]) ?? 0);
+        return self::$baselines[$userId] = $ts;
+    }
+
+    public static function watermark(int $userId, int $topicId): int
+    {
+        if ($userId <= 0 || $topicId <= 0) return 0;
+
+        // Если карта уже загружена на этом запросе — берём из неё.
+        if (isset(self::$maps[$userId])) return (int)(self::$maps[$userId][$topicId] ?? 0);
+
+        return (int)(Db::scalar(
+            'SELECT last_post_id FROM reads WHERE user_id = ? AND topic_id = ?',
+            [$userId, $topicId]
+        ) ?? 0);
+    }
+
+    public static function isUnread(array $topic, array $map, int $baseline): bool
+    {
+        if ((int)($topic['last_post_at'] ?? 0) <= $baseline) return false;
+        $id = (int)($topic['id'] ?? 0);
+        return (int)($topic['last_post_id'] ?? 0) > (int)($map[$id] ?? 0);
+    }
+
+    /**
+     * Метка движется только вперёд. Один UPSERT: условие в DO UPDATE не даёт
+     * ни отката метки, ни лишней записи, когда сообщение уже прочитано.
+     */
+    public static function mark(int $userId, int $topicId, int $postId): void
+    {
+        if ($userId <= 0 || $topicId <= 0 || $postId <= 0) return;
+
+        Db::run(
+            'INSERT INTO reads(user_id, topic_id, last_post_id) VALUES(?, ?, ?)
+             ON CONFLICT(user_id, topic_id) DO UPDATE SET last_post_id = excluded.last_post_id
+             WHERE excluded.last_post_id > reads.last_post_id',
+            [$userId, $topicId, $postId]
+        );
+
+        if (isset(self::$maps[$userId])) {
+            $current = (int)(self::$maps[$userId][$topicId] ?? 0);
+            if ($postId > $current) self::$maps[$userId][$topicId] = $postId;
+        }
+    }
+
+    /** «Отметить всё прочитанным»: считаем непрочитанные, затем baseline + сброс меток. */
+    public static function markAll(int $userId): int
+    {
+        if ($userId <= 0) return 0;
+
+        $count = self::countUnread($userId);
+        $now = time();
+
+        Db::tx(static function () use ($userId, $now): void {
+            // Заодно уходят метки удалённых тем — отдельный проход не нужен.
+            Db::run('DELETE FROM reads WHERE user_id = ?', [$userId]);
+            Db::run(
+                'INSERT INTO read_baseline(user_id, ts) VALUES(?, ?)
+                 ON CONFLICT(user_id) DO UPDATE SET ts = excluded.ts',
+                [$userId, $now]
+            );
+            Db::bumpVersion(self::versionKey($userId));
+        });
+
+        self::$maps[$userId] = [];
+        self::$baselines[$userId] = $now;
+
+        return $count;
+    }
+
+    /**
+     * Количество непрочитанных тем для шапки: один запрос по индексу тем
+     * и PK меток. Всегда актуально (кэш между запросами не нужен).
+     */
+    public static function countUnread(int $userId): int
+    {
+        if ($userId <= 0) return 0;
+
+        return (int)(Db::scalar(
+            self::unreadSql('COUNT(*)'),
+            [$userId, self::baseline($userId)]
+        ) ?? 0);
+    }
+
+    public static function forgetForUser(int $userId): void
+    {
+        if ($userId <= 0) return;
+        Db::tx(static function () use ($userId): void {
+            Db::run('DELETE FROM reads WHERE user_id = ?', [$userId]);
+            Db::run('DELETE FROM read_baseline WHERE user_id = ?', [$userId]);
+            Db::bumpVersion(self::versionKey($userId));
+        });
+
+        unset(self::$maps[$userId], self::$baselines[$userId]);
+    }
+
+    public static function unreadPage(int $userId, int $page): array
+    {
+        if ($userId <= 0) return Paginator::paginate([], $page);
+
+        $baseline = self::baseline($userId);
+        $params   = [$userId, $baseline];
+
+        // Ленивая уборка меток исчезнувших/прочитанных по baseline тем.
+        self::pruneStale($userId, $baseline);
+
+        $total = (int)(Db::scalar(self::unreadSql('COUNT(*)'), $params) ?? 0);
+        $pages = max(1, (int)ceil($total / Paginator::PER_PAGE));
+        $page  = min(max(1, $page), $pages);
+        $limit = Paginator::PER_PAGE;
+        $offset = ($page - 1) * Paginator::PER_PAGE;
+
+        $items = [];
+        foreach (Db::rows(
+            self::unreadSql('t.id') . " ORDER BY t.last_post_at DESC, t.id DESC LIMIT {$limit} OFFSET {$offset}",
+            $params
+        ) as $row) {
+            $topic = Topic::find((int)$row['id']);
+            if ($topic) $items[] = $topic;
+        }
+
+        return ['items' => $items, 'total' => $total, 'page' => $page, 'pages' => $pages];
+    }
+
+    /**
+     * Уборка меток удалённых тем и тем старше baseline — при листании
+     * непрочитанного (прежнее поведение). Сначала read-only проверка:
+     * если убирать нечего, записи в БД не происходит.
+     */
+    private static function pruneStale(int $userId, int $baseline): void
+    {
+        $has = Db::scalar(
+            'SELECT 1 FROM reads r
+              WHERE r.user_id = ?
+                AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.id = r.topic_id AND t.last_post_at > ?)
+              LIMIT 1',
+            [$userId, $baseline]
+        );
+        if ($has === null) return;
+
+        Db::run(
+            'DELETE FROM reads
+              WHERE user_id = ?
+                AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.id = reads.topic_id AND t.last_post_at > ?)',
+            [$userId, $baseline]
+        );
+
+        // Карта меток изменилась — снапшот запроса больше не годится.
+        unset(self::$maps[$userId]);
+    }
+
+    /**
+     * Уборка меток удалённых тем по всему форуму (для cron, группа «Обслуживание»).
+     * На результат выдачи не влияет (SQL считает только живые темы) — это
+     * гигиена таблицы: метки исчезнувших тем иначе копились бы у всех читателей.
+     * @return int число удалённых строк
+     */
+    public static function gcOrphans(): int
+    {
+        $n = Db::run(
+            'DELETE FROM reads
+              WHERE NOT EXISTS (SELECT 1 FROM topics t WHERE t.id = reads.topic_id)'
+        );
+
+        self::$maps = [];
+        return $n;
+    }
+
+    /**
+     * Общее условие непрочитанного для COUNT и страницы — ровно то, что
+     * проверял прежний PHP-проход по индексу живых тем.
+     */
+    private static function unreadSql(string $select): string
+    {
+        return 'SELECT ' . $select . '
+                  FROM topics t
+                  LEFT JOIN reads r ON r.topic_id = t.id AND r.user_id = ?
+                 WHERE t.last_post_id > 0
+                   AND t.last_post_at > ?
+                   AND t.last_post_id > COALESCE(r.last_post_id, 0)';
+    }
+}
