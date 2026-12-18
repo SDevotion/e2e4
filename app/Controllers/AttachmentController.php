@@ -5,12 +5,12 @@ namespace App\Controllers;
 
 use App\Core\Auth;
 use App\Core\Controller;
+use App\Core\Db;
 use App\Core\Gate;
 use App\Core\Request;
 use App\Core\Session;
 use App\Models\Attachment;
 use App\Models\ModerationLog;
-use App\Models\Post;
 use App\Models\Settings;
 
 /**
@@ -23,6 +23,9 @@ use App\Models\Settings;
  * владельца (живой пост / владелец черновика / право правки publication).
  * Тело отдаётся потоком (fread), не буферизуется в памяти; App::run выделяет
  * для этого лёгкую ветку без HTML-обёртки. Поддержан одиночный Range (206).
+ *
+ * v6.2 (perf, F11): видимость опубликованного файла проверяется existence-
+ * запросом без чтения тела сообщения (до 1 МБ на каждый файл/миниатюру).
  */
 final class AttachmentController extends Controller
 {
@@ -66,18 +69,18 @@ final class AttachmentController extends Controller
             ? ((int)$a['user_id'] === Auth::id())
             : Gate::allowsFor(Auth::user(), 'attachment.delete', (int)$a['user_id']);
         if (!$allowed) {
-            if (Request::wantsJson()) $this->json(['ok' => false, 'errors' => ['Недостаточно прав для удаления вложения.']], 403);
-            $this->abort(403, 'Недостаточно прав для удаления вложения.');
+            if (Request::wantsJson()) $this->json(['ok' => false, 'errors' => ['Недостаточно прав для удаления.']], 403);
+            $this->abort(403, 'Недостаточно прав для удаления.');
         }
 
-        Attachment::remove((int)$id);
+        Attachment::remove((int)$a['id']);
 
         if (!$isDraft) {
             ModerationLog::record(
                 'attachment.delete',
                 'Вложение «' . $a['name'] . '» удалено из сообщения',
                 (int)$a['topic_id'],
-                ['attachment_id' => (int)$id, 'post_id' => (int)$a['post_id'], 'owner_id' => (int)$a['user_id']]
+                ['attachment_id' => (int)$a['id'], 'post_id' => (int)$a['post_id'], 'owner_id' => (int)$a['user_id']]
             );
         }
 
@@ -201,7 +204,11 @@ final class AttachmentController extends Controller
     {
         $postId = (int)$a['post_id'];
         if ($postId > 0) {
-            return Post::find((int)$a['topic_id'], $postId) !== null;
+            // Existence без тела: раздача не должна читать до 1 МБ на каждый файл (F11).
+            return Db::scalar(
+                'SELECT 1 FROM posts WHERE topic_id = ? AND id = ?',
+                [(int)$a['topic_id'], $postId]
+            ) !== null;
         }
         $owner = (int)$a['user_id'];
         if (Auth::id() === $owner) return true;
