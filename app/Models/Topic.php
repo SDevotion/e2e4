@@ -40,6 +40,11 @@ use App\Core\Queue;
  * «Обслуживание»). Вероятностный вызов из delete() убран: удаление темы — это
  * пользовательский запрос, ему не нужны обход корзины и файловые rmdir.
  * Гарантия срока жизни строки не изменилась: TTL соблюдает плановая уборка.
+ *
+ * v6.2 (perf, F6): время горячести (now/cutoff) в forSection передаётся binds —
+ * текст SQL стабилен по секундам и не вымывает LRU кэш prepared statements.
+ * Тумблер enabled (0/1) остаётся interpolated: два варианта текста, а bound-строка
+ * в сравнении с целым в SQLite не сработала бы (разные affinity).
  */
 final class Topic
 {
@@ -221,13 +226,13 @@ final class Topic
 
         $ids = [];
         foreach (Db::rows(
-            "SELECT id FROM topics WHERE section_id = ?
+            'SELECT id FROM topics WHERE section_id = ?
               ORDER BY (CASE WHEN is_pinned = 1 THEN 2
-                             WHEN {$enabled} = 1 AND hot_until > {$now} AND last_post_at > {$cutoff} THEN 1
+                             WHEN ' . $enabled . ' = 1 AND hot_until > ? AND last_post_at > ? THEN 1
                              ELSE 0 END) DESC,
                        last_post_at DESC, id DESC
-              LIMIT {$limit} OFFSET {$offset}",
-            [$sectionId]
+              LIMIT ' . $limit . ' OFFSET ' . $offset,
+            [$sectionId, $now, $cutoff]
         ) as $row) {
             $ids[] = (int)$row['id'];
         }

@@ -29,6 +29,13 @@ use App\Core\Paginator;
  * DELETE вместо цикла удалений в транзакции. Когда чистить нечего — записи
  * в БД нет вовсе. mark — один UPSERT с условием «метка движется только вперёд».
  * Уборка меток по всему форуму — Reads::gcOrphans() из cron.
+ *
+ * v6.3 (perf, F10): страница непрочитанного добирает записи тем одним
+ * IN-запросом (Topic::findMany) вместо запроса на каждую карточку.
+ * v6.3 (perf, F15): mark() сначала читает текущую метку и не делает запись,
+ * если сообщение уже прочитано. На горячем GET вошедшего, который дочитал тему,
+ * это read вместо write-UPSERT (чтения не блокируют единственного писателя).
+ * Гонка двух отметок по-прежнему разрешается условием UPSERT «только вперёд».
  */
 final class Reads
 {
@@ -88,12 +95,17 @@ final class Reads
     }
 
     /**
-     * Метка движется только вперёд. Один UPSERT: условие в DO UPDATE не даёт
-     * ни отката метки, ни лишней записи, когда сообщение уже прочитано.
+     * Метка движется только вперёд. Сначала читаем текущую метку: если сообщение
+     * уже прочитано, запись не нужна (F15). Иначе один UPSERT с условием в
+     * DO UPDATE — он не даёт ни отката метки, ни лишней записи при гонке.
      */
     public static function mark(int $userId, int $topicId, int $postId): void
     {
         if ($userId <= 0 || $topicId <= 0 || $postId <= 0) return;
+
+        // Уже прочитано не дальше этой отметки — записи в БД нет (read не блокирует
+        // писателя). Гонка параллельных отметок разрешается условием UPSERT ниже.
+        if ($postId <= self::watermark($userId, $topicId)) return;
 
         Db::run(
             'INSERT INTO reads(user_id, topic_id, last_post_id) VALUES(?, ?, ?)
@@ -175,16 +187,17 @@ final class Reads
         $limit = Paginator::PER_PAGE;
         $offset = ($page - 1) * Paginator::PER_PAGE;
 
-        $items = [];
+        // Сначала id страницы, затем записи одним IN-запросом (F10):
+        // порядок входного списка сохраняется, отсутствующие темы пропускаются.
+        $ids = [];
         foreach (Db::rows(
             self::unreadSql('t.id') . " ORDER BY t.last_post_at DESC, t.id DESC LIMIT {$limit} OFFSET {$offset}",
             $params
         ) as $row) {
-            $topic = Topic::find((int)$row['id']);
-            if ($topic) $items[] = $topic;
+            $ids[] = (int)$row['id'];
         }
 
-        return ['items' => $items, 'total' => $total, 'page' => $page, 'pages' => $pages];
+        return ['items' => Topic::findMany($ids), 'total' => $total, 'page' => $page, 'pages' => $pages];
     }
 
     /**

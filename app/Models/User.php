@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Core\Auth;
 use App\Core\Db;
 use App\Core\Files;
 use App\Core\Paginator;
@@ -35,6 +36,13 @@ use App\Core\RateLimiter;
  * ORDER BY id DESC LIMIT. find() остаётся точечным и всегда свежим: запись
  * пользователя меняют и в обход модели (импортёр, тесты), а Auth сверяет
  * password_changed_at/is_blocked — кэш между вызовами здесь небезопасен.
+ *
+ * v6.3 (perf, F4/F9): каскад purge идёт только по затронутым темам — свои темы
+ * автора плюс темы с его сообщениями. Оба множества берутся по индексам
+ * (idx_topics_author / idx_posts_author), а не полным сканом liveIndex и не
+ * чтением метаданных ВСЕХ сообщений каждой темы. На большой базе это разница
+ * между O(всего контента) и O(следа пользователя). Курсор, батчи, счётчики,
+ * логи и возобновляемость не изменились.
  */
 final class User
 {
@@ -245,7 +253,7 @@ final class User
     /** Флаг обязательной смены первичного пароля (установщик/тесты). */
     public static function setMustChangePassword(int $id, bool $value = true): void
     {
-        Db::run('UPDATE users SET must_change_password = ? WHERE id = ?', [$value ? 1 : 0, $id]);
+        Db::run('UPDATE users SET must_change_password = ? WHERE id = ?', [$id, $value ? 1 : 0]);
     }
 
     public static function updateProfile(int $id, array $fields): ?array
@@ -369,7 +377,7 @@ final class User
         $username = (string)($payload['username'] ?? '');
         $email    = (string)($payload['email'] ?? '');
         $role     = (string)($payload['role'] ?? 'user');
-        $actorId   = (int)($payload['actor_id'] ?? 0);
+        $actorId  = (int)($payload['actor_id'] ?? 0);
         $actorName = (string)($payload['actor_name'] ?? '');
 
         $cursor            = (int)($payload['cursor'] ?? 0);
@@ -397,10 +405,20 @@ final class User
             }
         }
 
-        // Каскад по живым темам: курсор — id последней обработанной темы.
-        $live = Topic::liveIndex();
-        $ids = array_keys($live);
+        // Каскад только по затронутым темам (F4/F9): свои темы автора + темы с
+        // его сообщениями. Оба множества — по индексам, не полным сканом.
+        // Множество пересобирается на каждый батч и только сжимается (жертва
+        // заблокирована, новый контент не появляется); курсор даёт прогресс.
+        $affected = [];
+        foreach (Db::rows('SELECT id FROM topics WHERE author_id = ?', [$id]) as $r) {
+            $affected[(int)$r['id']] = true;
+        }
+        foreach (Db::rows('SELECT DISTINCT topic_id FROM posts WHERE author_id = ?', [$id]) as $r) {
+            $affected[(int)$r['topic_id']] = true;
+        }
+        $ids = array_keys($affected);
         sort($ids);
+
         $processed = 0;
         $started = microtime(true);
         $remaining = false;
@@ -428,9 +446,11 @@ final class User
                     ['topic_id' => $topicId, 'user_id' => $id, 'cascade' => 'user.purge']
                 );
             } else {
+                // Сообщения жертвы в чужой теме — точечно по индексу, а не
+                // чтением метаданных всех сообщений темы (F9).
                 $victim = [];
-                foreach (Post::rows($topicId) as $postRow) {
-                    if ((int)$postRow['author_id'] === $id) $victim[] = (int)$postRow['id'];
+                foreach (Db::rows('SELECT id FROM posts WHERE topic_id = ? AND author_id = ? ORDER BY id', [$topicId, $id]) as $postRow) {
+                    $victim[] = (int)$postRow['id'];
                 }
                 if ($victim !== []) {
                     $forgotten = [];

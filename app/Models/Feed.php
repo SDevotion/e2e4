@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use App\Core\Cache;
 use App\Core\Db;
 use App\Core\Paginator;
 use App\Core\RenderCache;
@@ -22,17 +21,24 @@ use App\Core\ViewCounter;
  * v5.1: карточка несёт данные опроса (Poll::panel) — лента рисует секцию опроса
  * тем же партиалом poll/panel, что и страница темы.
  *
- * v6 (perf): страница главной берётся SQL-запросом ORDER BY … LIMIT/OFFSET,
- * кэшируется срез страницы (15 id + total). Записи тем страницы добираются
- * одним запросом (Topic::findMany), карточки строятся на общем контексте:
- * имена авторов, разделы, просмотры, тела+рендер последних сообщений, вложения
- * и определения опросов — по одному запросу на страницу. Персональные данные
- * (мой голос в опросе, права на вложения) не батчатся.
+ * v6 (perf): страница главной берётся SQL-запросом ORDER BY … LIMIT/OFFSET.
+ * Записи тем страницы добираются одним запросом (Topic::findMany), карточки
+ * строятся на общем контексте: имена авторов, разделы, просмотры, тела+рендер
+ * последних сообщений, вложения и определения опросов — по одному запросу на
+ * страницу. Персональные данные (мой голос в опросе, права на вложения) не
+ * батчатся.
+ *
+ * v6.2 (perf, F5/F6): внутренний slice-кэш убран — он ключевался глобальной
+ * liveVersion и сбрасывался любым постом в любой теме, то есть на живом форуме
+ * почти всегда был холодным, но стоил write-транзакции на каждом промахе.
+ * Гостей уже закрывает HttpCache с мгновенной инвалидацией; срез-запрос дешёвый
+ * (покрывающий индекс + LIMIT). Время горячести (now/cutoff) передаётся binds —
+ * текст SQL стабилен по секундам и не вымывает LRU кэш prepared statements.
+ * Тумблер enabled (0/1) остаётся interpolated: это два варианта текста, а
+ * сравнение bound-строки с целым в SQLite не сработало бы (разные affinity).
  */
 final class Feed
 {
-    private const HOT_SORT_BUCKET = 60;
-
     /** Страница ленты главной: закреплённые → горячие → остальные по свежести. */
     public static function page(int $page): array
     {
@@ -40,18 +46,7 @@ final class Feed
         $rules = HotTopics::rules();
         $page  = max(1, $page);
 
-        // Ключ среза: версия агрегата тем + минутный бакет угасания + правила.
-        // Версия ключа поднята (feed:v2) — формат значения изменился.
-        $key = Cache::prefix() . ':feed:v2:' . Topic::liveVersion()
-            . ':' . intdiv($now, self::HOT_SORT_BUCKET)
-            . ':' . md5(serialize($rules))
-            . ':' . $page;
-
-        $slice = Cache::get($key);
-        if (!is_array($slice) || !isset($slice['ids'], $slice['total'], $slice['page'], $slice['pages'])) {
-            $slice = self::slice($page, $now, $rules);
-            Cache::set($key, $slice);
-        }
+        $slice = self::slice($page, $now, $rules);
 
         return [
             'items' => self::forTopics(Topic::findMany((array)$slice['ids'])),
@@ -79,12 +74,13 @@ final class Feed
 
         $ids = [];
         foreach (Db::rows(
-            "SELECT id FROM topics WHERE last_post_id > 0
+            'SELECT id FROM topics WHERE last_post_id > 0
               ORDER BY (CASE WHEN is_pinned = 1 THEN 2
-                             WHEN {$enabled} = 1 AND hot_until > {$now} AND last_post_at > {$cutoff} THEN 1
+                             WHEN ' . $enabled . ' = 1 AND hot_until > ? AND last_post_at > ? THEN 1
                              ELSE 0 END) DESC,
                        last_post_at DESC, id DESC
-              LIMIT {$limit} OFFSET {$offset}"
+              LIMIT ' . $limit . ' OFFSET ' . $offset,
+            [$now, $cutoff]
         ) as $row) {
             $ids[] = (int)$row['id'];
         }
