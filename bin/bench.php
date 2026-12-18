@@ -18,6 +18,8 @@ declare(strict_types=1);
  * Section/Stats/Attachment/ViewCounter/Reads/Poll.Topic::$found удалён из
  * списка вместе с самим снапшотом (find() снова всегда свежий).
  *
+ * v6.3 (perf, F8): в resetMemos() добавлено per-request мемо ревизий Db::$versions.
+ *
  * Exit 0 — пороги выдержаны; exit 1 — регрессия.
  */
 
@@ -41,7 +43,7 @@ mb_internal_encoding('UTF-8');
 
 require APP_PATH . '/helpers.php';
 spl_autoload_register(static function (string $class): void {
-    if (str_starts_with($class, 'App\\')) {
+    if (str_starts_with($class, 'App')) {
         $file = APP_PATH . '/' . str_replace('\\', '/', substr($class, 4)) . '.php';
         if (is_file($file)) require $file;
     }
@@ -92,6 +94,7 @@ function resetMemos(): void
         [Cache::class, 'local', []],
         [ContentVersion::class, 'cached', null],
         [Settings::class, 'local', []],
+        [Db::class, 'versions', []],
         [Topic::class, 'live', null],
         [Post::class, 'sorted', []],
         [Post::class, 'bodyMap', []],
