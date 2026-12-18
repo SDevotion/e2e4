@@ -23,6 +23,10 @@ declare(strict_types=1);
  * v1.10 (perf): список сбрасываемых снапшотов дополнен новыми per-request
  * картами (Section/Stats/Attachment/ViewCounter/Reads/Poll). Каждый тест живёт
  * в СВОЕЙ базе — снапшот из соседнего теста не должен переживать resetState().
+ * v1.11 (perf, F7): HttpCache::$renderKey (ключ записи, зафиксированный на
+ * промахе) сбрасывается между тестами вместе со счётчиками HttpCache.
+ * v1.12 (perf, F8): per-request мемо ревизий Db::$versions сбрасывается между
+ * тестами, как и остальные снапшоты.
  */
 
 if (PHP_SAPI !== 'cli') { http_response_code(403); exit("CLI only\n"); }
@@ -44,7 +48,7 @@ mb_internal_encoding('UTF-8');
 
 require APP_PATH . '/helpers.php';
 spl_autoload_register(static function (string $class): void {
-    if (str_starts_with($class, 'App\\')) {
+    if (str_starts_with($class, 'App')) {
         $file = APP_PATH . '/' . str_replace('\\', '/', substr($class, 4)) . '.php';
         if (is_file($file)) require $file;
     }
@@ -98,6 +102,7 @@ function resetLocalSnapshots(): void
     setStatic(Cache::class, 'local', []);
     setStatic(ContentVersion::class, 'cached', null);
     setStatic(Settings::class, 'local', []);
+    setStatic(Db::class, 'versions', []);
     setStatic(Topic::class, 'live', null);
     setStatic(Post::class, 'sorted', []);
     setStatic(Post::class, 'bodyMap', []);
@@ -152,6 +157,7 @@ function resetState(): void
     setStatic(HttpCache::class, 'hits', 0);
     setStatic(HttpCache::class, 'misses', 0);
     setStatic(HttpCache::class, 'notModified', 0);
+    setStatic(HttpCache::class, 'renderKey', null);
 
     $_GET = $_POST = $_COOKIE = [];
     $_SESSION = [];
@@ -198,12 +204,12 @@ function runChildren(string $job, int $workers, int $n, int $timeoutSec = 90): a
             '--offset=' . ($w * $n),
         ]));
         $pipes = [];
-        $proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, BASE_PATH);
-        if (!is_resource($proc)) fail('не удалось запустить дочерний процесс');
+        $procs[$w] = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, BASE_PATH);
+        if (!is_resource($procs[$w])) fail('не удалось запустить дочерний процесс');
         fclose($pipes[0]);
         stream_set_blocking($pipes[1], false);
         stream_set_blocking($pipes[2], false);
-        $procs[$w] = ['proc' => $proc, 'pipes' => $pipes, 'out' => '', 'err' => ''];
+        $procs[$w] = ['proc' => $procs[$w], 'pipes' => $pipes, 'out' => '', 'err' => ''];
     }
 
     $results = [];
@@ -248,7 +254,7 @@ function runChildren(string $job, int $workers, int $n, int $timeoutSec = 90): a
 function childResult(array $run): array
 {
     if (!preg_match('/^RESULT (\{.*\})$/m', $run['out'], $m)) {
-        fail('дочерний процесс не вернул RESULT (exit ' . $run['code'] . '): ' . trim($run['err'] . ' ' . $run['out']));
+        fail('дочерний процесс не вернул RESULT (exit ' . $run['code'] . '): ' . trim($run['err'] . "\n" . substr($run['out'], -300)));
     }
     $data = json_decode($m[1], true);
     return is_array($data) ? $data : [];
@@ -257,7 +263,7 @@ function childResult(array $run): array
 function assertChildrenOk(array $runs): void
 {
     foreach ($runs as $r) {
-        assertSame(0, $r['code'], 'дочерний процесс упал (exit ' . $r['code'] . '): ' . trim($r['err'] . ' ' . substr($r['out'], -300)));
+        assertSame(0, $r['code'], 'дочерний процесс упал (exit ' . $r['code'] . '): ' . trim($r['err'] . "\n" . substr($r['out'], -300)));
     }
 }
 
@@ -280,14 +286,14 @@ function assertSame(mixed $expected, mixed $actual, string $msg = ''): void
     }
 }
 
-function assertTrue(bool $cond, string $msg = 'ожидали true'): void
+function assertTrue(bool $cond, string $msg = ''): void
 {
-    if (!$cond) fail($msg);
+    if (!$cond) fail($msg !== '' ? $msg : 'ожидали true');
 }
 
-function assertFalse(bool $cond, string $msg = 'ожидали false'): void
+function assertFalse(bool $cond, string $msg = ''): void
 {
-    if ($cond) fail($msg);
+    if ($cond) fail($msg !== '' ? $msg : 'ожидали false');
 }
 
 function expectException(callable $fn, string $class = RuntimeException::class): void
@@ -316,7 +322,7 @@ function test(string $name, callable $fn): void
     } catch (Throwable $e) {
         $GLOBALS['__tests']['fail']++;
         $GLOBALS['__tests']['failures'][] = $name . ' — ' . $e->getMessage();
-        echo "  ✗ {$name} — " . $e->getMessage() . "\n";
+        echo "  ✗ {$name} — {$e->getMessage()}\n";
     }
 }
 
