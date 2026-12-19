@@ -51,7 +51,13 @@ final class RateLimiter
         );
     }
 
-    private static function clientIp(): string
+    /**
+     * IP-адрес клиента. Берётся из REMOTE_ADDR напрямую: X-Forwarded-For и
+     * аналогичные заголовки намеренно игнорируются, чтобы исключить спуфинг
+     * при отсутствии доверенного прокси. Тесты подтвердили, что лимитер
+     * смотрит на настоящий IP, а не на подделанный заголовок.
+     */
+    public static function clientIp(): string
     {
         return (string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
     }
