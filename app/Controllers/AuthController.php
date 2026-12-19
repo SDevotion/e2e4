@@ -24,6 +24,15 @@ use App\Models\User;
  */
 final class AuthController extends Controller
 {
+    /** Лимиты входа: по IP (защита bcrypt) и по IP+аккаунту (защита от подбора). */
+    private const IP_LIMIT       = 5;
+    private const IP_WINDOW      = 900;
+    private const ACCOUNT_LIMIT  = 10;
+    private const ACCOUNT_WINDOW = 900;
+
+    /** Порог глобального счётчика неудач по имени: только сигнал в журнал, не блок. */
+    private const ACCOUNT_ALERT  = 50;
+
     public function loginForm(): void
     {
         if (Auth::check()) redirect('/');
@@ -32,8 +41,8 @@ final class AuthController extends Controller
 
     public function login(): void
     {
-        // bcrypt дорогой по CPU: без лимита брутфорс сжигает суточную квоту
-        $this->throttle('login', 5, 900, '/login');
+        // bcrypt дорогой по CPU: IP-лимит остаётся первым и до проверки пароля.
+        $this->throttle('login', self::IP_LIMIT, self::IP_WINDOW, '/login');
 
         $username = trim(Request::input('username'));
         $password = Request::input('password');
@@ -42,13 +51,21 @@ final class AuthController extends Controller
             $this->formFail(['Заполните все поля.'], ['username' => $username]);
         }
 
-        // Лимит на конкретный аккаунт: IP-лимит обходится распределённым ботнетом,
-        // а этот — нет. Считаем по имени ДО проверки пароля и для несуществующих
-        // имён тоже, чтобы лимит нельзя было обойти перебором имён.
-        $this->throttle('login.account', 10, 900, '/login', mb_strtolower($username));
+        // Ключ — IP + имя, а не имя отдельно (H-3): чужие неудачи больше не
+        // запирают аккаунт владельцу (lockout-DoS). Проверяем ДО password_verify
+        // (защита CPU от ботнета), а растёт счётчик ТОЛЬКО по неудачам —
+        // успешные входы квоту не съедают. Несуществующие имена считаются
+        // так же, как настоящие: лимит нельзя обойти перебором имён.
+        $account = self::accountKey($username);
+        $state = RateLimiter::status('login.account', self::ACCOUNT_LIMIT, $account);
+        if ($state['blocked']) {
+            $this->throttleDeny((int)$state['retry'], '/login');
+        }
 
         $user = User::findByName($username);
         if (!$user || !password_verify($password, $user['password_hash'])) {
+            RateLimiter::hit('login.account', self::ACCOUNT_WINDOW, $account);
+            self::noteAccountFailure($username);
             $this->formFail(['Неверное имя пользователя или пароль.'], ['username' => $username]);
         }
 
@@ -68,10 +85,33 @@ final class AuthController extends Controller
         }
 
         RateLimiter::clear('login');
-        RateLimiter::clear('login.account', mb_strtolower($username));
+        RateLimiter::clear('login.account', $account);
         Auth::login($user);
         Session::flash('success', 'С возвращением, ' . $user['username'] . '!');
         $this->formRedirect($this->successTarget());
+    }
+
+    /** Ключ аккаунтного лимита входа: IP + имя в нижнем регистре (H-3). */
+    private static function accountKey(string $username): string
+    {
+        return RateLimiter::clientIp() . '|' . mb_strtolower(trim($username));
+    }
+
+    /**
+     * Глобальный счётчик неудач по имени — телеметрия распределённого подбора.
+     * Ничего не блокирует (иначе вернулся бы lockout-DoS), но пишет в журнал
+     * сигнал «по аккаунту стучатся с разных адресов»: остаточный риск после
+     * отказа от блокировки по имени — подбор, ограниченный только IP-лимитом.
+     */
+    private static function noteAccountFailure(string $username): void
+    {
+        $total = RateLimiter::hit('login.account.global', self::ACCOUNT_WINDOW, mb_strtolower($username));
+        if ($total !== self::ACCOUNT_ALERT) return;
+
+        $safe = (string)preg_replace('/[\x00-\x1F\x7F]/', '', $username);
+        error_log('[forum] login: ' . self::ACCOUNT_ALERT . ' неудач по аккаунту "' . $safe
+            . '" за окно — вероятен распределённый подбор (лимит на адрес: '
+            . self::IP_LIMIT . '/' . self::IP_WINDOW . 'с)');
     }
 
     public function registerForm(): void

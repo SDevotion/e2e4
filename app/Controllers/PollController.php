@@ -35,11 +35,14 @@ final class PollController extends Controller
             redirect('/topic/' . (int)$id);
         }
 
+        // Владение проверяем ДО ветки «опрос уже есть»: иначе разница 302/403
+        // выдаёт любому участнику, в каких чужих темах опрос уже существует.
+        if (!Poll::canAttach($topic)) $this->abort(403, 'Добавлять опрос можно в свою тему.');
+
         if (Poll::find((int)$id) !== null) {
             Session::flash('error', 'В этой теме уже есть опрос — измените его или удалите.');
             redirect('/topic/' . (int)$id . '#poll');
         }
-        if (!Poll::canAttach($topic)) $this->abort(403, 'Добавлять опрос можно в свою тему.');
 
         $this->view('poll/create', [
             'title' => 'Новый опрос',
@@ -57,6 +60,9 @@ final class PollController extends Controller
             redirect('/topic/' . (int)$id);
         }
 
+        // Владение — до проверки существования: тот же оракул 302/403, что и в create().
+        if (!Poll::canAttach($topic)) $this->abort(403, 'Добавлять опрос можно в свою тему.');
+
         $newUrl = '/topic/' . (int)$id . '/poll/new';
         $this->throttle('poll.create', 5, 300, $newUrl, (string)Auth::id());
 
@@ -64,7 +70,6 @@ final class PollController extends Controller
             Session::flash('error', 'В этой теме уже есть опрос — измените его или удалите.');
             redirect('/topic/' . (int)$id . '#poll');
         }
-        if (!Poll::canAttach($topic)) $this->abort(403, 'Добавлять опрос можно в свою тему.');
 
         $input  = Request::postArray('poll');
         $result = Poll::normalize($input);
