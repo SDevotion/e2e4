@@ -9,11 +9,12 @@ use App\Models\ModerationLog;
 use App\Models\Settings;
 
 /**
- * Раздел админки «Регистрация» (категория «Пользователи»). Две отдельные
+ * Раздел админки «Регистрация» (категория «Пользователи»). Три отдельные
  * страницы, переключение обычными ссылками (partials/admin/registration-nav):
  *   /admin/registration         — метод регистрации (полноценный/упрощённый);
- *   /admin/registration/domains — запрещённые почтовые домены.
- * Право обеих — admin.users.
+ *   /admin/registration/domains — запрещённые почтовые домены;
+ *   /admin/registration/params  — параметры регистрации (имя, пароль, активация).
+ * Право всех — admin.users.
  *
  * Полноценный метод (активация по e-mail) можно включить только при готовом
  * почтовом сервере; если почта недоступна, действует упрощённый метод.
@@ -136,6 +137,99 @@ final class RegistrationController extends BaseController
 
         Session::flash('success', 'Список запрещённых доменов сохранён.');
         redirect('/admin/registration/domains');
+    }
+
+    /** Страница «Параметры регистрации». */
+    public function params(): void
+    {
+        $this->requirePermission('admin.users');
+
+        $this->view('admin/registration_params', [
+            'title'    => 'Параметры регистрации',
+            'settings' => Settings::registrationParams(),
+        ]);
+    }
+
+    /** Сохранение параметров регистрации (метод и домены не трогаем). */
+    public function updateParams(): void
+    {
+        $this->requirePermission('admin.users');
+        $current = Settings::registrationParams();
+
+        $chars    = Request::postArray('name_chars');
+        $nameMin  = (int)Request::input('name_min', (string)$current['name_min']);
+        $nameMax  = (int)Request::input('name_max', (string)$current['name_max']);
+        $passMin  = (int)Request::input('pass_min', (string)$current['pass_min']);
+        $passMax  = (int)Request::input('pass_max', (string)$current['pass_max']);
+        $actHours = (int)Request::input('activation_hours', (string)$current['activation_hours']);
+
+        // Только известные группы символов; пустой набор недопустим.
+        $selected = [];
+        foreach (Settings::REG_NAME_CHARS as $key => $meta) {
+            if (in_array($key, $chars, true)) $selected[] = $key;
+        }
+
+        $errors = [];
+        if ($selected === []) {
+            $errors[] = 'Разрешённые символы: отметьте хотя бы одну группу.';
+        }
+        if ($nameMin < Settings::REG_NAME_MIN_BOUND || $nameMin > Settings::REG_NAME_MAX_BOUND) {
+            $errors[] = 'Минимальная длина имени: укажите число от ' . Settings::REG_NAME_MIN_BOUND . ' до ' . Settings::REG_NAME_MAX_BOUND . '.';
+        }
+        if ($nameMax < Settings::REG_NAME_MIN_BOUND || $nameMax > Settings::REG_NAME_MAX_BOUND) {
+            $errors[] = 'Максимальная длина имени: укажите число от ' . Settings::REG_NAME_MIN_BOUND . ' до ' . Settings::REG_NAME_MAX_BOUND . '.';
+        }
+        if ($nameMin > $nameMax) {
+            $errors[] = 'Минимальная длина имени не может превышать максимальную.';
+        }
+        if ($passMin < Settings::REG_PASS_MIN_BOUND || $passMin > Settings::REG_PASS_MAX_BOUND) {
+            $errors[] = 'Минимальная длина пароля: укажите число от ' . Settings::REG_PASS_MIN_BOUND . ' до ' . Settings::REG_PASS_MAX_BOUND . '.';
+        }
+        if ($passMax < Settings::REG_PASS_MIN_BOUND || $passMax > Settings::REG_PASS_MAX_BOUND) {
+            $errors[] = 'Максимальная длина пароля: укажите число от ' . Settings::REG_PASS_MIN_BOUND . ' до ' . Settings::REG_PASS_MAX_BOUND . '.';
+        }
+        if ($passMin > $passMax) {
+            $errors[] = 'Минимальная длина пароля не может превышать максимальную.';
+        }
+        if ($actHours < Settings::REG_ACT_MIN_HOURS || $actHours > Settings::REG_ACT_MAX_HOURS) {
+            $errors[] = 'Срок действия ссылки активации: укажите число часов от ' . Settings::REG_ACT_MIN_HOURS . ' до ' . Settings::REG_ACT_MAX_HOURS . '.';
+        }
+
+        $fields = [
+            'name_chars'       => $selected,
+            'name_min'         => $nameMin,
+            'name_max'         => $nameMax,
+            'pass_min'         => $passMin,
+            'pass_max'         => $passMax,
+            'activation_hours' => $actHours,
+        ];
+
+        if ($errors) {
+            foreach ($errors as $error) Session::flash('error', $error);
+            Session::flashOld($fields + ['form' => 'regparams']);
+            redirect('/admin/registration/params');
+        }
+
+        Settings::saveRegistrationParams($fields);
+
+        $changes = ModerationLog::diff($current, $fields, [
+            'name_chars'       => 'разрешённые символы имени',
+            'name_min'         => 'минимальная длина имени',
+            'name_max'         => 'максимальная длина имени',
+            'pass_min'         => 'минимальная длина пароля',
+            'pass_max'         => 'максимальная длина пароля',
+            'activation_hours' => 'срок действия ссылки активации, ч',
+        ]);
+
+        ModerationLog::record(
+            'registration.settings',
+            $changes === [] ? 'Параметры регистрации сохранены без изменений' : 'Параметры регистрации: ' . implode('; ', $changes),
+            0,
+            $fields
+        );
+
+        Session::flash('success', 'Параметры регистрации сохранены.');
+        redirect('/admin/registration/params');
     }
 
     /** Короткий список для лога/ошибки: первые 10 и «и ещё N». */
