@@ -150,6 +150,10 @@ $router->post('/admin/posts', 'Admin/PostController@update');
 $router->get('/admin/attachments',  'Admin/AttachmentController@index');
 $router->post('/admin/attachments', 'Admin/AttachmentController@update');
 
+// ---- Админка: опросы (включение, лимиты, длительности) ----
+$router->get('/admin/polls',  'Admin/PollController@index');
+$router->post('/admin/polls', 'Admin/PollController@update');
+
 // ---- Админка: почтовый сервер ----
 $router->get('/admin/mail',       'Admin/MailController@index');
 $router->post('/admin/mail',      'Admin/MailController@update');
