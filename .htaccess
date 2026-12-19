@@ -3,7 +3,9 @@ Options -Indexes
 RewriteEngine On
 
 # 1) Служебные папки наружу не отдаём (storage — данные, backups — снапшоты)
-RewriteRule ^(app|storage|backups)(/|$) - [F]
+RewriteRule ^(app|storage|backups|bin|tests)(/|$) - [F]
+# Служебные файлы и каталоги с точкой (.git, .htaccess и т.п.), кроме ACME
+RewriteRule (^|/)\.(?!well-known) - [F]
 
 # 2) Старые адреса /public/... → чистые /... (только исходные запросы, не внутренние)
 RewriteCond %{ENV:REDIRECT_STATUS} ^$
@@ -35,7 +37,11 @@ RewriteRule ^ public/index.php [L]
 </IfModule>
 
 <IfModule mod_headers.c>
-    Header set X-Content-Type-Options "nosniff"
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=(), usb=()"
+    Header always set Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'"
     <FilesMatch "\.(css|js|svg|ico)$">
         Header set Cache-Control "public, max-age=2592000, immutable"
     </FilesMatch>
