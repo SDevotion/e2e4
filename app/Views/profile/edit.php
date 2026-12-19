@@ -1,3 +1,4 @@
+<?php $passParams = \App\Models\Settings::registrationParams(); ?>
 <div class="page-head">
     <h1 class="page-title">Мой профиль</h1>
     <a class="btn btn--ghost" href="<?= url('/user/' . (int)$user['id']) ?>">Как видят другие</a>
@@ -46,11 +47,11 @@
         </div>
         <div class="field">
             <label for="password">Новый пароль</label>
-            <input id="password" type="password" name="password" required minlength="6" autocomplete="new-password">
+            <input id="password" type="password" name="password" required minlength="<?= (int)$passParams['pass_min'] ?>" maxlength="<?= (int)$passParams['pass_max'] ?>" autocomplete="new-password">
         </div>
         <div class="field">
             <label for="password_confirm">Повторите новый пароль</label>
-            <input id="password_confirm" type="password" name="password_confirm" required minlength="6" autocomplete="new-password">
+            <input id="password_confirm" type="password" name="password_confirm" required minlength="<?= (int)$passParams['pass_min'] ?>" maxlength="<?= (int)$passParams['pass_max'] ?>" autocomplete="new-password">
         </div>
         <p class="muted">После смены пароля все остальные сессии будут завершены.</p>
         <div class="form-actions">
