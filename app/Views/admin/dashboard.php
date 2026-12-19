@@ -36,6 +36,8 @@ $categories = [
              'description' => 'Максимальный размер сообщения и время для редактирования.'],
             ['url' => '/admin/attachments', 'title' => 'Вложения', 'icon' => 'fa-paperclip', 'can' => 'admin.content',
              'description' => 'Загрузка файлов: лимиты и форматы, миниатюры и размеры изображений.'],
+            ['url' => '/admin/polls', 'title' => 'Опросы', 'icon' => 'fa-square-poll-vertical', 'can' => 'admin.content',
+             'description' => 'Включение опросов, число вариантов, длина вопроса и ответов, сроки голосования.'],
         ],
     ],
     'users' => [
