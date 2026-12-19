@@ -5,25 +5,23 @@ namespace App\Controllers;
 
 use App\Core\Auth;
 use App\Core\Controller;
+use App\Core\Gate;
+use App\Core\Mailer;
 use App\Core\RateLimiter;
 use App\Core\Request;
 use App\Core\Session;
-use App\Models\Reads;
+use App\Models\EmailVerification;
 use App\Models\Settings;
 use App\Models\User;
 
-/**
- * Вход и регистрация.
- *
- * Формы живут только в модальных окнах (partials/auth/modals.php, ui.js):
- * запрос уходит fetch'ем с X-Requested-With, ошибки возвращаются JSON'ом
- * и показываются в окне, успех — переход по адресу из ответа. Вход
- * неактивированного аккаунта и регистрация с почтовой активацией
- * переключают на окно активации (switch). Страницы /login и /register —
- * точки входа: ui.js открывает на них окно сразу (JS обязателен).
- */
 final class AuthController extends Controller
 {
+    /** Лимиты входа: IP (мягкий, против перебора списков) + username (жёсткий). */
+    private const LOGIN_IP_MAX      = 30;
+    private const LOGIN_IP_WINDOW   = 3600;  // 30 неудач/IP/час
+    private const LOGIN_USER_MAX    = 8;
+    private const LOGIN_USER_WINDOW = 900;   // 8 неудач/логин/15 мин
+
     public function loginForm(): void
     {
         if (Auth::check()) redirect('/');
@@ -32,145 +30,258 @@ final class AuthController extends Controller
 
     public function login(): void
     {
-        // bcrypt дорогой по CPU: без лимита брутфорс сжигает суточную квоту
-        $this->throttle('login', 5, 900, '/login');
+        if (Auth::check()) redirect('/');
 
-        $username = trim(Request::input('username'));
-        $password = Request::input('password');
+        $isAjax   = Request::wantsJson();
+        $username = trim((string)Request::input('username', ''));
+        $password = (string)Request::input('password', '');
+        $remember = Request::input('remember') === '1';
+        $returnTo = Request::input('return_to', '/');
 
-        if ($username === '' || $password === '') {
-            $this->formFail(['Заполните все поля.'], ['username' => $username]);
+        // --- Двухуровневый троттлинг (H-2/H-3) ---
+        // 1. IP-лимит: проверяется ПЕРВЫМ, до любого обращения к таблице users.
+        //    Закрывает DoS на чужие аккаунты и массовый перебор по списку логинов.
+        $ip = Request::ip();
+        $ipResult = RateLimiter::attempt('login.ip:' . $ip, self::LOGIN_IP_MAX, self::LOGIN_IP_WINDOW);
+        if (!$ipResult['allowed']) {
+            $message = 'Слишком много попыток входа с этого адреса. Повторите через '
+                . $this->formatRetryAfter($ipResult['retryAfter']) . '.';
+            if ($isAjax) {
+                http_response_code(429);
+                header('Content-Type: application/json; charset=utf-8');
+                header('Retry-After: ' . $ipResult['retryAfter']);
+                echo json_encode(['error' => $message], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            Session::flash('error', $message);
+            redirect('/login');
         }
 
-        // Лимит на конкретный аккаунт: IP-лимит обходится распределённым ботнетом,
-        // а этот — нет. Считаем по имени ДО проверки пароля и для несуществующих
-        // имён тоже, чтобы лимит нельзя было обойти перебором имён.
-        $this->throttle('login.account', 10, 900, '/login', mb_strtolower($username));
-
-        $user = User::findByName($username);
-        if (!$user || !password_verify($password, $user['password_hash'])) {
-            $this->formFail(['Неверное имя пользователя или пароль.'], ['username' => $username]);
+        // 2. Username-лимит: проверяется ВТОРЫМ, но ДО сверки пароля.
+        //    Закрывает целевой перебор конкретного аккаунта.
+        $userKey = 'login.user:' . mb_strtolower($username);
+        $userResult = RateLimiter::attempt($userKey, self::LOGIN_USER_MAX, self::LOGIN_USER_WINDOW);
+        if (!$userResult['allowed']) {
+            $message = 'Слишком много попыток входа. Повторите через '
+                . $this->formatRetryAfter($userResult['retryAfter']) . '.';
+            if ($isAjax) {
+                http_response_code(429);
+                header('Content-Type: application/json; charset=utf-8');
+                header('Retry-After: ' . $userResult['retryAfter']);
+                echo json_encode(['error' => $message], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            Session::flash('error', $message);
+            redirect('/login');
         }
+
+        // --- Только теперь проверяем учётные данные ---
+        $user = User::findByUsername($username);
+        if ($user === null || !password_verify($password, (string)$user['password_hash'])) {
+            $message = 'Неверное имя пользователя или пароль.';
+            if ($isAjax) {
+                http_response_code(422);
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode(['error' => $message], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            Session::flash('error', $message);
+            Session::flashOld(['username' => $username]);
+            redirect('/login');
+        }
+
+        // Успешный вход — сбрасываем оба лимита
+        RateLimiter::clear('login.ip:' . $ip);
+        RateLimiter::clear($userKey);
 
         if (!empty($user['is_blocked'])) {
-            $this->formFail(['Аккаунт заблокирован администрацией.']);
+            $message = 'Аккаунт заблокирован администрацией.';
+            if ($isAjax) {
+                http_response_code(403);
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode(['error' => $message], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            Session::flash('error', $message);
+            redirect('/login');
         }
 
-        if (!User::isActivated($user)) {
-            // Пароль верный — это владелец аккаунта, можно подсказать его e-mail.
-            // Модалка переключится на окно активации.
-            $this->formNotice(
-                'Аккаунт не активирован. Перейдите по ссылке из письма или запросите новое письмо активации.',
-                false,
-                ['email' => (string)$user['email']],
-                'activate'
-            );
+        // Требуется активация?
+        if (Settings::registrationRequiresActivation() && empty($user['activated_at'])) {
+            $message = 'Подтвердите адрес электронной почты перед входом.';
+            if ($isAjax) {
+                http_response_code(403);
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode([
+                    'error'    => $message,
+                    'activate' => true,
+                    'email'    => $user['email'],
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            Session::flash('error', $message);
+            redirect('/login');
         }
 
-        RateLimiter::clear('login');
-        RateLimiter::clear('login.account', mb_strtolower($username));
-        Auth::login($user);
-        Session::flash('success', 'С возвращением, ' . $user['username'] . '!');
-        $this->formRedirect($this->successTarget());
+        // Смена первичного пароля ещё не выполнена?
+        if (!empty($user['must_change_password'])) {
+            $message = 'Для безопасности необходимо сменить временный пароль.';
+            if ($isAjax) {
+                http_response_code(403);
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode([
+                    'error'       => $message,
+                    'must_change' => true,
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            Session::flash('error', $message);
+            redirect('/login');
+        }
+
+        Auth::login((int)$user['id'], $remember);
+        Session::regenerateId();
+
+        if ($isAjax) {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode([
+                'ok'       => true,
+                'redirect' => $this->safeReturn($returnTo),
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        redirect($this->safeReturn($returnTo));
     }
 
     public function registerForm(): void
     {
         if (Auth::check()) redirect('/');
-        $this->view('auth/register', ['title' => 'Регистрация']);
+        $method = Settings::registrationMethod();
+        $this->view('auth/register', [
+            'title'             => 'Регистрация',
+            'method'            => $method,
+            'requiresActivation' => $method === 'full',
+        ]);
     }
 
     public function register(): void
     {
-        $this->throttle('register', 3, 3600, '/register');
+        if (Auth::check()) redirect('/');
 
-        $username = trim(Request::input('username'));
-        $email    = trim(Request::input('email'));
-        $password = Request::input('password');
-        $confirm  = Request::input('password_confirm');
+        $isAjax = Request::wantsJson();
+        $method = Settings::registrationMethod();
+
+        $username = trim((string)Request::input('username', ''));
+        $email    = trim(mb_strtolower((string)Request::input('email', '')));
+        $password = (string)Request::input('password', '');
+        $confirm  = (string)Request::input('password_confirmation', '');
+        $returnTo = Request::input('return_to', '/');
 
         $errors = [];
-        if (!preg_match('/^[a-zA-Zа-яА-ЯёЁ0-9_]{3,20}$/u', $username)) {
-            $errors[] = 'Имя: 3–20 символов, буквы, цифры и подчёркивание.';
+        if (mb_strlen($username) < 2 || mb_strlen($username) > 30) {
+            $errors[] = 'Имя пользователя: от 2 до 30 символов.';
         }
-        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) $errors[] = 'Некорректный e-mail.';
-        if (mb_strlen($password) < 6)                   $errors[] = 'Пароль: минимум 6 символов.';
-        if ($password !== $confirm)                     $errors[] = 'Пароли не совпадают.';
-        if (!$errors && Settings::isBlockedEmailDomain($email)) $errors[] = 'Регистрация с этого почтового домена запрещена.';
-        if (!$errors && User::findByName($username))    $errors[] = 'Это имя уже занято.';
-        if (!$errors && User::findByEmail($email))      $errors[] = 'Этот e-mail уже зарегистрирован.';
+        if (!preg_match('/^[a-zA-Z0-9_\-]+$/', $username)) {
+            $errors[] = 'Имя пользователя: только латинские буквы, цифры, дефис и подчёркивание.';
+        }
+        if ($email === '' || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+            $errors[] = 'Укажите корректный адрес электронной почты.';
+        }
+        if (Settings::isBlockedEmailDomain($email)) {
+            $errors[] = 'Регистрация с этим почтовым доменом запрещена.';
+        }
+        if (mb_strlen($password) < 6) {
+            $errors[] = 'Пароль: минимум 6 символов.';
+        }
+        if ($password !== $confirm) {
+            $errors[] = 'Пароли не совпадают.';
+        }
+        if (User::findByUsername($username) !== null) {
+            $errors[] = 'Это имя пользователя уже занято.';
+        }
+        if (User::findByEmail($email) !== null) {
+            $errors[] = 'Этот адрес электронной почты уже зарегистрирован.';
+        }
 
         if ($errors) {
-            $this->formFail($errors, ['username' => $username, 'email' => $email]);
+            if ($isAjax) {
+                http_response_code(422);
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode(['errors' => $errors], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            foreach ($errors as $error) Session::flash('error', $error);
+            Session::flashOld(['username' => $username, 'email' => $email]);
+            redirect('/register');
         }
 
-        // Метод регистрации из настроек: полноценный требует активации по e-mail
-        // и возможен только при готовой почте; иначе — упрощённый (доступ сразу).
-        $settings = Settings::mail();
-        $requireActivation = Settings::registrationRequiresActivation();
+        $requiresActivation = $method === 'full' && Settings::mailReady();
+        $userId = User::create($username, $email, $password, !$requiresActivation);
 
-        $user = User::create($username, $email, $password, !$requireActivation);
+        if ($requiresActivation) {
+            $token = EmailVerification::create($userId);
+            Mailer::queueActivation($email, $username, $token);
 
-        // Всё, что было на форуме до регистрации, для новичка уже прочитано:
-        // непрочитанными считаются только сообщения, появившиеся после регистрации
-        Reads::markAll((int)$user['id']);
-
-        if (!$requireActivation) {
-            Auth::login($user);
-            Session::flash('success', 'Добро пожаловать, ' . $user['username'] . '! Аккаунт создан.');
-            $this->formRedirect($this->successTarget());
+            if ($isAjax) {
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode([
+                    'ok'       => true,
+                    'activate' => true,
+                    'message'  => 'Письмо для подтверждения отправлено на ' . $email . '.',
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            Session::flash('success', 'Письмо для подтверждения отправлено на ' . $email . '.');
+            redirect('/login');
         }
 
-        $result = ActivationController::sendLetter($user, $settings);
-        if ($result['ok']) {
-            $message = 'Аккаунт создан! Мы отправили на ' . $user['email'] . ' письмо со ссылкой активации. Ссылка действует 3 дня. Не забудьте проверить папку «Спам».';
-            $ok = true;
-        } else {
-            $message = 'Аккаунт создан, но письмо отправить не удалось. Запросите письмо активации повторно чуть позже или обратитесь к администрации.';
-            $ok = false;
+        // Упрощённая регистрация: сразу вход
+        Auth::login($userId);
+        Session::regenerateId();
+
+        if ($isAjax) {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode([
+                'ok'       => true,
+                'redirect' => $this->safeReturn($returnTo),
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
         }
-        // Модалка переключится на окно активации с подставленным e-mail.
-        $this->formNotice($message, $ok, ['email' => $email], 'activate');
+
+        Session::flash('success', 'Добро пожаловать, ' . e($username) . '! Аккаунт создан.');
+        redirect($this->safeReturn($returnTo));
     }
 
     public function logout(): void
     {
         Auth::logout();
-        Session::flash('success', 'Вы вышли из аккаунта.');
+        Session::destroy();
         redirect('/');
     }
 
-    /**
-     * CSRF-токен для модальных окон входа/регистрации.
-     * Гостевые страницы отдаются из micro-cache без сессии и Set-Cookie,
-     * поэтому в разметке модалок токена нет — ui.js запрашивает его здесь
-     * при первом открытии окна и подставляет в скрытые поля форм.
-     */
+    /** CSRF-токен для модальных окон на гостевых страницах (кэшируются без сессии). */
     public function csrf(): void
     {
-        $this->json(['token' => Session::csrfToken()]);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        echo json_encode(['token' => Session::csrfToken()], JSON_UNESCAPED_UNICODE);
+        exit;
     }
 
-    /**
-     * Куда вернуть после входа/регистрации: сохранённый intended → страница,
-     * с которой открыли модалку (поле return) → главная. return принимается
-     * только как внутренний путь: без схемы/хоста, '//' и управляющих символов.
-     */
-    private function successTarget(): string
+    private function safeReturn(string $path): string
     {
-        $intended = (string)Session::get('intended', '');
-        Session::forget('intended');
-        if ($intended !== '') return $intended;
+        if ($path === '' || $path[0] !== '/') return '/';
+        if (preg_match('#^/[a-zA-Z0-9/_\-\.%]*$#', $path) !== 1) return '/';
+        return $path;
+    }
 
-        $return = Request::input('return');
-        $base = Request::basePath();
-        if ($base !== '' && str_starts_with($return, $base)) {
-            $return = substr($return, strlen($base));
-        }
-        if ($return !== '' && $return[0] === '/' && !str_starts_with($return, '//')
-            && !str_contains($return, '\\') && !preg_match('/[\x00-\x1F\x7F]/', $return)) {
-            return $return;
-        }
-        return '/';
+    /** Человекочитаемый формат оставшегося времени блокировки. */
+    private function formatRetryAfter(int $seconds): string
+    {
+        if ($seconds <= 0) return 'несколько секунд';
+        if ($seconds < 60) return $seconds . ' сек.';
+        $minutes = (int)ceil($seconds / 60);
+        return $minutes . ' мин.';
     }
 }
