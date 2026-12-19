@@ -12,7 +12,9 @@ use App\Models\User;
  * 1. absoluteUrl строит ссылку ТОЛЬКО из site_url; Host запроса игнорируется.
  *    Без site_url — null (письмо не отправляется), а не ссылка на Host атакующего.
  * 2. mailReady требует корректный site_url; регистрация без него — упрощённая.
- * 3. Вход лимитируется и по аккаунту (login.account), не только по IP.
+ * 3. Вход лимитируется по связке IP+аккаунт (login.account), а не по имени
+ *    отдельно: чужой перебор не запирает аккаунт владельцу (lockout-DoS, H-3),
+ *    но подбор с одного адреса по-прежнему упирается в лимит.
  */
 
 /** absoluteUrl — protected static; вызываем через рефлексию. */
@@ -81,16 +83,37 @@ test('ссылки: регистрация без site_url откатывает�
 
 // ---------- Лимит входа на аккаунт ----------
 
-test('вход: лимит на аккаунт блокирует даже верный пароль после перебора', function () {
+/**
+ * Ключ аккаунтного лимита — IP + имя в нижнем регистре (AuthController::accountKey).
+ * IP берётся из child.php (job=authrequest): REMOTE_ADDR = '203.0.113.7'.
+ */
+function rlAccountKey(string $username, string $ip = '203.0.113.7'): string
+{
+    return $ip . '|' . mb_strtolower($username);
+}
+
+test('вход: перебор с одного адреса блокирует его даже с верным паролем', function () {
     if (!function_exists('proc_open')) { echo "    (пропуск: proc_open недоступен)\n"; return; }
     User::create('victim', 'victim@example.com', 'correct-pass-123');
     $r = authRequest([
         'controller' => 'auth', 'action' => 'login', 'ajax' => true,
         'post' => ['username' => 'victim', 'password' => 'correct-pass-123'],
-        'throttle' => [['action' => 'login.account', 'limit' => 10, 'window' => 900, 'id' => 'victim', 'n' => 10]],
+        'throttle' => [['action' => 'login.account', 'limit' => 10, 'window' => 900, 'id' => rlAccountKey('victim'), 'n' => 10]],
     ]);
     if ($r === []) return;
-    assertSame(429, $r['status'], 'перебор по аккаунту заблокирован, несмотря на верный пароль');
+    assertSame(429, $r['status'], 'подбор с этого адреса заблокирован, несмотря на верный пароль');
+});
+
+test('вход: чужой перебор не запирает аккаунт владельцу (lockout-DoS)', function () {
+    if (!function_exists('proc_open')) { echo "    (пропуск: proc_open недоступен)\n"; return; }
+    User::create('victim', 'victim@example.com', 'correct-pass-123');
+    $r = authRequest([
+        'controller' => 'auth', 'action' => 'login', 'ajax' => true,
+        'post' => ['username' => 'victim', 'password' => 'correct-pass-123'],
+        'throttle' => [['action' => 'login.account', 'limit' => 10, 'window' => 900, 'id' => rlAccountKey('victim', '198.51.100.5'), 'n' => 10]],
+    ]);
+    if ($r === []) return;
+    assertSame(200, $r['status'], 'неудачи с чужого адреса не блокируют вход владельца');
 });
 
 test('вход: лимит на аккаунт не задевает другого пользователя', function () {
@@ -100,7 +123,7 @@ test('вход: лимит на аккаунт не задевает друго�
     $r = authRequest([
         'controller' => 'auth', 'action' => 'login', 'ajax' => true,
         'post' => ['username' => 'other', 'password' => 'correct-pass-456'],
-        'throttle' => [['action' => 'login.account', 'limit' => 10, 'window' => 900, 'id' => 'victim', 'n' => 10]],
+        'throttle' => [['action' => 'login.account', 'limit' => 10, 'window' => 900, 'id' => rlAccountKey('victim'), 'n' => 10]],
     ]);
     if ($r === []) return;
     assertSame(200, $r['status'], 'чужой перебор не блокирует вход другого пользователя');
@@ -112,10 +135,26 @@ test('вход: успешный вход сбрасывает счётчик а
     $r = authRequest([
         'controller' => 'auth', 'action' => 'login', 'ajax' => true,
         'post' => ['username' => 'victim', 'password' => 'correct-pass-123'],
-        'throttle' => [['action' => 'login.account', 'limit' => 10, 'window' => 900, 'id' => 'victim', 'n' => 9]],
+        'throttle' => [['action' => 'login.account', 'limit' => 10, 'window' => 900, 'id' => rlAccountKey('victim'), 'n' => 9]],
     ]);
     if ($r === []) return;
     assertSame(200, $r['status'], 'верный пароль в пределах лимита входит');
-    $after = RateLimiter::attempt('login.account', 10, 900, 'victim');
+    $after = RateLimiter::attempt('login.account', 10, 900, rlAccountKey('victim'));
     assertTrue($after['allowed'], 'после успешного входа счётчик аккаунта сброшен');
+});
+
+test('вход: неудачи копятся, успешные попытки квоту не съедают', function () {
+    $key = rlAccountKey('victim');
+    RateLimiter::clear('login.account', $key);
+    for ($i = 0; $i < 9; $i++) RateLimiter::hit('login.account', 900, $key);
+    $state = RateLimiter::status('login.account', 10, $key);
+    assertSame(9, $state['count'], 'hit() считает попытки');
+    assertFalse($state['blocked'], 'до лимита не блокирует');
+    RateLimiter::hit('login.account', 900, $key);
+    $state = RateLimiter::status('login.account', 10, $key);
+    assertTrue($state['blocked'], 'на лимите блокирует');
+    assertTrue($state['retry'] > 0, 'retry-after положительный');
+    RateLimiter::clear('login.account', $key);
+    $state = RateLimiter::status('login.account', 10, $key);
+    assertFalse($state['blocked'], 'clear() снимает блок');
 });
