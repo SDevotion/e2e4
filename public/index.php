@@ -20,6 +20,10 @@ define('APP_PATH', BASE_PATH . '/app');
 define('STORAGE_PATH', BASE_PATH . '/storage');
 define('APP_DEBUG', false);
 define('APP_BASE_URL', '');
+// Принудительный HTTPS на уровне приложения (редирект HTTP->HTTPS + HSTS).
+// Включите (true) на проде, если не управляете nginx напрямую. Локально и в
+// тестах оставьте false. Рекомендуется также редирект на уровне nginx.
+define('FORCE_HTTPS', false);
 
 date_default_timezone_set('Europe/Moscow');
 mb_internal_encoding('UTF-8');
