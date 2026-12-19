@@ -87,7 +87,7 @@ final class ProfileController extends Controller
 
         $errors = [];
         if (!password_verify($current, (string)$user['password_hash'])) $errors[] = 'Текущий пароль указан неверно.';
-        if (mb_strlen($password) < 6)  $errors[] = 'Новый пароль: минимум 6 символов.';
+        foreach (\App\Models\Settings::passwordLengthErrors($password, 'Новый пароль') as $error) $errors[] = $error;
         if ($password !== $confirm)    $errors[] = 'Пароли не совпадают.';
         if (!$errors && $password === $current) $errors[] = 'Новый пароль совпадает с текущим.';
 

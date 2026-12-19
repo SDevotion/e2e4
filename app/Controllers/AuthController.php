@@ -89,12 +89,13 @@ final class AuthController extends Controller
         $password = Request::input('password');
         $confirm  = Request::input('password_confirm');
 
+        $params = Settings::registrationParams();
         $errors = [];
-        if (!preg_match('/^[a-zA-Zа-яА-ЯёЁ0-9_]{3,20}$/u', $username)) {
-            $errors[] = 'Имя: 3–20 символов, буквы, цифры и подчёркивание.';
+        if (!preg_match(Settings::usernamePattern($params), $username)) {
+            $errors[] = 'Имя: ' . Settings::usernameRuleText($params) . '.';
         }
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) $errors[] = 'Некорректный e-mail.';
-        if (mb_strlen($password) < 6)                   $errors[] = 'Пароль: минимум 6 символов.';
+        foreach (Settings::passwordLengthErrors($password) as $error) $errors[] = $error;
         if ($password !== $confirm)                     $errors[] = 'Пароли не совпадают.';
         if (!$errors && Settings::isBlockedEmailDomain($email)) $errors[] = 'Регистрация с этого почтового домена запрещена.';
         if (!$errors && User::findByName($username))    $errors[] = 'Это имя уже занято.';
@@ -123,7 +124,7 @@ final class AuthController extends Controller
 
         $result = ActivationController::sendLetter($user, $settings);
         if ($result['ok']) {
-            $message = 'Аккаунт создан! Мы отправили на ' . $user['email'] . ' письмо со ссылкой активации. Ссылка действует 3 дня. Не забудьте проверить папку «Спам».';
+            $message = 'Аккаунт создан! Мы отправили на ' . $user['email'] . ' письмо со ссылкой активации. Ссылка действует ' . Settings::activationTtlText() . '. Не забудьте проверить папку «Спам».';
             $ok = true;
         } else {
             $message = 'Аккаунт создан, но письмо отправить не удалось. Запросите письмо активации повторно чуть позже или обратитесь к администрации.';
@@ -144,7 +145,7 @@ final class AuthController extends Controller
      * CSRF-токен для модальных окон входа/регистрации.
      * Гостевые страницы отдаются из micro-cache без сессии и Set-Cookie,
      * поэтому в разметке модалок токена нет — ui.js запрашивает его здесь
-     * при первом открытии окна и подставляет в скрытые поля форм.
+     * при первом открытии окна и подставляет в скрытые поля всех форм.
      */
     public function csrf(): void
     {

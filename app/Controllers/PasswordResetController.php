@@ -98,8 +98,7 @@ final class PasswordResetController extends Controller
         $password = Request::input('password');
         $confirm  = Request::input('password_confirm');
 
-        $errors = [];
-        if (mb_strlen($password) < 6) $errors[] = 'Пароль: минимум 6 символов.';
+        $errors = Settings::passwordLengthErrors($password);
         if ($password !== $confirm)   $errors[] = 'Пароли не совпадают.';
         if ($errors) {
             $this->formFail($errors);
