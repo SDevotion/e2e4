@@ -96,7 +96,7 @@ $siteName   = $isAdmin ? 'Админка' : 'Форум';
 
 <footer class="border-t border-zinc-200">
     <div class="flex items-center justify-between gap-4 px-4 max-w-340 h-20 m-auto">
-        <span class="text-xs/5 text-black/50">Форум на PHP + MVC · <?= date('Y') ?></span>
+        <span class="text-xs/5 text-black/50">Форум · <?= date('Y') ?></span>
     </div>
 </footer>
 
