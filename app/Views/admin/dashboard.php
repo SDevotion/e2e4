@@ -46,7 +46,7 @@ $categories = [
             ['url' => '/admin/users', 'title' => 'Пользователи', 'icon' => 'fa-users', 'can' => 'admin.users',
              'description' => 'Аккаунты: роли, блокировка, активация и удаление.'],
             ['url' => '/admin/registration', 'title' => 'Регистрация', 'icon' => 'fa-user-plus', 'can' => 'admin.users',
-             'description' => 'Метод регистрации (с активацией или без) и запрещённые почтовые домены.'],
+             'description' => 'Метод регистрации (с активацией или без), запрещённые почтовые домены и параметры имени/пароля.'],
             ['url' => '/admin/roles', 'title' => 'Роли и права', 'icon' => 'fa-shield-halved', 'can' => 'admin.roles',
              'description' => 'Роли и наборы прав: что разрешено пользователям форума.'],
         ],
