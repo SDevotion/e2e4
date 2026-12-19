@@ -148,7 +148,9 @@ final class ScheduledController extends Controller
         $wantPoll   = Request::input('poll_enabled') === '1';
         $pollData   = $item['poll'] ?? null;
         $pollErrors = [];
-        if (can('poll.create')) {
+        // При выключенных опросах черновик опроса сохраняется как есть
+        // (та же ветка, что и при отсутствии права poll.create).
+        if (can('poll.create') && Poll::enabled()) {
             $pollData = null;
             if ($wantPoll) {
                 $poll       = Poll::normalize($pollInput);

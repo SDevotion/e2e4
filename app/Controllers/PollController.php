@@ -17,6 +17,10 @@ use App\Models\Topic;
  *
  * Правка сбрасывает все голоса — об этом предупреждает и форма, и сообщение.
  * Создание/изменение/удаление пишутся в лог модерации.
+ *
+ * Выключенные опросы (админка → Форум → Опросы) блокируют создание и правку;
+ * голосование и снятие голоса в существующих опросах продолжают работать,
+ * удаление доступно всегда.
  */
 final class PollController extends Controller
 {
@@ -25,6 +29,11 @@ final class PollController extends Controller
     {
         $topic = $this->topic($id);
         $this->requirePermission('poll.create');
+
+        if (!Poll::enabled()) {
+            Session::flash('error', 'Опросы отключены администратором.');
+            redirect('/topic/' . (int)$id);
+        }
 
         if (Poll::find((int)$id) !== null) {
             Session::flash('error', 'В этой теме уже есть опрос — измените его или удалите.');
@@ -42,6 +51,11 @@ final class PollController extends Controller
     {
         $topic = $this->topic($id);
         $this->requirePermission('poll.create');
+
+        if (!Poll::enabled()) {
+            Session::flash('error', 'Опросы отключены администратором.');
+            redirect('/topic/' . (int)$id);
+        }
 
         $newUrl = '/topic/' . (int)$id . '/poll/new';
         $this->throttle('poll.create', 5, 300, $newUrl, (string)Auth::id());
@@ -133,6 +147,11 @@ final class PollController extends Controller
         if ($poll === null) $this->abort(404, 'Опрос не найден.');
         $this->requirePermissionFor('poll.edit', (int)$poll['author_id']);
 
+        if (!Poll::enabled()) {
+            Session::flash('error', 'Опросы отключены администратором — изменение недоступно.');
+            redirect('/topic/' . (int)$id . '#poll');
+        }
+
         $this->view('poll/edit', [
             'title' => 'Редактирование опроса',
             'topic' => $topic,
@@ -146,6 +165,11 @@ final class PollController extends Controller
         $poll  = Poll::find((int)$id);
         if ($poll === null) $this->abort(404, 'Опрос не найден.');
         $this->requirePermissionFor('poll.edit', (int)$poll['author_id']);
+
+        if (!Poll::enabled()) {
+            Session::flash('error', 'Опросы отключены администратором — изменение недоступно.');
+            redirect('/topic/' . (int)$id . '#poll');
+        }
 
         $editUrl = '/topic/' . (int)$id . '/poll/edit';
         $this->throttle('poll.edit', 20, 60, $editUrl, (string)Auth::id());
