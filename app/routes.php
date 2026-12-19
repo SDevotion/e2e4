@@ -111,11 +111,13 @@ $router->post('/admin/users/{id}/block',    'Admin/UserController@block');
 $router->post('/admin/users/{id}/activate', 'Admin/UserController@activate');
 $router->post('/admin/users/{id}/delete',   'Admin/UserController@delete');
 
-// ---- Админка: регистрация (метод и запрещённые домены — разные страницы) ----
+// ---- Админка: регистрация (метод, запрещённые домены и параметры — разные страницы) ----
 $router->get('/admin/registration',          'Admin/RegistrationController@index');
 $router->post('/admin/registration',         'Admin/RegistrationController@update');
 $router->get('/admin/registration/domains',  'Admin/RegistrationController@domains');
 $router->post('/admin/registration/domains', 'Admin/RegistrationController@updateDomains');
+$router->get('/admin/registration/params',   'Admin/RegistrationController@params');
+$router->post('/admin/registration/params',  'Admin/RegistrationController@updateParams');
 
 $router->get('/admin/roles',              'Admin/RoleController@index');
 $router->get('/admin/roles/new',          'Admin/RoleController@create');
