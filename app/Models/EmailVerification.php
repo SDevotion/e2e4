@@ -14,8 +14,14 @@ use App\Core\Db;
  */
 final class EmailVerification
 {
-    public const TTL = 259200; // 3 дня
+    public const TTL = 259200; // 3 дня — дефолт; действующий срок из настроек регистрации
     private const KIND = 'activation';
+
+    /** Действующий срок жизни токена активации (секунды) из настроек регистрации. */
+    public static function ttl(): int
+    {
+        return Settings::registrationParams()['activation_hours'] * 3600;
+    }
 
     public static function issue(int $userId): string
     {
@@ -27,7 +33,7 @@ final class EmailVerification
             Db::run('DELETE FROM auth_tokens WHERE kind = ? AND user_id = ?', [self::KIND, $userId]);
             Db::run(
                 'INSERT INTO auth_tokens(kind, hash, user_id, created_at, expires_at) VALUES(?, ?, ?, ?, ?)',
-                [self::KIND, $hash, $userId, $now, $now + self::TTL]
+                [self::KIND, $hash, $userId, $now, $now + self::ttl()]
             );
         });
 

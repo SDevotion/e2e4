@@ -13,6 +13,7 @@ use App\Core\Db;
  *  - mail         — почтовый сервер (раздел «Почта»);
  *  - content      — «Темы и сообщения»: горячие темы;
  *  - registration — «Регистрация»: метод и запрещённые домены;
+ *  - regparams    — «Регистрация»: параметры имени/пароля/активации;
  *  - posts        — «Сообщения»: размер и окно редактирования;
  *  - polls        — «Опросы»: включение, лимиты и длительности;
  *  - attachments  — «Вложения»: лимиты, форматы, изображения;
@@ -34,6 +35,33 @@ final class Settings
         'full'   => 'Полноценная регистрация',
         'simple' => 'Упрощённая регистрация',
     ];
+
+    /**
+     * Параметры регистрации (админка → Пользователи → Регистрация → Параметры).
+     * Дефолты в точности повторяют прежние константы AuthController/EmailVerification:
+     * имя 3–20 (латиница, кириллица, цифры, подчёркивание), пароль от 6 символов,
+     * ссылка активации 72 часа (3 дня). Без изменения настроек поведение не меняется.
+     */
+    public const REG_NAME_CHARS = [
+        'latin'      => ['label' => 'Латинские буквы (a–z, A–Z)', 'short' => 'латинские буквы', 'class' => 'a-zA-Z', 'default' => true],
+        'cyrillic'   => ['label' => 'Кириллические буквы (а–я, А–Я, ё, Ё)', 'short' => 'кириллические буквы', 'class' => 'а-яА-ЯёЁ', 'default' => true],
+        'digits'     => ['label' => 'Цифры (0–9)', 'short' => 'цифры', 'class' => '0-9', 'default' => true],
+        'underscore' => ['label' => 'Подчёркивание (_)', 'short' => 'подчёркивание', 'class' => '_', 'default' => true],
+        'hyphen'     => ['label' => 'Дефис (-)', 'short' => 'дефис', 'class' => '\-', 'default' => false],
+        'dot'        => ['label' => 'Точка (.)', 'short' => 'точка', 'class' => '.', 'default' => false],
+        'space'      => ['label' => 'Пробел', 'short' => 'пробел', 'class' => ' ', 'default' => false],
+    ];
+    public const REG_NAME_DEFAULT_MIN  = 3;
+    public const REG_NAME_DEFAULT_MAX  = 20;
+    public const REG_NAME_MIN_BOUND    = 1;
+    public const REG_NAME_MAX_BOUND    = 64;
+    public const REG_PASS_DEFAULT_MIN  = 6;
+    public const REG_PASS_DEFAULT_MAX  = 72; // bcrypt хэширует не более 72 байт
+    public const REG_PASS_MIN_BOUND    = 4;
+    public const REG_PASS_MAX_BOUND    = 72;
+    public const REG_ACT_DEFAULT_HOURS = 72;  // 3 дня — прежний EmailVerification::TTL
+    public const REG_ACT_MIN_HOURS     = 1;
+    public const REG_ACT_MAX_HOURS     = 720; // 30 дней
 
     public const HOT_DEFAULT_WINDOW   = 60;
     public const HOT_DEFAULT_POSTS    = 10;
@@ -270,6 +298,118 @@ final class Settings
             $out[$domain] = true;
         }
         return array_keys($out);
+    }
+
+    /**
+     * Параметры регистрации: допустимые символы и длина имени, длина пароля,
+     * срок действия ссылки активации. Отдельная группа settings (regparams),
+     * не пересекается с методом/доменами (registration).
+     *
+     * @return array{name_chars: array<int,string>, name_min: int, name_max: int, pass_min: int, pass_max: int, activation_hours: int}
+     */
+    public static function registrationParams(): array
+    {
+        $data = self::read('regparams');
+        $nameMax = self::clamp((int)($data['name_max'] ?? self::REG_NAME_DEFAULT_MAX), self::REG_NAME_MIN_BOUND, self::REG_NAME_MAX_BOUND);
+        $passMax = self::clamp((int)($data['pass_max'] ?? self::REG_PASS_DEFAULT_MAX), self::REG_PASS_MIN_BOUND, self::REG_PASS_MAX_BOUND);
+        return [
+            'name_chars'       => self::normalizeNameChars($data['name_chars'] ?? self::defaultNameChars()),
+            'name_min'         => self::clamp((int)($data['name_min'] ?? self::REG_NAME_DEFAULT_MIN), self::REG_NAME_MIN_BOUND, $nameMax),
+            'name_max'         => $nameMax,
+            'pass_min'         => self::clamp((int)($data['pass_min'] ?? self::REG_PASS_DEFAULT_MIN), self::REG_PASS_MIN_BOUND, $passMax),
+            'pass_max'         => $passMax,
+            'activation_hours' => self::clamp((int)($data['activation_hours'] ?? self::REG_ACT_DEFAULT_HOURS), self::REG_ACT_MIN_HOURS, self::REG_ACT_MAX_HOURS),
+        ];
+    }
+
+    public static function saveRegistrationParams(array $fields): void
+    {
+        self::write('regparams', $fields);
+        ContentVersion::bump();
+    }
+
+    /** @return array<int,string> */
+    public static function defaultNameChars(): array
+    {
+        $out = [];
+        foreach (self::REG_NAME_CHARS as $key => $meta) if ($meta['default']) $out[] = $key;
+        return $out;
+    }
+
+    /**
+     * Оставляет только известные группы символов в порядке реестра, без повторов.
+     * Пустой/мусорный набор откатывается к дефолтному (как normalizeDurations).
+     * @param array<int,mixed> $chars
+     * @return array<int,string>
+     */
+    public static function normalizeNameChars(array $chars): array
+    {
+        $out = [];
+        foreach (self::REG_NAME_CHARS as $key => $meta) {
+            if (in_array($key, $chars, true)) $out[] = $key;
+        }
+        return $out === [] ? self::defaultNameChars() : $out;
+    }
+
+    /** Regex имени пользователя из настроек (классы символов — константы, не ввод). */
+    public static function usernamePattern(?array $params = null): string
+    {
+        $p = $params ?? self::registrationParams();
+        $class = '';
+        foreach ($p['name_chars'] as $key) $class .= self::REG_NAME_CHARS[$key]['class'];
+        return '/^[' . $class . ']{' . $p['name_min'] . ',' . $p['name_max'] . '}$/u';
+    }
+
+    /** Человекочитаемое правило имени для ошибок и подсказок форм. */
+    public static function usernameRuleText(?array $params = null): string
+    {
+        $p = $params ?? self::registrationParams();
+        $parts = [];
+        foreach ($p['name_chars'] as $key) $parts[] = self::REG_NAME_CHARS[$key]['short'];
+        return $p['name_min'] . '–' . $p['name_max'] . ' символов: ' . implode(', ', $parts);
+    }
+
+    /**
+     * Ошибки длины пароля по настройкам (минимум/максимум в символах) и
+     * жёсткому лимиту bcrypt в 72 байта. $label — префикс сообщения.
+     * @return array<int,string>
+     */
+    public static function passwordLengthErrors(string $password, string $label = 'Пароль'): array
+    {
+        $p = self::registrationParams();
+        $errors = [];
+        $len = mb_strlen($password);
+        if ($len < $p['pass_min']) {
+            $errors[] = $label . ': минимум ' . $p['pass_min'] . ' ' . self::plural($p['pass_min'], 'символ', 'символа', 'символов') . '.';
+        }
+        if ($len > $p['pass_max']) {
+            $errors[] = $label . ': максимум ' . $p['pass_max'] . ' ' . self::plural($p['pass_max'], 'символ', 'символа', 'символов') . '.';
+        }
+        if (strlen($password) > 72) {
+            $errors[] = $label . ': слишком длинный — предел хэширования 72 байта (символы кириллицы занимают 2 байта).';
+        }
+        return $errors;
+    }
+
+    /** Срок действия ссылки активации текстом: «3 дня», «12 часов», «1 час». */
+    public static function activationTtlText(?int $hours = null): string
+    {
+        $hours ??= self::registrationParams()['activation_hours'];
+        if ($hours >= 24 && $hours % 24 === 0) {
+            $days = intdiv($hours, 24);
+            return $days . ' ' . self::plural($days, 'день', 'дня', 'дней');
+        }
+        return $hours . ' ' . self::plural($hours, 'час', 'часа', 'часов');
+    }
+
+    /** Русская форма множественного числа: 1 символ / 2 символа / 5 символов. */
+    public static function plural(int $n, string $one, string $few, string $many): string
+    {
+        $m10 = $n % 10;
+        $m100 = $n % 100;
+        if ($m10 === 1 && $m100 !== 11) return $one;
+        if ($m10 >= 2 && $m10 <= 4 && ($m100 < 12 || $m100 > 14)) return $few;
+        return $many;
     }
 
     /**
