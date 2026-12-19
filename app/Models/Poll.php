@@ -38,9 +38,18 @@ use App\Core\Db;
  * записи опроса. find() остаётся всегда свежим: определение правят и в обход
  * модели (импортёр), а тесты это проверяют. Персональные поля панели
  * (мой голос, права) не кэшируются вовсе.
+ *
+ * Рабочие лимиты (включение, число вариантов, длина вопроса/вариантов,
+ * список длительностей) читаются из Settings::polls() — админка → Форум →
+ * Опросы. Константы ниже сохранены как прежние дефолты и fallback подписей:
+ * существующие опросы не переписываются при сужении лимитов, а их длительности
+ * остаются читаемыми через durationLabel(). Выключение опросов блокирует
+ * создание и правку определений; голосование в существующих опросах живёт
+ * до своего срока, удаление доступно всегда.
  */
 final class Poll
 {
+    /** Прежние дефолты; рабочие значения — Settings::polls(). */
     public const MIN_OPTIONS  = 2;
     public const MAX_OPTIONS  = 10;
     public const MAX_QUESTION = 200;
@@ -49,7 +58,7 @@ final class Poll
     /** Не более стольки снапшотов голосов на тему. */
     public const MAX_SNAPSHOTS = 20;
 
-    /** Длительность в минутах => подпись. 0 — бессрочно (по умолчанию). */
+    /** Прежний список длительностей (fallback подписей и дефолт настроек). */
     public const DURATIONS = [
         0     => 'Бессрочно',
         60    => '1 час',
@@ -160,12 +169,34 @@ final class Poll
         return $ends === 0 || $ends > ($now ?? time());
     }
 
+    /** Включены ли опросы (админка → Форум → Опросы). */
+    public static function enabled(): bool
+    {
+        return Settings::polls()['enabled'];
+    }
+
+    /**
+     * Длительности из настроек: минуты => подпись. Список всегда непустой
+     * (Settings::normalizeDurations откатывает пустой список к пресетам).
+     * @return array<int, string>
+     */
+    public static function durations(): array
+    {
+        $out = [];
+        foreach (Settings::polls()['durations'] as $minutes) {
+            $out[$minutes] = self::durationLabel($minutes);
+        }
+        return $out;
+    }
+
     /**
      * Можно ли добавить опрос в существующую тему: право создания плюс
      * либо своя тема, либо уровень «все» в праве редактирования опросов.
+     * Выключенные опросы блокируют добавление независимо от прав.
      */
     public static function canAttach(array $topic): bool
     {
+        if (!self::enabled()) return false;
         if (!can('poll.create')) return false;
         if (auth_id() > 0 && auth_id() === (int)$topic['author_id']) return true;
 
@@ -176,18 +207,23 @@ final class Poll
     /**
      * Приведение данных формы к определению опроса.
      * Работает для создания (composer и страница нового опроса) и для правки:
-     * имена полей одни и те же.
+     * имена полей одни и те же. Лимиты — из Settings::polls(); при выключенных
+     * опросах возвращает ошибку (fail-closed для всех путей создания).
      *
      * @return array{data: array, errors: string[]}
      */
     public static function normalize(array $input): array
     {
         $errors = [];
+        $s = Settings::polls();
+
+        if (empty($s['enabled'])) $errors[] = 'Опросы отключены администратором.';
 
         $question = self::text($input['question'] ?? null);
         if ($question === null) { $errors[] = self::ENCODING_ERROR; $question = ''; }
-        if (mb_strlen($question) < 3 || mb_strlen($question) > self::MAX_QUESTION) {
-            $errors[] = 'Вопрос опроса: от 3 до ' . self::MAX_QUESTION . ' символов.';
+        $questionLength = mb_strlen($question);
+        if ($questionLength < $s['question_min_length'] || $questionLength > $s['question_max_length']) {
+            $errors[] = 'Вопрос опроса: от ' . $s['question_min_length'] . ' до ' . $s['question_max_length'] . ' символов.';
         }
 
         $raw = is_array($input['options'] ?? null) ? array_values($input['options']) : [];
@@ -196,18 +232,27 @@ final class Poll
             $text = self::text($value);
             if ($text === null) { $errors[] = self::ENCODING_ERROR; continue; }
             if ($text === '') continue;
-            if (mb_strlen($text) > self::MAX_OPTION) {
-                $errors[] = 'Вариант ответа: не длиннее ' . self::MAX_OPTION . ' символов.';
+            $length = mb_strlen($text);
+            if ($length < $s['option_min_length']) {
+                $errors[] = 'Вариант ответа: от ' . $s['option_min_length'] . ' до ' . $s['option_max_length'] . ' символов.';
+                continue;
+            }
+            if ($length > $s['option_max_length']) {
+                $errors[] = 'Вариант ответа: не длиннее ' . $s['option_max_length'] . ' символов.';
                 continue;
             }
             $texts[] = $text;
         }
         $texts = array_values(array_unique($texts));
 
-        if (count($texts) < self::MIN_OPTIONS) $errors[] = 'Нужно минимум ' . self::MIN_OPTIONS . ' варианта ответа.';
-        if (count($texts) > self::MAX_OPTIONS) {
-            $errors[] = 'Максимум ' . self::MAX_OPTIONS . ' вариантов ответа.';
-            $texts = array_slice($texts, 0, self::MAX_OPTIONS);
+        if (count($texts) < $s['min_options']) {
+            $errors[] = 'Нужно минимум ' . $s['min_options'] . ' '
+                . self::plural($s['min_options'], 'вариант', 'варианта', 'вариантов') . ' ответа.';
+        }
+        if (count($texts) > $s['max_options']) {
+            $errors[] = 'Максимум ' . $s['max_options'] . ' '
+                . self::plural($s['max_options'], 'вариант', 'варианта', 'вариантов') . ' ответа.';
+            $texts = array_slice($texts, 0, $s['max_options']);
         }
 
         $options = [];
@@ -216,10 +261,11 @@ final class Poll
         $multiple   = (string)($input['type'] ?? 'single') === 'multiple';
         $maxChoices = $multiple ? (int)($input['max_choices'] ?? 2) : 1;
         // Выбирать можно не больше вариантов, чем реально добавлено в опрос
-        $maxChoices = max(1, min($maxChoices, max(1, count($options)), self::MAX_OPTIONS));
+        $maxChoices = max(1, min($maxChoices, max(1, count($options)), $s['max_options']));
 
         $duration = (int)($input['duration'] ?? 0);
-        if (!isset(self::DURATIONS[$duration])) $duration = 0;
+        $allowed  = self::durations();
+        if (!isset($allowed[$duration])) $duration = array_key_first($allowed) ?? 0;
 
         return [
             'data' => [
@@ -439,6 +485,7 @@ final class Poll
      * Данные для шаблона partials/poll/panel: результаты, мой голос, права.
      * null — у темы нет опроса. Определение берётся из снапшота запроса
      * (лента греет его пакетно), мой голос и права — всегда индивидуально.
+     * При выключенных опросах правка скрывается, голосование продолжается.
      */
     public static function panel(int $topicId, array $topic): ?array
     {
@@ -483,15 +530,28 @@ final class Poll
             'may_vote'   => $allowed,
             'can_vote'   => $active && (!$voted || $revoke),
             'can_revoke' => $active && $voted && $revoke,
-            'can_edit'   => can_for('poll.edit', (int)$poll['author_id']),
+            'can_edit'   => self::enabled() && can_for('poll.edit', (int)$poll['author_id']),
             'can_delete' => can_for('poll.delete', (int)$poll['author_id']),
         ];
     }
 
-    /** Подпись длительности (для логов и шаблонов). */
+    /**
+     * Подпись длительности (для логов и шаблонов). Пресеты дают прежние
+     * подписи; произвольные минуты из настроек и старых опросов — тоже.
+     */
     public static function durationLabel(int $minutes): string
     {
-        return self::DURATIONS[$minutes] ?? ($minutes . ' мин');
+        if (isset(self::DURATIONS[$minutes])) return self::DURATIONS[$minutes];
+        if ($minutes <= 0) return 'Бессрочно';
+        if ($minutes % 1440 === 0) {
+            $days = intdiv($minutes, 1440);
+            return $days . ' ' . self::plural($days, 'день', 'дня', 'дней');
+        }
+        if ($minutes % 60 === 0) {
+            $hours = intdiv($minutes, 60);
+            return $hours . ' ' . self::plural($hours, 'час', 'часа', 'часов');
+        }
+        return $minutes . ' ' . self::plural($minutes, 'минута', 'минуты', 'минут');
     }
 
     /** Строка для лога: «3 вариантов, один вариант, бессрочно, снятие голоса: да». */
@@ -580,6 +640,17 @@ final class Poll
                                 ORDER BY id DESC LIMIT ' . self::MAX_SNAPSHOTS . ')',
             [$topicId, $topicId]
         );
+    }
+
+    /** Русская форма множественного числа: 1 вариант, 2 варианта, 5 вариантов. */
+    private static function plural(int $n, string $one, string $few, string $many): string
+    {
+        $n = abs($n) % 100;
+        $d = $n % 10;
+        if ($n > 10 && $n < 20) return $many;
+        if ($d > 1 && $d < 5) return $few;
+        if ($d === 1) return $one;
+        return $many;
     }
 
     /** Trim + проверка кодировки; null — недопустимые символы. */

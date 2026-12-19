@@ -14,6 +14,7 @@ use App\Core\Db;
  *  - content      — «Темы и сообщения»: горячие темы;
  *  - registration — «Регистрация»: метод и запрещённые домены;
  *  - posts        — «Сообщения»: размер и окно редактирования;
+ *  - polls        — «Опросы»: включение, лимиты и длительности;
  *  - attachments  — «Вложения»: лимиты, форматы, изображения;
  *  - backup       — «Резервное копирование».
  *
@@ -64,6 +65,28 @@ final class Settings
     public const POST_DEFAULT_EXCERPT_LENGTH = 600;
     public const POST_MIN_EXCERPT_LENGTH     = 100;
     public const POST_MAX_EXCERPT_LENGTH     = 5000;
+
+    /**
+     * Опросы. Дефолты в точности повторяют прежние константы Poll
+     * (MIN_OPTIONS=2, MAX_OPTIONS=10, MAX_QUESTION=200, MAX_OPTION=120,
+     * минимум вопроса 3, минимум варианта 1, список длительностей),
+     * поэтому без изменения настроек поведение форума не меняется.
+     */
+    public const POLL_MIN_OPTIONS          = 2;
+    public const POLL_MAX_OPTIONS          = 30;
+    public const POLL_DEFAULT_MIN_OPTIONS  = 2;
+    public const POLL_DEFAULT_MAX_OPTIONS  = 10;
+    public const POLL_MIN_QUESTION         = 1;
+    public const POLL_MAX_QUESTION         = 500;
+    public const POLL_DEFAULT_QUESTION_MIN = 3;
+    public const POLL_DEFAULT_QUESTION_MAX = 200;
+    public const POLL_MIN_OPTION           = 1;
+    public const POLL_MAX_OPTION           = 300;
+    public const POLL_DEFAULT_OPTION_MIN   = 1;
+    public const POLL_DEFAULT_OPTION_MAX   = 120;
+    public const POLL_MAX_DURATION         = 525600;
+    public const POLL_MAX_DURATIONS        = 12;
+    public const POLL_DEFAULT_DURATIONS    = [0, 60, 360, 720, 1440, 10080];
 
     public const ATT_DEFAULT_MAX_FILE_MB  = 5;
     public const ATT_DEFAULT_MAX_TOTAL_MB = 25;
@@ -271,6 +294,62 @@ final class Settings
     {
         self::write('posts', $fields);
         ContentVersion::bump();
+    }
+
+    /**
+     * Опросы (админка → Форум → Опросы). Минимумы не могут превышать
+     * максимумы — clamp по тому же правилу, что и posts().
+     *
+     * @return array{enabled: bool, min_options: int, max_options: int, question_min_length: int, question_max_length: int, option_min_length: int, option_max_length: int, durations: array<int, int>}
+     */
+    public static function polls(): array
+    {
+        $data = self::read('polls');
+        $maxOptions  = self::clamp((int)($data['max_options'] ?? self::POLL_DEFAULT_MAX_OPTIONS), self::POLL_MIN_OPTIONS, self::POLL_MAX_OPTIONS);
+        $questionMax = self::clamp((int)($data['question_max_length'] ?? self::POLL_DEFAULT_QUESTION_MAX), self::POLL_MIN_QUESTION, self::POLL_MAX_QUESTION);
+        $optionMax   = self::clamp((int)($data['option_max_length'] ?? self::POLL_DEFAULT_OPTION_MAX), self::POLL_MIN_OPTION, self::POLL_MAX_OPTION);
+        return [
+            'enabled'             => array_key_exists('enabled', $data) ? !empty($data['enabled']) : true,
+            'min_options'         => self::clamp((int)($data['min_options'] ?? self::POLL_DEFAULT_MIN_OPTIONS), self::POLL_MIN_OPTIONS, $maxOptions),
+            'max_options'         => $maxOptions,
+            'question_min_length' => self::clamp((int)($data['question_min_length'] ?? self::POLL_DEFAULT_QUESTION_MIN), self::POLL_MIN_QUESTION, $questionMax),
+            'question_max_length' => $questionMax,
+            'option_min_length'   => self::clamp((int)($data['option_min_length'] ?? self::POLL_DEFAULT_OPTION_MIN), self::POLL_MIN_OPTION, $optionMax),
+            'option_max_length'   => $optionMax,
+            'durations'           => self::normalizeDurations($data['durations'] ?? self::POLL_DEFAULT_DURATIONS),
+        ];
+    }
+
+    public static function savePolls(array $fields): void
+    {
+        self::write('polls', $fields);
+        ContentVersion::bump();
+    }
+
+    /**
+     * Список длительностей голосования в минутах: целые 0…POLL_MAX_DURATION,
+     * без повторов, по возрастанию, не больше POLL_MAX_DURATIONS.
+     * Пустой/мусорный список откатывается к прежнему набору пресетов.
+     *
+     * @param array<int, mixed>|string $value
+     * @return array<int, int>
+     */
+    public static function normalizeDurations(array|string $value): array
+    {
+        $parts = is_array($value) ? $value : (preg_split('/[\s,;]+/', $value) ?: []);
+        $out = [];
+        foreach ($parts as $part) {
+            $part = trim((string)$part);
+            if ($part === '' || preg_match('/^\d{1,7}$/', $part) !== 1) continue;
+            $minutes = (int)$part;
+            if ($minutes > self::POLL_MAX_DURATION) continue;
+            $out[$minutes] = true;
+            if (count($out) >= self::POLL_MAX_DURATIONS) break;
+        }
+        if ($out === []) $out = array_fill_keys(self::POLL_DEFAULT_DURATIONS, true);
+        $minutes = array_keys($out);
+        sort($minutes);
+        return $minutes;
     }
 
     public static function attachments(): array
