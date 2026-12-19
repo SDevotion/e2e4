@@ -227,9 +227,32 @@ final class Markdown
         return str_replace("\n", '<br>', $text);
     }
 
+    /**
+     * Разрешённые схемы и внутренние ссылки. Текст к этому моменту уже
+     * HTML-экранирован (toHtml), поэтому кавычки и угловые скобки в атрибут
+     * не попадают by design.
+     *
+     * H-6: проверять строку «как есть» нельзя. Браузер читает '\' в http(s)-URL
+     * как '/' (WHATWG URL), поэтому '/\host' для него — 'https://host', а для
+     * прежней проверки префиксом — внутренний путь. Нормализуем слэши ДО
+     * проверки, а протокольно-относительному '//host' проставляем явную схему:
+     * адрес в href должен совпадать с тем, куда ссылка реально ведёт.
+     */
     private static function sanitizeUrl(string $url): ?string
     {
         if ($url === '' || preg_match('/[\s\x00-\x1f]/', $url)) return null;
-        return preg_match('~^(https?://|mailto:|/|#)~i', $url) ? $url : null;
+
+        $url = str_replace('\\', '/', $url);
+        if (str_starts_with($url, '//')) $url = 'https:' . $url;
+
+        if (!preg_match('~^(https?://|mailto:|/|#)~i', $url)) return null;
+
+        // http(s) без хоста ('https://', 'https:///path') браузер не откроет.
+        if (preg_match('~^https?://~i', $url)) {
+            $host = parse_url($url, PHP_URL_HOST);
+            if (!is_string($host) || $host === '') return null;
+        }
+
+        return $url;
     }
 }

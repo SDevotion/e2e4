@@ -101,7 +101,16 @@ abstract class Controller
         $result = RateLimiter::attempt($action, $limit, $window, $id);
         if ($result['allowed']) return;
 
-        $retry = (int)$result['retry'];
+        $this->throttleDeny((int)$result['retry'], $redirectTo);
+    }
+
+    /**
+     * Ответ «слишком много запросов». Общий для throttle() и для лимитов,
+     * которые проверяются через RateLimiter::status() ДО дорогой операции,
+     * а инкрементируются только по неудаче (вход, H-3).
+     */
+    protected function throttleDeny(int $retry, string $redirectTo): never
+    {
         $wait = $retry >= 60 ? (int)ceil($retry / 60) . ' мин.' : $retry . ' сек.';
         $message = 'Слишком много запросов. Повторите через ' . $wait;
         if (Request::wantsJson()) {

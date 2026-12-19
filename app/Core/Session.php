@@ -26,10 +26,31 @@ namespace App\Core;
  * перезаписи строки sessions на shutdown — писательская транзакция на каждый
  * GET при единственном писателе SQLite. Поведение то же: токен выдаётся, flash
  * снимается, old очищается.
+ *
+ * v6.5 (sec, H-1/H-2): ОДИН read-старт сессии на запрос. Раньше каждое чтение
+ * (Auth::user() → Session::get(), can(), csrf_field(), old()) после
+ * read_and_close открывало сессию заново, а PHP при повторном session_start()
+ * переотправляет Set-Cookie с тем же id: PS(id) переживает закрытие сессии,
+ * а флаг send_cookie взводится заново. На странице темы это давало ~12
+ * одинаковых Set-Cookie на сообщение: >100 заголовков ломали http.client,
+ * >16 КБ — Node/undici. Теперь чтения после первого старта берут данные из
+ * $_SESSION (PHP сохраняет его после read_and_close), а накопленные дубли
+ * куки снимаются в close()/regenerate() — ровно один Set-Cookie на ответ.
+ * Доверие к памяти снимается при смене cookie/id и при сбросе $_SESSION:
+ * это признаки «нового запроса», данные нужно перечитать из хранилища.
  */
 final class Session
 {
     private static bool $handlerReady = false;
+
+    /** Сессия уже открывалась в этом запросе: данные лежат в $_SESSION. */
+    private static bool $booted = false;
+
+    /** Кука, с которой был старт: смена значения — чужая сессия, нужен новый старт. */
+    private static ?string $bootCookie = null;
+
+    /** Id, с которым был старт: session_id() извне (новый «запрос») сбрасывает доверие к памяти. */
+    private static ?string $bootId = null;
 
     public static function start(bool $readClose = false): void
     {
@@ -53,6 +74,10 @@ final class Session
         // параллельные запросы того же пользователя не сериализуются на чтении.
         if ($readClose) $opts['read_and_close'] = true;
         session_start($opts);
+
+        self::$booted = true;
+        self::$bootCookie = isset($_COOKIE[session_name()]) ? (string)$_COOKIE[session_name()] : null;
+        self::$bootId = session_id();
     }
 
     /** SQLite-handler вместо файлового; регистрация строго до session_start(). */
@@ -82,12 +107,70 @@ final class Session
     public static function close(): void
     {
         if (session_status() === PHP_SESSION_ACTIVE) @session_write_close();
+
+        // Конец сессионной работы запроса: ровно один Set-Cookie на ответ.
+        self::normalizeCookieHeaders();
+        self::$booted = false;
+        self::$bootCookie = null;
+        self::$bootId = null;
+    }
+
+    /**
+     * Убрать дубли Set-Cookie сессионной куки, оставив ПОСЛЕДНИЙ (актуальный id).
+     *
+     * Ничего не добавляет: если кук не было — не создаём. Это принципиально для
+     * гостевого micro-cache (HttpCache::finalize не кэширует ответ с Set-Cookie)
+     * и для ленивого старта: гость без сессии должен уйти без куки.
+     * Прочие (не сессионные) куки сохраняются как есть.
+     */
+    public static function normalizeCookieHeaders(): void
+    {
+        if (headers_sent()) return;
+
+        $name = session_name();
+        $session = [];
+        $other = [];
+        foreach (headers_list() as $header) {
+            if (stripos($header, 'Set-Cookie:') !== 0) continue;
+            $value = ltrim(substr($header, strlen('Set-Cookie:')));
+            $eq = strpos($value, '=');
+            $cookieName = trim($eq === false ? $value : substr($value, 0, $eq));
+            if (strcasecmp($cookieName, $name) === 0) {
+                $session[] = $header;
+            } else {
+                $other[] = $header;
+            }
+        }
+        if (count($session) <= 1) return;
+
+        header_remove('Set-Cookie');
+        foreach ($other as $header) header($header, false);
+        // Последняя установка — она же результат ротации (login/logout).
+        header((string)end($session), false);
     }
 
     private static function boot(bool $write): void
     {
         if (session_status() === PHP_SESSION_ACTIVE) return;
-        if (!$write && !isset($_COOKIE[session_name()])) return;
+
+        $cookie = isset($_COOKIE[session_name()]) ? (string)$_COOKIE[session_name()] : null;
+
+        if (!$write) {
+            if ($cookie === null) return;
+            // Данные этой сессии уже загружены в текущем запросе и всё ещё в
+            // памяти ($_SESSION переживает read_and_close). Повторный
+            // session_start() не нужен: он лишь плодит Set-Cookie (H-1).
+            //
+            // Доверяем памяти только на трёх условиях: та же cookie, тот же
+            // id и живой $_SESSION. Сброс $_SESSION или смена session_id()
+            // извне — это «новый запрос» (так эмулируют запросы тесты):
+            // данные в памяти больше не наши, читаем хранилище заново.
+            if (self::$booted && self::$bootCookie === $cookie && isset($_SESSION)
+                && (session_id() === '' || session_id() === self::$bootId)) {
+                return;
+            }
+        }
+
         // Чтения — read_and_close (lock отпускается сразу); записи — обычный старт.
         self::start(!$write);
     }
@@ -120,6 +203,10 @@ final class Session
     {
         self::boot(true);
         session_regenerate_id(true);
+        self::$bootId = session_id();
+        // Старт перед ротацией мог отправить куку со СТАРЫМ id (H-2):
+        // оставляем только последнюю — с новым.
+        self::normalizeCookieHeaders();
     }
 
     // ---- CSRF ----
