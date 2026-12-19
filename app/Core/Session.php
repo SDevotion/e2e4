@@ -33,20 +33,26 @@ final class Session
 
     public static function start(bool $readClose = false): void
     {
-        if (session_status() !== PHP_SESSION_ACTIVE) {
-            self::registerHandler();
+        if (session_status() === PHP_SESSION_ACTIVE) return;
 
-            $opts = [
-                'cookie_httponly' => true,
-                'cookie_samesite' => 'Lax',
-                'cookie_secure'   => self::isHttps(),
-                'use_strict_mode' => true,
-            ];
-            // read_and_close: читаем снапшот и сразу отпускаем lock сессии —
-            // параллельные запросы того же пользователя не сериализуются на чтении.
-            if ($readClose) $opts['read_and_close'] = true;
-            session_start($opts);
-        }
+        // После отправки заголовков сессию не стартуем: session-cookie уже не
+        // выдать, PHP пишет warning в журнал, а данные сессии не загружаются.
+        // Сессионная работа обязана идти до вывода тела (App::run делает её
+        // до HttpCache::finalize). Молча пропускаем, а не предупреждаем.
+        if (headers_sent()) return;
+
+        self::registerHandler();
+
+        $opts = [
+            'cookie_httponly' => true,
+            'cookie_samesite' => 'Lax',
+            'cookie_secure'   => self::isHttps(),
+            'use_strict_mode' => true,
+        ];
+        // read_and_close: читаем снапшот и сразу отпускаем lock сессии —
+        // параллельные запросы того же пользователя не сериализуются на чтении.
+        if ($readClose) $opts['read_and_close'] = true;
+        session_start($opts);
     }
 
     /** SQLite-handler вместо файлового; регистрация строго до session_start(). */

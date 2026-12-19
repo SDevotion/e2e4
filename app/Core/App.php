@@ -109,6 +109,13 @@ final class App
             }
             $done = true;
             $body = (string)ob_get_clean();
+
+            // Уборка сессии — ДО вывода тела. finalize() отправляет заголовки,
+            // после чего session_start() невозможен: PHP пишет warning в журнал,
+            // а old-значения форм не очищаются и протекают в следующие формы.
+            Session::clearOld();
+            Session::close();
+
             HttpCache::finalize($body, $cacheable);
             if ($guard !== null) $guard();
         } else {
@@ -117,10 +124,8 @@ final class App
             } catch (\Throwable $e) {
                 self::renderError($e);
             }
+            Session::close();
         }
-
-        if ($method === 'GET') Session::clearOld();
-        Session::close();
     }
 
     /**
