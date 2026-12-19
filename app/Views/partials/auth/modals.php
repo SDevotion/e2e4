@@ -31,10 +31,16 @@ $resetToken    = $resetToken ?? null;
 $resetUsername = (string)($resetUsername ?? '');
 try {
     $needActivation = \App\Models\Settings::registrationRequiresActivation();
+    $regParams      = \App\Models\Settings::registrationParams();
+    $usernameRule   = \App\Models\Settings::usernameRuleText($regParams);
+    $activationTtl  = \App\Models\Settings::activationTtlText($regParams['activation_hours']);
 } catch (\Throwable $e) {
     // Каркас не имеет права ронять страницу (как Layout::data)
     error_log('[auth/modals] needActivation: ' . $e->getMessage());
     $needActivation = false;
+    $regParams      = ['name_min' => 3, 'name_max' => 20, 'pass_min' => 6, 'pass_max' => 72];
+    $usernameRule   = '3–20 символов: латинские буквы, кириллические буквы, цифры, подчёркивание';
+    $activationTtl  = '3 дня';
 }
 ?>
 <div data-auth-modals data-csrf-url="<?= url('/auth/csrf') ?>">
@@ -95,8 +101,8 @@ try {
 
                 <div class="flex flex-col items-start gap-2">
                     <input id="auth-register-username" type="text" name="username" placeholder="Имя пользователя" value="<?= old('username') ?>"
-                           required autocomplete="username" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
-                    <small class="text-xs/5 text-black/50">3–20 символов: буквы, цифры, подчёркивание</small>
+                           required minlength="<?= (int)$regParams['name_min'] ?>" maxlength="<?= (int)$regParams['name_max'] ?>" autocomplete="username" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
+                    <small class="text-xs/5 text-black/50"><?= e($usernameRule) ?></small>
                 </div>
 
                 <div class="flex flex-col items-start gap-2">
@@ -109,12 +115,12 @@ try {
 
                 <div class="flex flex-col items-start gap-2">
                     <input id="auth-register-password" type="password" name="password" placeholder="Пароль"
-                           required minlength="6" autocomplete="new-password" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
+                           required minlength="<?= (int)$regParams['pass_min'] ?>" maxlength="<?= (int)$regParams['pass_max'] ?>" autocomplete="new-password" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
                 </div>
 
                 <div class="flex flex-col items-start gap-2">
                     <input id="auth-register-password-confirm" type="password" name="password_confirm" placeholder="Повторите пароль"
-                           required minlength="6" autocomplete="new-password" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
+                           required minlength="<?= (int)$regParams['pass_min'] ?>" maxlength="<?= (int)$regParams['pass_max'] ?>" autocomplete="new-password" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
                 </div>
             </div>
 
@@ -170,7 +176,7 @@ try {
             <div class="flex flex-col gap-4 p-4 overflow-y-auto" style="max-height: 60vh">
                 <div data-auth-messages hidden></div>
                 <?php if ($needActivation): ?>
-                    <p class="text-xs/5 text-black/50">Чтобы войти, перейдите по ссылке из письма, которое мы отправили после регистрации. Ссылка действует 3 дня.</p>
+                    <p class="text-xs/5 text-black/50">Чтобы войти, перейдите по ссылке из письма, которое мы отправили после регистрации. Ссылка действует <?= e($activationTtl) ?>.</p>
                     <p class="text-xs/5 text-black/50">Письмо не пришло? Проверьте папку «Спам» или запросите новое — прежняя ссылка перестанет действовать.</p>
 
                     <div class="flex flex-col items-start gap-2">
@@ -215,12 +221,12 @@ try {
 
                 <div class="flex flex-col items-start gap-2">
                     <input id="auth-reset-password" type="password" name="password" placeholder="Новый пароль"
-                           required minlength="6" autocomplete="new-password" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
+                           required minlength="<?= (int)$regParams['pass_min'] ?>" maxlength="<?= (int)$regParams['pass_max'] ?>" autocomplete="new-password" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
                 </div>
 
                 <div class="flex flex-col items-start gap-2">
                     <input id="auth-reset-password-confirm" type="password" name="password_confirm" placeholder="Повторите пароль"
-                           required minlength="6" autocomplete="new-password" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
+                           required minlength="<?= (int)$regParams['pass_min'] ?>" maxlength="<?= (int)$regParams['pass_max'] ?>" autocomplete="new-password" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
                 </div>
             </div>
 
