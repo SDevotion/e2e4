@@ -67,8 +67,10 @@ try {
                 <button type="submit" class="flex justify-center w-full rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 disabled:opacity-60">Войти</button>
                 <p class="text-xs/5 text-black/50 text-center">
                     <a class="text-yellow-600 hover:underline" href="<?= url('/forgot-password') ?>" data-auth-open="forgot">Забыли пароль?</a>
-                    <span class="mx-1">·</span>
-                    <a class="text-yellow-600 hover:underline" href="<?= url('/activate') ?>" data-auth-open="activate">Не пришло письмо активации?</a>
+                    <?php if ($needActivation): ?>
+                        <span class="mx-1">·</span>
+                        <a class="text-yellow-600 hover:underline" href="<?= url('/activate') ?>" data-auth-open="activate">Не пришло письмо активации?</a>
+                    <?php endif; ?>
                 </p>
                 <p class="text-xs/5 text-black/50 text-center">
                     Нет аккаунта?
@@ -167,17 +169,23 @@ try {
 
             <div class="flex flex-col gap-4 p-4 overflow-y-auto" style="max-height: 60vh">
                 <div data-auth-messages hidden></div>
-                <p class="text-xs/5 text-black/50">Чтобы войти, перейдите по ссылке из письма, которое мы отправили после регистрации. Ссылка действует 3 дня.</p>
-                <p class="text-xs/5 text-black/50">Письмо не пришло? Проверьте папку «Спам» или запросите новое — прежняя ссылка перестанет действовать.</p>
+                <?php if ($needActivation): ?>
+                    <p class="text-xs/5 text-black/50">Чтобы войти, перейдите по ссылке из письма, которое мы отправили после регистрации. Ссылка действует 3 дня.</p>
+                    <p class="text-xs/5 text-black/50">Письмо не пришло? Проверьте папку «Спам» или запросите новое — прежняя ссылка перестанет действовать.</p>
 
-                <div class="flex flex-col items-start gap-2">
-                    <input id="auth-activate-email" type="email" name="email" placeholder="E-Mail адрес" value="<?= old('email') ?>"
-                           required autocomplete="email" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
-                </div>
+                    <div class="flex flex-col items-start gap-2">
+                        <input id="auth-activate-email" type="email" name="email" placeholder="E-Mail адрес" value="<?= old('email') ?>"
+                               required autocomplete="email" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
+                    </div>
+                <?php else: ?>
+                    <p class="text-xs/5 text-black/50">На этом форуме подтверждение по почте не используется: аккаунт активен сразу после регистрации. Если войти не получается, восстановите пароль или обратитесь к администрации.</p>
+                <?php endif; ?>
             </div>
 
             <div class="flex flex-col gap-3 p-4 border-t border-zinc-200 bg-zinc-50">
-                <button type="submit" class="flex justify-center w-full rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 disabled:opacity-60">Отправить письмо заново</button>
+                <?php if ($needActivation): ?>
+                    <button type="submit" class="flex justify-center w-full rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 disabled:opacity-60">Отправить письмо заново</button>
+                <?php endif; ?>
                 <p class="text-xs/5 text-black/50 text-center">
                     <a class="text-yellow-600 hover:underline" href="<?= url('/login') ?>" data-auth-open="login">Вернуться ко входу</a>
                 </p>
