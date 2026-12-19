@@ -20,6 +20,12 @@ define('APP_PATH', BASE_PATH . '/app');
 define('STORAGE_PATH', BASE_PATH . '/storage');
 define('APP_DEBUG', false);
 define('APP_BASE_URL', '');
+// Доверенные обратные прокси: IP или CIDR (например ['127.0.0.1', '10.0.0.0/8']).
+// ТОЛЬКО для них RateLimiter берёт адрес клиента из X-Forwarded-For, для всех
+// остальных — REMOTE_ADDR. Пусто = прокси нет. Если nginx стоит на том же хосте,
+// REMOTE_ADDR у всех посетителей один (127.0.0.1) и лимиты по IP считаются на
+// весь форум: впишите адрес прокси сюда и настройте X-Forwarded-For в nginx.
+define('APP_TRUSTED_PROXIES', []);
 // Принудительный HTTPS на уровне приложения (редирект HTTP->HTTPS + HSTS).
 // Включите (true) на проде, если не управляете nginx напрямую. Локально и в
 // тестах оставьте false. Рекомендуется также редирект на уровне nginx.
