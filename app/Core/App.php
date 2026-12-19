@@ -25,6 +25,11 @@ final class App
 
     public static function run(): void
     {
+        // Защитные заголовки — на ВСЕХ ответах, до любого вывода (включая
+        // лёгкий 404, бикон, раздачу вложений и попадания micro-cache).
+        self::securityHeaders();
+        self::forceHttps();
+
         $router = new Router();
         require APP_PATH . '/routes.php';
 
@@ -126,6 +131,53 @@ final class App
             }
             Session::close();
         }
+    }
+
+    /**
+     * Защитные HTTP-заголовки (периметр). Ставятся один раз в начале запроса.
+     *
+     * CSP намеренно БЕЗ script-src/style-src: в шаблонах есть инлайн-скрипты
+     * (poll/builder, admin/attachments, topic/show) и onsubmit-хендлеры, а
+     * tailwind.min.js генерирует стили в рантайме — строгий script-src сломал
+     * бы интерфейс. Поэтому закрываем то, что не ломает UI: кликджекинг
+     * (frame-ancestors + X-Frame-Options), инъекцию <base>, object/embed и
+     * отправку форм на чужой хост. Полный CSP со script-src 'self' требует
+     * выноса инлайн-скриптов во внешние файлы (отдельная задача).
+     *
+     * HSTS отдаётся ТОЛЬКО по HTTPS (по HTTP браузер его игнорирует по спецификации).
+     */
+    private static function securityHeaders(): void
+    {
+        if (headers_sent()) return;
+        header_remove('X-Powered-By');
+        header('X-Content-Type-Options: nosniff');
+        header('X-Frame-Options: DENY');
+        header('Referrer-Policy: strict-origin-when-cross-origin');
+        header('Permissions-Policy: geolocation=(), microphone=(), camera=(), payment=(), usb=()');
+        header("Content-Security-Policy: frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'");
+        if (Session::isHttps()) {
+            header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+        }
+    }
+
+    /**
+     * Принудительный HTTPS (опция FORCE_HTTPS в public/index.php). По умолчанию
+     * выключено, чтобы не ломать локальную разработку и тесты. На проде без
+     * управления nginx включает редирект HTTP->HTTPS на уровне приложения.
+     * CLI и встроенный сервер не редиректим (тесты/локалка). Host берём из
+     * запроса (для forcing-HTTPS это безопасно: браузер жертвы шлёт свой Host),
+     * мусор/управляющие символы отсекаем — открытого редиректа не создаём.
+     */
+    private static function forceHttps(): void
+    {
+        if (!defined('FORCE_HTTPS') || !FORCE_HTTPS) return;
+        if (PHP_SAPI === 'cli' || PHP_SAPI === 'cli-server') return;
+        if (Session::isHttps()) return;
+        $host = (string)($_SERVER['HTTP_HOST'] ?? '');
+        if ($host === '' || preg_match('/[^a-zA-Z0-9.:\-]/', $host) === 1) return;
+        $uri = str_replace(["\r", "\n"], '', (string)($_SERVER['REQUEST_URI'] ?? '/'));
+        if (!headers_sent()) header('Location: https://' . $host . $uri, true, 301);
+        exit;
     }
 
     /**
