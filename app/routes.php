@@ -75,6 +75,7 @@ $router->post('/topic/{id}/reply', 'TopicController@reply');
 // ---- Модерация тем ----
 $router->post('/topic/{id}/pin',    'TopicController@pin');
 $router->post('/topic/{id}/close',  'TopicController@close');
+$router->post('/topic/{id}/news',   'TopicController@news');
 $router->post('/topic/{id}/move',   'TopicController@move');
 $router->post('/topic/{id}/delete', 'TopicController@delete');
 
@@ -168,4 +169,4 @@ $router->post('/admin/cron/{job}/run', 'Admin/CronController@run');
 // ---- Админка: резервное копирование ----
 $router->get('/admin/backup',      'Admin/BackupController@index');
 $router->post('/admin/backup',     'Admin/BackupController@update');
-$router->post('/admin/backup/run', 'Admin/BackupController@run');
+$router->post('/admin/backup/run', 'Admin/BackupController@runNow');
