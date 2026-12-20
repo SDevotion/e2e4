@@ -3,7 +3,7 @@
  * Первое сообщение темы — карточка ровно в том же виде, что и сообщение
  * в ленте на главной: автор (аватар + имя/дата), заголовок, текст,
  * просмотры/ответы. Действия — в dropdown справа от автора.
- * Значки закрепления/горячести/опроса/закрытия — слева, вне белой карточки (2 колонки).
+ * Значки закрепления/новости/горячести/опроса/закрытия — слева, вне белой карточки (2 колонки).
  *
  * Показывается на КАЖДОЙ странице темы. Если страница не первая,
  * помечаем карточку бейджем «начало темы», чтобы не путать с ответами.
@@ -30,7 +30,7 @@ $createdAt = $hasBody ? (int)$post['created_at'] : (int)$topic['created_at'];
 $author    = $users[$authorId] ?? null;
 $replies   = max(0, (int)$topic['posts_count'] - 1);
 $isHot     = \App\Models\HotTopics::isHot($topic);
-$hasFlags  = !empty($topic['is_pinned']) || $isHot || $poll !== null || !empty($topic['is_closed']);
+$hasFlags  = !empty($topic['is_pinned']) || !empty($topic['is_news']) || $isHot || $poll !== null || !empty($topic['is_closed']);
 ?>
 <div class="flex gap-4 items-start mb-4">
     <?php if ($hasFlags): ?>
@@ -43,6 +43,11 @@ $hasFlags  = !empty($topic['is_pinned']) || $isHot || $poll !== null || !empty($
             <?php if (!empty($topic['is_pinned'])): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
                     <i class="fa-solid fa-thumbtack text-black/75 text-xs/5" title="Закреплена"></i>
+                </span>
+            <?php endif; ?>
+            <?php if (!empty($topic['is_news'])): ?>
+                <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
+                    <i class="fa-solid fa-bullhorn text-black/75 text-xs/5" title="Новость"></i>
                 </span>
             <?php endif; ?>
             <?php if ($poll !== null): ?>
