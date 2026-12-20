@@ -148,7 +148,7 @@ $categories = [
             <?php else: ?>
                 <div class="grid grid-cols-3 gap-4">
                     <?php foreach ($sections as $section): ?>
-                        <a class="flex items-start gap-4 p-4 border border-zinc-200 rounded-lg bg-white hover:border-yellow-500" href="<?= url($section['url']) ?>">
+                        <a class="flex items-start gap-4 p-4 border border-zinc-200 rounded-lg bg-white hover:border-yellow-500 hover:bg-yellow-500/5" href="<?= url($section['url']) ?>">
                             <span class="flex shrink items-center justify-center min-w-10 min-h-10 rounded-full bg-zinc-100 text-black/75 text-xs/5"><i class="fa-solid <?= e($section['icon']) ?>" aria-hidden="true"></i></span>
                             <span class="flex flex-col">
                                 <span class="text-sm/5 text-black/75 font-medium"><?= e($section['title']) ?></span>
