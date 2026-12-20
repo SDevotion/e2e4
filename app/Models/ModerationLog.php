@@ -33,6 +33,8 @@ final class ModerationLog
         'topic.unpin'     => 'Открепление темы',
         'topic.close'     => 'Закрытие темы',
         'topic.open'      => 'Открытие темы',
+        'topic.news'      => 'Новостная тема',
+        'topic.unnews'    => 'Снятие новостного статуса',
         'topic.move'      => 'Перенос темы',
         'topic.rename'    => 'Переименование темы',
         'topic.delete'    => 'Удаление темы',

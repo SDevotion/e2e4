@@ -22,6 +22,10 @@ use App\Core\Queue;
  * Денормализация v5 сохранена: поля последнего сообщения лежат в строке темы,
  * поэтому лента строит карточку без чтения журнала сообщений.
  *
+ * Новостные темы (is_news): флаг не влияет на сортировку и счётчики — карточку
+ * такой темы лента строит по стартовому сообщению (Feed::forTopic), а ответы
+ * продолжают двигать тему по свежести и зажигать «Непрочитанное».
+ *
  * Версии для кэшей — ревизии БД вместо mtime:size:inode файлов:
  *   versions('topics:live')  — любая запись темы (ключ liveIndex/ленты/непрочитанного);
  *   versions('topic:{id}')   — страница темы (HttpCache);
@@ -85,6 +89,7 @@ final class Topic
             'last_post_id'         => (int)$r['last_post_id'],
             'is_pinned'            => !empty($r['is_pinned']),
             'is_closed'            => !empty($r['is_closed']),
+            'is_news'              => !empty($r['is_news']),
             'recent_posts'         => array_values(array_map('intval', $recent)),
             'hot_until'            => (int)$r['hot_until'],
             'last_post_author_id'  => (int)$r['last_post_author_id'],
@@ -98,13 +103,13 @@ final class Topic
     {
         Db::run(
             'UPDATE topics SET section_id = ?, title = ?, last_post_at = ?, last_post_user_id = ?,
-                    posts_count = ?, last_post_id = ?, is_pinned = ?, is_closed = ?, hot_until = ?,
+                    posts_count = ?, last_post_id = ?, is_pinned = ?, is_closed = ?, is_news = ?, hot_until = ?,
                     recent_posts = ?, last_post_author_id = ?, last_post_created_at = ?, last_post_page = ?
               WHERE id = ?',
             [
                 (int)$t['section_id'], (string)$t['title'], (int)$t['last_post_at'], (int)$t['last_post_user_id'],
                 (int)$t['posts_count'], (int)$t['last_post_id'], !empty($t['is_pinned']) ? 1 : 0,
-                !empty($t['is_closed']) ? 1 : 0, (int)$t['hot_until'],
+                !empty($t['is_closed']) ? 1 : 0, !empty($t['is_news']) ? 1 : 0, (int)$t['hot_until'],
                 json_encode(array_values($t['recent_posts'] ?? []), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                 (int)$t['last_post_author_id'], (int)$t['last_post_created_at'], (int)$t['last_post_page'],
                 (int)$t['id'],
@@ -149,7 +154,7 @@ final class Topic
 
         $rows = [];
         foreach (Db::rows(
-            'SELECT id, section_id, last_post_id, last_post_at, is_pinned, hot_until,
+            'SELECT id, section_id, last_post_id, last_post_at, is_pinned, is_news, hot_until,
                     last_post_author_id, last_post_created_at, last_post_page
                FROM topics'
         ) as $r) {
@@ -160,6 +165,7 @@ final class Topic
                 'last_post_id'         => (int)$r['last_post_id'],
                 'last_post_at'         => (int)$r['last_post_at'],
                 'is_pinned'            => !empty($r['is_pinned']),
+                'is_news'              => !empty($r['is_news']),
                 'hot_until'            => (int)$r['hot_until'],
                 'last_post_author_id'  => (int)$r['last_post_author_id'],
                 'last_post_created_at' => (int)$r['last_post_created_at'],
@@ -292,7 +298,7 @@ final class Topic
 
     public static function toggleFlag(int $id, string $flag): ?array
     {
-        if (!in_array($flag, ['is_pinned', 'is_closed'], true)) return null;
+        if (!in_array($flag, ['is_pinned', 'is_closed', 'is_news'], true)) return null;
 
         return Files::withLock(self::lockPath($id), static function () use ($id, $flag): ?array {
             $topic = Db::tx(static function () use ($id, $flag): ?array {

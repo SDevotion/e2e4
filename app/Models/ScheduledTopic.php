@@ -23,6 +23,9 @@ use App\Core\Paginator;
  * и защищён advisory-локом записи (параллельный вызов не создаёт дубль).
  * Права общие для тем и сообщений (scheduled.*), проверяются в контроллерах.
  *
+ * Флаги темы (is_pinned/is_closed/is_news) хранятся в черновике и применяются
+ * при публикации — «Новостная тема» переживает планирование и правку.
+ *
  * Вложения закрепляются за записью сразу при create() (Attachment::reserve) —
  * между созданием и закреплением нет окна; сами файлы вложений переезжают
  * на этапе 4.
@@ -66,6 +69,7 @@ final class ScheduledTopic
             'attachments'     => is_array($atts) ? array_values(array_map('intval', $atts)) : [],
             'is_pinned'       => !empty($r['is_pinned']),
             'is_closed'       => !empty($r['is_closed']),
+            'is_news'         => !empty($r['is_news']),
             'publish_at'      => (int)$r['publish_at'],
             'status'          => (string)$r['status'],
             'topic_id'        => (int)$r['topic_id'],
@@ -99,7 +103,7 @@ final class ScheduledTopic
 
     /**
      * Создание черновика. $data: kind (topic|post), section_id, target_topic_id (для post),
-     * author_id, author_name, title, body, poll (?array), is_pinned, is_closed, publish_at.
+     * author_id, author_name, title, body, poll (?array), is_pinned, is_closed, is_news, publish_at.
      */
     public static function create(array $data): array
     {
@@ -117,6 +121,7 @@ final class ScheduledTopic
             'attachments'     => self::normalizeIds($data['attachments'] ?? []),
             'is_pinned'       => !empty($data['is_pinned']),
             'is_closed'       => !empty($data['is_closed']),
+            'is_news'         => !empty($data['is_news']),
             'publish_at'      => (int)$data['publish_at'],
             'status'          => 'pending',
             'topic_id'        => 0,
@@ -129,15 +134,15 @@ final class ScheduledTopic
         $id = Db::tx(static function () use ($item): int {
             Db::run(
                 'INSERT INTO scheduled(kind, target_topic_id, section_id, author_id, author_name, title, body,
-                        poll, attachments, is_pinned, is_closed, publish_at, status, topic_id, post_id, error,
+                        poll, attachments, is_pinned, is_closed, is_news, publish_at, status, topic_id, post_id, error,
                         created_at, updated_at)
-                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     $item['kind'], $item['target_topic_id'], $item['section_id'], $item['author_id'],
                     $item['author_name'], $item['title'], $item['body'],
                     $item['poll'] === null ? null : json_encode($item['poll'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                     json_encode($item['attachments']),
-                    $item['is_pinned'] ? 1 : 0, $item['is_closed'] ? 1 : 0,
+                    $item['is_pinned'] ? 1 : 0, $item['is_closed'] ? 1 : 0, $item['is_news'] ? 1 : 0,
                     $item['publish_at'], $item['status'], 0, 0, '',
                     $item['created_at'], $item['updated_at'],
                 ]
@@ -173,18 +178,19 @@ final class ScheduledTopic
                 $item['poll']       = is_array($data['poll'] ?? null) ? $data['poll'] : null;
                 $item['is_pinned']  = !empty($data['is_pinned']);
                 $item['is_closed']  = !empty($data['is_closed']);
+                $item['is_news']    = !empty($data['is_news']);
             }
             $item['updated_at'] = time();
 
             Db::run(
                 'UPDATE scheduled SET body = ?, publish_at = ?, attachments = ?, section_id = ?, title = ?,
-                        poll = ?, is_pinned = ?, is_closed = ?, updated_at = ?
+                        poll = ?, is_pinned = ?, is_closed = ?, is_news = ?, updated_at = ?
                   WHERE id = ? AND status = ?',
                 [
                     $item['body'], $item['publish_at'], json_encode($item['attachments']),
                     $item['section_id'], $item['title'],
                     $item['poll'] === null ? null : json_encode($item['poll'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                    $item['is_pinned'] ? 1 : 0, $item['is_closed'] ? 1 : 0, $item['updated_at'],
+                    $item['is_pinned'] ? 1 : 0, $item['is_closed'] ? 1 : 0, $item['is_news'] ? 1 : 0, $item['updated_at'],
                     $id, 'pending',
                 ]
             );
@@ -375,6 +381,7 @@ final class ScheduledTopic
 
                 if (!empty($item['is_pinned'])) Topic::toggleFlag((int)$topic['id'], 'is_pinned');
                 if (!empty($item['is_closed'])) Topic::toggleFlag((int)$topic['id'], 'is_closed');
+                if (!empty($item['is_news'])) Topic::toggleFlag((int)$topic['id'], 'is_news');
 
                 $topicId = (int)$topic['id'];
                 $postId  = (int)$post['id'];
