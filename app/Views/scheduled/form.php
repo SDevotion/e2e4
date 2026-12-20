@@ -57,7 +57,7 @@ $target     = $isPost ? \App\Models\Topic::find((int)$item['target_topic_id']) :
             <textarea id="scheduled-body" name="body" data-easymde placeholder="Текст в формате Markdown…"><?= old('body', (string)$item['body']) ?></textarea>
         </div>
 
-        <?php if (!$isPost && (can('topic.pin') || can('topic.close'))): ?>
+        <?php if (!$isPost && (can('topic.pin') || can('topic.close') || can('topic.news'))): ?>
             <div class="field">
                 <?php if (can('topic.pin')): ?>
                     <label class="flex items-center gap-2 text-xs/5 text-black/75">
@@ -69,6 +69,12 @@ $target     = $isPost ? \App\Models\Topic::find((int)$item['target_topic_id']) :
                     <label class="flex items-center gap-2 text-xs/5 text-black/75">
                         <input type="checkbox" name="is_closed" value="1"<?= old('is_closed', !empty($item['is_closed']) ? '1' : '0') === '1' ? ' checked' : '' ?>>
                         Закрыть тему
+                    </label>
+                <?php endif; ?>
+                <?php if (can('topic.news')): ?>
+                    <label class="flex items-center gap-2 text-xs/5 text-black/75">
+                        <input type="checkbox" name="is_news" value="1"<?= old('is_news', !empty($item['is_news']) ? '1' : '0') === '1' ? ' checked' : '' ?>>
+                        Новостная тема
                     </label>
                 <?php endif; ?>
             </div>
