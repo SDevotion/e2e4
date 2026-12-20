@@ -2,11 +2,12 @@
 /**
  * Карточка темы — общая для главной, раздела и непрочитанных.
  * Текст — рендер Markdown (как в теме), превью обрезается по высоте в CSS.
- * Значки закрепления/горячести/опроса/закрытия и бейдж «Новое» — слева,
+ * Значки закрепления/новости/горячести/опроса/закрытия и бейдж «Новое» — слева,
  * вне белой карточки (2 колонки).
  *
  * Под превью — секция вложений последнего сообщения и секция опроса темы:
  * те же партиалы, что на странице темы (post/attachments, poll/panel).
+ * У новостной темы (is_news) контент карточки — стартовое сообщение (Feed).
  *
  * @var array  $item
  * @var array  $reads
@@ -17,7 +18,7 @@ $reads         = $reads ?? [];
 $readsBaseline = (int)($readsBaseline ?? 0);
 $moreLabel     = (string)($moreLabel ?? 'Читать →');
 $isUnread      = auth_check() && \App\Models\Reads::isUnread($item['topic'], $reads, $readsBaseline);
-$hasFlags      = $isUnread || !empty($item['is_pinned']) || !empty($item['is_hot']) || !empty($item['is_poll']) || !empty($item['is_closed']);
+$hasFlags      = $isUnread || !empty($item['is_pinned']) || !empty($item['is_news']) || !empty($item['is_hot']) || !empty($item['is_poll']) || !empty($item['is_closed']);
 ?>
 <div class="flex gap-4 items-start">
     <?php if ($hasFlags): ?>
@@ -35,6 +36,11 @@ $hasFlags      = $isUnread || !empty($item['is_pinned']) || !empty($item['is_hot
             <?php if (!empty($item['is_pinned'])): ?>
                 <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
                     <i class="fa-solid fa-thumbtack text-xs/5 text-black/75" title="Закреплена"></i>
+                </span>
+            <?php endif; ?>
+            <?php if (!empty($item['is_news'])): ?>
+                <span class="flex items-center justify-center w-8 h-8 bg-yellow-400 rounded-full">
+                    <i class="fa-solid fa-bullhorn text-xs/5 text-black/75" title="Новость"></i>
                 </span>
             <?php endif; ?>
             <?php if (!empty($item['is_poll'])): ?>
