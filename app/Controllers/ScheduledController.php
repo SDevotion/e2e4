@@ -182,6 +182,7 @@ final class ScheduledController extends Controller
                 'poll'         => $pollInput,
                 'is_pinned'    => Request::input('is_pinned'),
                 'is_closed'    => Request::input('is_closed'),
+                'is_news'      => Request::input('is_news'),
             ]);
             redirect($back);
         }
@@ -194,6 +195,7 @@ final class ScheduledController extends Controller
             'poll'       => $pollData,
             'is_pinned'  => can('topic.pin') ? Request::input('is_pinned') === '1' : !empty($item['is_pinned']),
             'is_closed'  => can('topic.close') ? Request::input('is_closed') === '1' : !empty($item['is_closed']),
+            'is_news'    => can('topic.news') ? Request::input('is_news') === '1' : !empty($item['is_news']),
             'publish_at' => (int)$publishAt,
             'attachments' => $attachmentIds,
         ];
@@ -220,6 +222,7 @@ final class ScheduledController extends Controller
                 'body'       => (string)$item['body'],
                 'is_pinned'  => !empty($item['is_pinned']),
                 'is_closed'  => !empty($item['is_closed']),
+                'is_news'    => !empty($item['is_news']),
                 'poll'       => is_array($item['poll'] ?? null) ? Poll::describe($item['poll']) : '',
             ],
             [
@@ -229,6 +232,7 @@ final class ScheduledController extends Controller
                 'body'       => (string)$updated['body'],
                 'is_pinned'  => !empty($updated['is_pinned']),
                 'is_closed'  => !empty($updated['is_closed']),
+                'is_news'    => !empty($updated['is_news']),
                 'poll'       => is_array($updated['poll'] ?? null) ? Poll::describe($updated['poll']) : '',
             ],
             [
@@ -238,6 +242,7 @@ final class ScheduledController extends Controller
                 'body'       => 'текст',
                 'is_pinned'  => 'закреплена',
                 'is_closed'  => 'закрыта',
+                'is_news'    => 'новость',
                 'poll'       => 'опрос',
             ],
             ['body']

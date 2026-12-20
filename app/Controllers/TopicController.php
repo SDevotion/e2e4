@@ -31,6 +31,10 @@ use App\Models\User;
  * индексными обращениями. Порядок и выбор сообщения не изменились.
  * Список разделов для «переместить» грузится только тем, у кого есть право
  * topic.move — остальным он не нужен (шаблон рисует его под тем же правом).
+ *
+ * Новостные темы: флаг is_news переключается тем же moderate(), что и
+ * pin/close (право topic.news, лог topic.news/topic.unnews). Контент карточки
+ * ленты замораживает Feed, контроллер страницы темы не меняется.
  */
 final class TopicController extends Controller
 {
@@ -128,12 +132,14 @@ final class TopicController extends Controller
         $flags = [
             'is_pinned' => can('topic.pin') && Request::input('is_pinned') === '1',
             'is_closed' => can('topic.close') && Request::input('is_closed') === '1',
+            'is_news'   => can('topic.news') && Request::input('is_news') === '1',
         ];
         $oldExtra = [
             'composer'   => '1',
             'section_id' => (string)$sectionId,
             'is_pinned'  => Request::input('is_pinned'),
             'is_closed'  => Request::input('is_closed'),
+            'is_news'    => Request::input('is_news'),
         ];
 
         if (!$section) {
@@ -210,6 +216,7 @@ final class TopicController extends Controller
                 'poll'        => $pollData,
                 'is_pinned'   => !empty($flags['is_pinned']),
                 'is_closed'   => !empty($flags['is_closed']),
+                'is_news'     => !empty($flags['is_news']),
                 'publish_at'  => (int)$publishAt,
                 'attachments' => Request::postArray('attachment_ids'),
             ]);
@@ -251,6 +258,7 @@ final class TopicController extends Controller
 
         if (!empty($flags['is_pinned'])) Topic::toggleFlag((int)$topic['id'], 'is_pinned');
         if (!empty($flags['is_closed'])) Topic::toggleFlag((int)$topic['id'], 'is_closed');
+        if (!empty($flags['is_news'])) Topic::toggleFlag((int)$topic['id'], 'is_news');
 
         Session::flash('success', 'Тема создана.');
         redirect('/topic/' . $topic['id']);
@@ -362,6 +370,11 @@ final class TopicController extends Controller
         $this->moderate($id, 'is_closed', 'topic.close');
     }
 
+    public function news(string $id): void
+    {
+        $this->moderate($id, 'is_news', 'topic.news');
+    }
+
     public function move(string $id): void
     {
         $this->requirePermission('topic.move');
@@ -430,13 +443,16 @@ final class TopicController extends Controller
         $messages = [
             'is_pinned' => $topic['is_pinned'] ? 'Тема закреплена.' : 'Тема откреплена.',
             'is_closed' => $topic['is_closed'] ? 'Тема закрыта.' : 'Тема открыта.',
+            'is_news'   => $topic['is_news'] ? 'Тема отмечена как новость.' : 'Статус новости снят.',
         ];
 
-        $action = $flag === 'is_pinned'
-            ? ($topic['is_pinned'] ? 'topic.pin' : 'topic.unpin')
-            : ($topic['is_closed'] ? 'topic.close' : 'topic.open');
+        $actions = [
+            'is_pinned' => $topic['is_pinned'] ? 'topic.pin' : 'topic.unpin',
+            'is_closed' => $topic['is_closed'] ? 'topic.close' : 'topic.open',
+            'is_news'   => $topic['is_news'] ? 'topic.news' : 'topic.unnews',
+        ];
         $actor = Auth::user();
-        ModerationLog::add($action, (int)$actor['id'], (string)$actor['username'], 'Тема «' . $topic['title'] . '»', (int)$topic['id']);
+        ModerationLog::add($actions[$flag], (int)$actor['id'], (string)$actor['username'], 'Тема «' . $topic['title'] . '»', (int)$topic['id']);
 
         Session::flash('success', $messages[$flag]);
         redirect('/topic/' . $id);
