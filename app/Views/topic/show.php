@@ -17,7 +17,7 @@ $replies     = max(0, (int)$topic['posts_count'] - 1);
 
 $canDeleteTopic = can_for('topic.delete', (int)$topic['author_id']);
 $canReportTopic = auth_check() && can('report.create') && auth_id() !== (int)$topic['author_id'];
-$hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') || $canDeleteTopic || $canReportTopic;
+$hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.news') || can('topic.move') || $canDeleteTopic || $canReportTopic;
 ?>
 
 <?php if (!empty($landing)): ?>
@@ -38,6 +38,12 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.move') ||
             <form method="post" action="<?= url('/topic/' . $topic['id'] . '/close') ?>" class="inline">
                 <?= csrf_field() ?>
                 <button class="btn btn--ghost" type="submit"><?= empty($topic['is_closed']) ? '<i class="fa-solid fa-lock"></i> Закрыть' : '<i class="fa-solid fa-lock-open"></i> Открыть' ?></button>
+            </form>
+        <?php endif; ?>
+        <?php if (can('topic.news')): ?>
+            <form method="post" action="<?= url('/topic/' . $topic['id'] . '/news') ?>" class="inline">
+                <?= csrf_field() ?>
+                <button class="btn btn--ghost" type="submit"><?= empty($topic['is_news']) ? '<i class="fa-solid fa-bullhorn"></i> Сделать новостью' : 'Снять статус новости' ?></button>
             </form>
         <?php endif; ?>
         <?php if (can('topic.move')): ?>
