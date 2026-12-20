@@ -16,6 +16,10 @@
  * сразу, их id уезжают вместе с темой; и кнопка «Отложенная публикация»
  * (partials/schedule/picker).
  *
+ * Флаги темы (по правам): «Закрепить тему» (topic.pin), «Закрыть тему»
+ * (topic.close), «Новостная тема» (topic.news) — карточка новости в ленте
+ * всегда показывает стартовое сообщение.
+ *
  * @var array|null $section раздел страницы: тема создаётся в нём, выбор раздела скрыт;
  *                          null (главная) — показываем селект раздела.
  */
@@ -72,7 +76,7 @@ if ($section === null && $grouped === []) return;
                 <textarea id="composer-body" name="body" data-easymde placeholder="Текст в формате Markdown…"><?= old('body') ?></textarea>
             </div>
 
-            <?php if (can('topic.pin') || can('topic.close')): ?>
+            <?php if (can('topic.pin') || can('topic.close') || can('topic.news')): ?>
                 <div class="flex gap-4 p-4 border-b border-zinc-200">
                     <?php if (can('topic.pin')): ?>
                         <label class="flex items-center gap-2 text-xs/5 text-black/75">
@@ -84,6 +88,12 @@ if ($section === null && $grouped === []) return;
                         <label class="flex items-center gap-2 text-xs/5 text-black/75">
                             <input type="checkbox" name="is_closed" value="1"<?= old('is_closed') === '1' ? ' checked' : '' ?>>
                             Закрыть тему
+                        </label>
+                    <?php endif; ?>
+                    <?php if (can('topic.news')): ?>
+                        <label class="flex items-center gap-2 text-xs/5 text-black/75">
+                            <input type="checkbox" name="is_news" value="1"<?= old('is_news') === '1' ? ' checked' : '' ?>>
+                            Новостная тема
                         </label>
                     <?php endif; ?>
                 </div>
