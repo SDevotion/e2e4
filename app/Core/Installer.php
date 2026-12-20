@@ -57,8 +57,10 @@ final class Installer
      * 17: жалобы в SQLite (этап 5A) — журнал жалоб перенесён в таблицу reports.
      * 18: агрегаты в SQLite (этап 5C) — счётчики разделов, лента и топ авторов.
      * 19: лог модерации в SQLite (этап 5B-2) — журнал перенесён в moderation_log.
+     * 20: право topic.news («Новостная тема») — syncRolePermissions дописывает
+     * его в наборы прав всех ролей (admin — включено, остальные — выключено).
      */
-    private const BOOT_VERSION = 19;
+    private const BOOT_VERSION = 20;
 
     public static function run(): void
     {

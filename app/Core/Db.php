@@ -33,6 +33,8 @@ namespace App\Core;
  * сводка админки показывает стоимость SQL рядом с CPU.
  * v22 (perf, F12): value_hash в cache — дедуп записи сравнивает длину и хэш,
  * а не сам блоб: SQLite больше не читает/сравнивает сотни КБ на каждом set.
+ * v23: is_news в topics/scheduled — новостные темы: карточка ленты всегда
+ * показывает стартовое сообщение; сортировка и счётчики не затрагиваются.
  *
  * v6 (perf): подготовленные запросы кэшируются на процесс, курсоры закрываются
  * сразу после выборки, ведутся счётчики запросов/времени SQL (stats()).
@@ -44,7 +46,7 @@ namespace App\Core;
  */
 final class Db
 {
-    public const SCHEMA_VERSION = 22;
+    public const SCHEMA_VERSION = 23;
 
     private const DB_FILE         = 'database.sqlite';
     private const BUSY_TIMEOUT_MS = 10000;
@@ -538,6 +540,13 @@ final class Db
             // сам блоб. Старые строки получают пустой хэш и при первой перезаписи
             // наполняют его; кэш восстановимый, вне бэкапа, ContentVersion не бампит.
             'ALTER TABLE cache ADD COLUMN value_hash TEXT NOT NULL DEFAULT \'\'',
+        ],
+        23 => [
+            // Новостные темы: is_news в topics и scheduled. DEFAULT 0 — существующие
+            // темы и черновики поведение не меняют. Флаг читается только карточкой
+            // ленты (Feed), в сортировке списков не участвует — индексы v20 целы.
+            'ALTER TABLE topics ADD COLUMN is_news INTEGER NOT NULL DEFAULT 0',
+            'ALTER TABLE scheduled ADD COLUMN is_news INTEGER NOT NULL DEFAULT 0',
         ],
     ];
 
