@@ -18,8 +18,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     { name: 'strikethrough', action: EasyMDE.toggleStrikethrough,   className: 'fa-solid fa-strikethrough', title: 'Зачёркнутый' },
                     '|',
                     { name: 'heading',       action: EasyMDE.toggleHeadingSmaller,  className: 'fa-solid fa-heading',       title: 'Заголовок' },
-                    { name: 'quote',        action: EasyMDE.toggleBlockquote,       className: 'fa-solid fa-quote-left',    title: 'Цитата' },
-                    { name: 'code',         action: EasyMDE.toggleCodeBlock,        className: 'fa-solid fa-code',          title: 'Блок кода' },
+                    { name: 'quote',         action: EasyMDE.toggleBlockquote,      className: 'fa-solid fa-quote-left',    title: 'Цитата' },
+                    { name: 'code',          action: EasyMDE.toggleCodeBlock,       className: 'fa-solid fa-code',          title: 'Блок кода' },
                     '|',
                     { name: 'ul',            action: EasyMDE.toggleUnorderedList,    className: 'fa-solid fa-list-ul',       title: 'Список' },
                     { name: 'ol',            action: EasyMDE.toggleOrderedList,      className: 'fa-solid fa-list-ol',       title: 'Нумерованный список' },
@@ -418,6 +418,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // и уезжают на сервер вместе с сообщением. Крестик удаляет черновик сразу,
     // а привязанный к сообщению файл лишь помечает на удаление (применится при
     // сохранении формы). «Вставить» добавляет markdown картинки в редактор.
+    //
+    // Preflight: перед отправкой байтов считаем SHA-256 файла (AttachmentDedup)
+    // и спрашиваем тот же /attachment/upload полем sha256. Сервер ответил
+    // «есть» — вложение готово, файл по сети не уходит; промах/сбой/нет HTTPS —
+    // грузим обычным способом. Запрос идёт через postJson: единый CSRF-токен
+    // и повтор при 419, как у остальных действий модалки.
     document.querySelectorAll('[data-attachment-modal]').forEach((modal) => {
         const form = modal.closest('form');
         if (!form) return;
@@ -612,6 +618,39 @@ document.addEventListener('DOMContentLoaded', () => {
             return '';
         };
 
+        // Пробник по хэшу: готовое вложение (байты не отправлялись), null —
+        // промах/недоступен/сбой (грузим файл обычно), false — сервер отверг
+        // файл и ошибка уже показана (повторять её обычной загрузкой незачем).
+        const probeFile = async (file) => {
+            if (!window.AttachmentDedup || !uploadUrl) return null;
+
+            let hash = null;
+            try { hash = await window.AttachmentDedup.hash(file, limits); } catch (e) { return null; }
+            if (!hash) return null;
+
+            try {
+                const {data} = await postJson(uploadUrl, () => {
+                    const body = new FormData();
+                    body.append('_token', token());
+                    body.append('sha256', hash);
+                    body.append('name', file.name);
+                    body.append('size', String(file.size));
+                    return body;
+                });
+                if (data && data.ok && data.attachment) {
+                    const reused = data.attachment;
+                    reused.bound = false;
+                    reused.can_delete = true;
+                    return reused;
+                }
+                if (data && data.ok === false && data.errors) {
+                    showError(data.errors.join(' '));
+                    return false;
+                }
+            } catch (e) { /* сеть/парсинг — тихо падаем в обычную загрузку */ }
+            return null;
+        };
+
         const uploadFiles = async (files) => {
             if (busy) return;
             busy = true;
@@ -620,6 +659,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 for (const file of Array.from(files)) {
                     const problem = validate(file);
                     if (problem) { showError(problem); continue; }
+
+                    // Такой файл уже есть на сервере — ссылаемся, байты не шлём.
+                    const reused = await probeFile(file);
+                    if (reused === false) continue;
+                    if (reused) { items.push(reused); render(); continue; }
 
                     let data = null;
                     let status = 0;
