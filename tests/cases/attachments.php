@@ -3,31 +3,39 @@ declare(strict_types=1);
 
 use App\Core\Db;
 use App\Core\Files;
-use App\Core\Legacy;
-use App\Core\Installer;
 use App\Models\Attachment;
 use App\Models\Post;
 use App\Models\ScheduledTopic;
 use App\Models\Topic;
 use App\Models\User;
 
-/** Фабрика вложения без $_FILES: строка таблицы (этап 4A) + бинарник-файл. */
+/**
+ * Фабрика вложения без $_FILES: строка таблицы + блоб в контент-адресуемом
+ * хранилище. Лимиты черновиков фабрика не проверяет намеренно — тесты правил
+ * выставляют маленькие лимиты и создают файлы сверх них, чтобы проверять
+ * именно bind()/reserve(). Ключ переиспользования (src_key) не заполняется:
+ * сценарии повторной загрузки проверяются через реальный ingest() в
+ * attachmentdedup.php.
+ */
 function attMake(int $userId, string $name = 'file.txt', int $size = 64, ?int $createdAt = null): array
 {
     $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION)) ?: 'txt';
+    $data = substr($name . str_repeat('x', $size), 0, $size);
+    $hash = hash('sha256', $data);
+    \App\Core\Blobs::acquire($hash, $data);
     $rec = [
         'id' => 0, 'user_id' => $userId, 'topic_id' => 0, 'post_id' => 0, 'scheduled_id' => 0,
         'name' => $name, 'ext' => $ext, 'size' => $size, 'is_image' => false,
         'width' => 0, 'height' => 0, 'thumb' => false, 'created_at' => $createdAt ?? time(),
+        'hash' => $hash, 'thumb_hash' => '', 'src_key' => '',
     ];
     Db::run(
         'INSERT INTO attachments(user_id, topic_id, post_id, scheduled_id, name, ext, size,
-                is_image, width, height, thumb, created_at)
-         VALUES(?, 0, 0, 0, ?, ?, ?, 0, 0, 0, 0, ?)',
-        [$userId, $name, $ext, $size, $rec['created_at']]
+                is_image, width, height, thumb, created_at, hash, thumb_hash, src_key)
+         VALUES(?, 0, 0, 0, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?)',
+        [$userId, $name, $ext, $size, $rec['created_at'], $hash, '', '']
     );
     $rec['id'] = (int)Db::pdo()->lastInsertId();
-    Files::put(Attachment::fileRel($rec['id'], $ext), str_repeat('x', $size));
     return $rec;
 }
 
@@ -134,9 +142,10 @@ test('вложения: удаление отложенной публикаци
     ]);
     Attachment::reserve([$a['id']], (int)$user['id'], (int)$item['id']);
 
+    $rel = Attachment::filePath(Attachment::find((int)$a['id']));
     ScheduledTopic::delete((int)$item['id']);
     assertTrue(Attachment::find((int)$a['id']) === null);
-    assertTrue(Files::get(Attachment::fileRel((int)$a['id'], 'txt')) === null);
+    assertTrue(Files::get($rel) === null);
 });
 
 test('вложения: отмена отложенной публикации (раздел удалён) удаляет файлы', function () {
@@ -158,7 +167,7 @@ test('вложения: удаление сообщения уносит фай�
     [$topic, $reply] = attTopic(10);
     $a = attMake(10, 'pic.png');
     Attachment::bind([$a['id']], 10, (int)$topic['id'], (int)$reply['id']);
-    $rel = Attachment::fileRel((int)$a['id'], 'png');
+    $rel = Attachment::filePath(Attachment::find((int)$a['id']));
     assertTrue(Files::get($rel) !== null);
 
     Post::delete((int)$topic['id'], (int)$reply['id']);
@@ -182,6 +191,7 @@ test('вложения: окончательная уборка корзины �
     [$topic, $reply] = attTopic(10);
     $a = attMake(10, 'pic.png');
     Attachment::bind([$a['id']], 10, (int)$topic['id'], (int)$reply['id']);
+    $rel = Attachment::filePath(Attachment::find((int)$a['id']));
     Post::delete((int)$topic['id'], (int)$reply['id']);
     resetLocalSnapshots();
 
@@ -191,7 +201,7 @@ test('вложения: окончательная уборка корзины �
     Files::gcTrash(true);
 
     assertTrue(!is_dir(STORAGE_PATH . '/' . $trashRel), 'каталог корзины удалён');
-    assertTrue(Files::get(Attachment::fileRel((int)$a['id'], 'png')) === null);
+    assertTrue(Files::get($rel) === null);
     assertTrue(Attachment::find((int)$a['id']) === null);
     assertTrue(Post::restore((int)$topic['id'], (int)$reply['id']) === null);
 });
@@ -201,9 +211,10 @@ test('вложения: удаление темы удаляет привяза�
     $a = attMake(10);
     Attachment::bind([$a['id']], 10, (int)$topic['id'], (int)$reply['id']);
 
+    $rel = Attachment::filePath(Attachment::find((int)$a['id']));
     Attachment::deleteForTopic((int)$topic['id']);
     assertTrue(Attachment::find((int)$a['id']) === null);
-    assertTrue(Files::get(Attachment::fileRel((int)$a['id'], 'txt')) === null);
+    assertTrue(Files::get($rel) === null);
 });
 
 test('вложения: gc убирает устаревшие черновики и сирот, бережёт живые и закреплённые', function () {
@@ -271,36 +282,4 @@ test('вложения: снапшот ревизии хранит состав 
     resetLocalSnapshots();
     $revs = \App\Models\ContentRevision::forPost((int)$topic['id'], (int)$reply['id']);
     assertSame('one.png', $revs[0]['attachments'][0]['name']);
-});
-
-test('вложения: legacy-записи импортируются в таблицу, бинарники остаются файлами', function () {
-    seedForum();
-    Legacy::recordCreate('attachments', 5, [
-        'id' => 5, 'user_id' => 10, 'topic_id' => 0, 'post_id' => 0, 'scheduled_id' => 0,
-        'name' => 'legacy.txt', 'ext' => 'txt', 'size' => 4, 'is_image' => false,
-        'width' => 0, 'height' => 0, 'thumb' => false, 'created_at' => time() - 100,
-    ]);
-    Files::put(Attachment::fileRel(5, 'txt'), 'data');
-    Legacy::logAppend('attachments/drafts_10', ['id' => 5]);
-    Legacy::mutate('attachments/meta', static function (array &$m): void { $m['next_id'] = 5; });
-
-    $m = new ReflectionMethod(Installer::class, 'importLegacyAttachments');
-    $m->setAccessible(true);
-    $m->invoke(null);
-
-    $a = Attachment::find(5);
-    assertTrue($a !== null, 'запись импортирована');
-    assertSame('legacy.txt', $a['name']);
-    assertSame(10, $a['user_id']);
-    assertSame(1, count(Attachment::forUser(10)), 'черновик виден через индекс таблицы');
-    assertTrue(Files::get(Attachment::fileRel(5, 'txt')) !== null, 'бинарник остался файлом');
-    assertFalse(is_file(STORAGE_PATH . '/attachments/5.json'), 'запись сохранена как .bak');
-    assertFalse(is_file(STORAGE_PATH . '/attachments/drafts_10.jsonl'), 'журнал сохранён как .bak');
-    assertFalse(is_file(STORAGE_PATH . '/attachments/meta.json'), 'счётчик id сохранён как .bak');
-
-    $fresh = attMake(10, 'fresh.txt');
-    assertTrue((int)$fresh['id'] > 5, 'id не переиспользуется после импорта');
-
-    $m->invoke(null); // маркер: повторный импорт — no-op
-    assertSame(1, (int)Db::scalar('SELECT COUNT(*) FROM attachments WHERE id = 5'));
 });

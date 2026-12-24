@@ -21,19 +21,22 @@ use App\Models\User;
 function arMake(int $userId, string $name = 'file.txt', int $size = 64, ?int $createdAt = null): array
 {
     $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION)) ?: 'txt';
+    $data = substr($name . str_repeat('x', $size), 0, $size);
+    $hash = hash('sha256', $data);
+    \App\Core\Blobs::acquire($hash, $data);
     $rec = [
         'id' => 0, 'user_id' => $userId, 'topic_id' => 0, 'post_id' => 0, 'scheduled_id' => 0,
         'name' => $name, 'ext' => $ext, 'size' => $size, 'is_image' => false,
         'width' => 0, 'height' => 0, 'thumb' => false, 'created_at' => $createdAt ?? time(),
+        'hash' => $hash, 'thumb_hash' => '', 'src_key' => '',
     ];
     Db::run(
         'INSERT INTO attachments(user_id, topic_id, post_id, scheduled_id, name, ext, size,
-                is_image, width, height, thumb, created_at)
-         VALUES(?, 0, 0, 0, ?, ?, ?, 0, 0, 0, 0, ?)',
-        [$userId, $name, $ext, $size, $rec['created_at']]
+                is_image, width, height, thumb, created_at, hash, thumb_hash, src_key)
+         VALUES(?, 0, 0, 0, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?)',
+        [$userId, $name, $ext, $size, $rec['created_at'], $hash, '', '']
     );
     $rec['id'] = (int)Db::pdo()->lastInsertId();
-    Files::put(Attachment::fileRel($rec['id'], $ext), str_repeat('x', $size));
     return $rec;
 }
 
@@ -79,9 +82,10 @@ test('вложения: Topic::delete каскадно удаляет вложе
     [$topic, $post] = arTopic(10);
     $a = arMake(10);
     Attachment::bind([$a['id']], 10, (int)$topic['id'], (int)$post['id']);
+    $rel = Attachment::filePath(Attachment::find((int)$a['id']));
     Topic::delete((int)$topic['id']);
     assertTrue(Attachment::find((int)$a['id']) === null);
-    assertTrue(Files::get(Attachment::fileRel((int)$a['id'], 'txt')) === null);
+    assertTrue(Files::get($rel) === null);
 });
 
 test('вложения: user.purge убирает черновики и вложения тем автора', function () {

@@ -11,17 +11,20 @@ use App\Models\Topic;
 use App\Models\User;
 
 /**
- * Пропуск группы обслуживания в тестах очереди: маркер свежий — tick её
- * не трогает (иначе Backup писал бы снапшот в реальный BASE_PATH/backups).
- * Этап 1B: маркер — строка cron_jobs.last_run, а не файл cron/maintenance.lock.
+ * Пропуск фоновых групп в тестах очереди: маркеры свежие — tick их не трогает.
+ * Обслуживание иначе писало бы снапшот Backup в реальный BASE_PATH/backups,
+ * а дедупликация добавляла бы свою строку в Cron::stats() и ломала проверку
+ * «занятая группа ничего не запускала». Этап 1B: маркер — cron_jobs.last_run.
  */
 function cronSkipMaintenance(): void
 {
-    Db::run(
-        'INSERT INTO cron_jobs(name, last_run, runs, stats) VALUES(?, ?, 0, ?)
-         ON CONFLICT(name) DO UPDATE SET last_run = excluded.last_run',
-        ['maintenance', time(), '{}']
-    );
+    foreach (['maintenance', 'dedup'] as $job) {
+        Db::run(
+            'INSERT INTO cron_jobs(name, last_run, runs, stats) VALUES(?, ?, 0, ?)
+             ON CONFLICT(name) DO UPDATE SET last_run = excluded.last_run',
+            [$job, time(), '{}']
+        );
+    }
 }
 
 test('cron: tick выполняет задачи очереди и пишет статистику', function () {
@@ -129,13 +132,15 @@ test('cron: status отдаёт интервалы, счётчики и ближ
     Cron::forceRun('queue');
     $status = Cron::status();
 
-    assertTrue(isset($status['queue'], $status['maintenance']));
+    assertTrue(isset($status['queue'], $status['maintenance'], $status['dedup']));
     assertSame(30, $status['queue']['interval']);
     assertSame(900, $status['maintenance']['interval']);
+    assertSame(900, $status['dedup']['interval']);
     assertSame(1, $status['queue']['runs']);
     assertFalse($status['queue']['busy']);
     assertTrue($status['queue']['next_due'] > time());
     assertSame(0, $status['maintenance']['runs']);
+    assertSame(0, $status['dedup']['runs']);
 });
 
 test('cron: maintenance убирает старый trash и пишет статистику', function () {
