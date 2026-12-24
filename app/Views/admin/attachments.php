@@ -1,12 +1,16 @@
 <?php
 /**
- * «Вложения» (категория «Форум»): вкладки «Настройки» и «Изображения».
- * Одна форма на обе вкладки — сохраняются все поля сразу; переключение
+ * «Вложения» (категория «Форум»): вкладки «Настройки», «Изображения», «Хранение».
+ * Одна форма на все вкладки — сохраняются все поля сразу; переключение
  * вкладок и показ размера миниатюры — инлайн-скриптом внизу (JS обязателен).
  * novalidate: скрытая вкладка не должна блокировать отправку нативной
  * проверкой — значения проверяет сервер.
  *
+ * На вкладке «Хранение» — единственный тумблер дедупликации (пробник по хэшу)
+ * и сводка хранилища: само хранение всегда контент-адресуемое.
+ *
  * @var array $settings нормализованные значения Settings::attachments()
+ * @var array $dedup    сводка Attachment::dedupStats() (может быть пустой)
  */
 $hasOld = old('form') === 'attachments';
 $s      = $settings;
@@ -23,7 +27,18 @@ $imgMaxW    = (int)old('image_max_width', (string)$s['image_max_width']);
 $imgMaxH    = (int)old('image_max_height', (string)$s['image_max_height']);
 $resizeW    = (int)old('resize_width', (string)$s['resize_width']);
 $resizeH    = (int)old('resize_height', (string)$s['resize_height']);
-$activeTab  = $hasOld && old('tab') === 'images' ? 'images' : 'main';
+$probeOn    = $hasOld ? old('dedup_probe', !empty($s['dedup_probe']) ? '1' : '0') === '1' : !empty($s['dedup_probe']);
+$activeTab  = $hasOld && in_array(old('tab'), ['images', 'storage'], true) ? old('tab') : 'main';
+
+// Сводка дедупликации: контроллер отдаёт её всегда, но при сбое чтения
+// статистики страница настроек должна остаться рабочей.
+$d = is_array($dedup ?? null) ? $dedup : [];
+$stat = static fn (string $key): int => (int)($d[$key] ?? 0);
+$audit = is_array($d['audit'] ?? null) ? $d['audit'] : [];
+$auditMissing = (int)($audit['missing'] ?? 0);
+$auditChecked = (int)($audit['checked'] ?? 0);
+$auditAt      = (int)($audit['at'] ?? 0);
+$fmt = static fn (int $bytes): string => $bytes > 0 ? \App\Models\Attachment::formatSize($bytes) : '0 КБ';
 
 $inputClass = 'w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white';
 ?>
@@ -45,6 +60,8 @@ $inputClass = 'w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 tex
                     class="rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500">Настройки</button>
             <button type="button" role="tab" data-att-tab="images"
                     class="rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500">Изображения</button>
+            <button type="button" role="tab" data-att-tab="storage"
+                    class="rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500">Хранение</button>
         </div>
 
         <div data-att-pane="main">
@@ -140,6 +157,86 @@ $inputClass = 'w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 tex
                            min="<?= (int)\App\Models\Settings::ATT_DIM_MIN ?>" max="<?= (int)\App\Models\Settings::ATT_DIM_MAX ?>" aria-label="Высота уменьшения">
                 </div>
                 <small class="text-xs/5 text-black/50">Картинка пропорционально уменьшается так, чтобы вписаться в эту рамку (без искажения пропорций).</small>
+            </div>
+        </div>
+
+        <div data-att-pane="storage" hidden>
+            <div class="flex flex-col p-4 border-b border-zinc-200 gap-2">
+                <span class="text-xs/5 text-black/75 font-medium">Как хранятся файлы</span>
+                <small class="text-xs/5 text-black/50">
+                    Хранилище контент-адресуемое: файл сравнивается по хэшу SHA-256, и одинаковое содержимое
+                    лежит на диске в одном экземпляре. Повторная загрузка ссылается на существующий файл —
+                    место не тратится, картинка не обрабатывается заново. У каждого вложения свои имя, владелец
+                    и права; файл удаляется только когда не осталось ни одной ссылки. Это устройство хранилища,
+                    отдельного переключателя у него нет.
+                </small>
+            </div>
+
+            <div class="flex flex-col p-4 border-b border-zinc-200 gap-2">
+                <label class="text-xs/5 text-black/75 font-medium" for="dedup_probe">Не отправлять файл повторно, если он уже есть (пробник по хэшу)</label>
+                <select class="<?= $inputClass ?>" id="dedup_probe" name="dedup_probe">
+                    <option value="1"<?= $probeOn ? ' selected' : '' ?>>Да</option>
+                    <option value="0"<?= $probeOn ? '' : ' selected' ?>>Нет</option>
+                </select>
+                <small class="text-xs/5 text-black/50">
+                    Браузер сам считает отпечаток файла и спрашивает сервер: если такой файл уже есть, вложение
+                    создаётся сразу — байты по сети не передаются. Работает только по HTTPS; если пробник недоступен
+                    или файл слишком большой, загрузка идёт обычным способом. Без отправки байтов переиспользуются
+                    только собственные файлы пользователя и уже опубликованные — чужие черновики не выдаются.
+                    Выключение не влияет на хранение: одинаковые файлы по-прежнему не дублируются.
+                </small>
+            </div>
+
+            <div class="flex flex-col p-4 gap-3">
+                <span class="text-xs/5 text-black/75 font-medium">Сводка хранилища вложений</span>
+
+                <?php if ($d === []): ?>
+                    <small class="text-xs/5 text-black/50">Сводка временно недоступна — подробности в журнале ошибок PHP.</small>
+                <?php else: ?>
+                    <div class="grid grid-cols-2 gap-2 text-xs/5 text-black/75">
+                        <div class="rounded-md border border-zinc-200 p-2">
+                            <div class="text-black/50">Вложений (ссылок)</div>
+                            <div class="font-medium"><?= $stat('attachments') ?></div>
+                        </div>
+                        <div class="rounded-md border border-zinc-200 p-2">
+                            <div class="text-black/50">Уникальных файлов</div>
+                            <div class="font-medium"><?= $stat('blobs') ?></div>
+                        </div>
+                        <div class="rounded-md border border-zinc-200 p-2">
+                            <div class="text-black/50">Занято на диске</div>
+                            <div class="font-medium"><?= e($fmt($stat('physical_bytes'))) ?></div>
+                        </div>
+                        <div class="rounded-md border border-zinc-200 p-2">
+                            <div class="text-black/50">Сэкономлено места</div>
+                            <div class="font-medium"><?= e($fmt($stat('saved_bytes'))) ?></div>
+                        </div>
+                        <div class="rounded-md border border-zinc-200 p-2">
+                            <div class="text-black/50">Повторных загрузок переиспользовано</div>
+                            <div class="font-medium"><?= $stat('hits') ?> / промахов <?= $stat('misses') ?></div>
+                        </div>
+                        <div class="rounded-md border border-zinc-200 p-2">
+                            <div class="text-black/50">Без передачи байтов (пробник)</div>
+                            <div class="font-medium"><?= $stat('probe_hits') ?> / промахов <?= $stat('probe_misses') ?></div>
+                        </div>
+                        <div class="rounded-md border border-zinc-200 p-2 col-span-2">
+                            <div class="text-black/50">Сэкономлено трафика пользователей</div>
+                            <div class="font-medium"><?= e($fmt($stat('saved_upload_bytes'))) ?></div>
+                        </div>
+                    </div>
+
+                    <small class="text-xs/5 text-black/50">
+                        Оценка приблизительная: размер вложения — основной файл, а хранилище учитывает и миниатюры.
+                        Проверено файлов: <?= $auditChecked ?><?= $auditAt > 0 ? ', последняя сверка ' . e(date('d.m.Y H:i', $auditAt)) : '' ?>.
+                    </small>
+
+                    <?php if ($auditMissing > 0): ?>
+                        <p class="alert alert--error">
+                            Внимание: <?= $auditMissing ?> записей хранилища ссылаются на отсутствующие файлы.
+                            Возможные причины: потеря файлов на диске, ручное вмешательство или неполное восстановление
+                            из резервной копии. Проверьте каталог storage/attachments/files и целостность бэкапа.
+                        </p>
+                    <?php endif; ?>
+                <?php endif; ?>
             </div>
         </div>
 
