@@ -8,6 +8,11 @@
  * дальше им управляет app.js. Открытие/закрытие — как у модалки опроса.
  *
  * margin: auto инлайном не нужен — класс m-auto (как у poll/builder).
+ *
+ * Дедупликация: доступность пробника по хэшу и потолок хэширования приезжают
+ * в data-limits из Attachment::jsLimits(); сам пробник работает на том же
+ * адресе data-upload-url. Модуль attachment-dedup.js подключается один раз
+ * на страницу (partial может быть отрендерен в нескольких формах).
  */
 if (!can('attachment.upload')) return;
 
@@ -30,6 +35,11 @@ $attDrafts = array_map(static function (array $r) use (&$attHasBound): array {
 }, $attRecords);
 $attLimits = \App\Models\Attachment::jsLimits();
 $attJsonFlags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
+
+// Скрипт пробника — один на страницу, даже если модалок несколько.
+static $attDedupScript = false;
+$attNeedScript = !$attDedupScript;
+$attDedupScript = true;
 ?>
 <button type="button" data-attachment-open
         class="flex items-center gap-2 rounded-full border border-zinc-200 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:border-yellow-500">
@@ -84,3 +94,7 @@ $attJsonFlags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
     <?php endforeach; ?>
 </div>
 <div data-attachment-remove-inputs hidden></div>
+
+<?php if ($attNeedScript): ?>
+<script src="<?= e(url('/assets/js/attachment-dedup.js')) ?>" defer></script>
+<?php endif; ?>
