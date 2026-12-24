@@ -19,13 +19,15 @@ use App\Models\Settings;
  * проверкой права attachment.view. Файлы лежат в закрытом storage и отдаются
  * только здесь; не-изображения — всегда как скачивание (octet-stream).
  *
- * Раздача проверяет ДВА контура: право attachment.view и видимость объекта-
- * владельца (живой пост / владелец черновика / право правки publication).
- * Тело отдаётся потоком (fread), не буферизуется в памяти; App::run выделяет
- * для этого лёгкую ветку без HTML-обёртки. Поддержан одиночный Range (206).
+ * Preflight живёт на ТОМ ЖЕ адресе /attachment/upload: если в POST есть поле
+ * sha256 и нет файла — это пробник по хэшу. Маршрут, CSRF, право и троттлинг
+ * общие с обычной загрузкой, отдельная точка входа не нужна. Ответ пробника:
+ * {ok:true, reused:true, attachment:{…}} — байты не передавались;
+ * {ok:false, miss:true} — клиент отправляет файл обычным путём.
  *
- * v6.2 (perf, F11): видимость опубликованного файла проверяется existence-
- * запросом без чтения тела сообщения (до 1 МБ на каждый файл/миниатюру).
+ * Раздача проверяет ДВА контура: право attachment.view и видимость объекта-
+ * владельца. Тело отдаётся потоком (fread); поддержан одиночный Range (206).
+ * Путь берётся из Attachment::filePath() — блоб по хэшу либо legacy-файл.
  */
 final class AttachmentController extends Controller
 {
@@ -38,6 +40,24 @@ final class AttachmentController extends Controller
         $this->throttle('attachment.upload', 60, 300, '/', (string)Auth::id());
 
         if (random_int(1, 20) === 1) Attachment::gcDrafts(Auth::id());
+
+        // Пробник по хэшу: файла в запросе нет, пришёл только отпечаток.
+        $sha256 = trim((string)($_POST['sha256'] ?? ''));
+        if ($sha256 !== '') {
+            $result = Attachment::probe(
+                $sha256,
+                (string)($_POST['name'] ?? ''),
+                (int)($_POST['size'] ?? 0),
+                Auth::id()
+            );
+            if (!empty($result['ok'])) {
+                $this->json(['ok' => true, 'reused' => true, 'attachment' => $result['attachment']]);
+            }
+            if (!empty($result['error'])) {
+                $this->formFail([(string)$result['error']]);
+            }
+            $this->json(['ok' => false, 'miss' => true]);
+        }
 
         $file = $_FILES['file'] ?? null;
         if (!is_array($file) || is_array($file['name'] ?? null)) {
@@ -61,9 +81,7 @@ final class AttachmentController extends Controller
         }
 
         $isDraft = (int)$a['post_id'] === 0;
-        // Черновик в модалке автор убирает ВСЕГДА (часть сценария загрузки) —
-        // это согласовано с описанием права attachment.delete в реестре и не
-        // зависит от того, отозвано ли право attachment.upload.
+        // Черновик в модалке автор убирает ВСЕГДА (часть сценария загрузки).
         // Опубликованное вложение — по праву attachment.delete (нет/свои/все).
         $allowed = $isDraft
             ? ((int)$a['user_id'] === Auth::id())
@@ -110,14 +128,14 @@ final class AttachmentController extends Controller
         if ($a === null) $this->abort(404, 'Вложение не найдено.');
         if (!$this->attachmentVisible($a)) $this->abort(404, 'Вложение не найдено.');
 
-        $ext = (string)$a['ext'];
         $useThumb = $thumb && !empty($a['thumb']);
-        $path = STORAGE_PATH . '/' . Attachment::fileRel($id, $ext, $useThumb);
+        // Путь с учётом дедупликации: блоб по хэшу или legacy-файл на id.
+        $rel = Attachment::filePath($a, $useThumb);
+        if ($rel === null && $useThumb) $rel = Attachment::filePath($a, false);
+        if ($rel === null) $this->abort(404, 'Файл вложения отсутствует.');
+
+        $path = STORAGE_PATH . '/' . $rel;
         clearstatcache(true, $path);
-        if (!is_file($path) && $useThumb) {
-            $path = STORAGE_PATH . '/' . Attachment::fileRel($id, $ext);
-            clearstatcache(true, $path);
-        }
         if (!is_file($path)) $this->abort(404, 'Файл вложения отсутствует.');
 
         $isImage = !empty($a['is_image']);
@@ -125,7 +143,6 @@ final class AttachmentController extends Controller
         $etag = '"att-' . $id . '-' . $len . '-' . ($useThumb ? 't' : 'f') . '"';
         $lastModified = (int)($a['created_at'] ?? 0);
 
-        // Условный GET: стабильный ETag (файл по id неизменяем) + Last-Modified.
         $inm = trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''));
         $ims = (int)strtotime((string)($_SERVER['HTTP_IF_MODIFIED_SINCE'] ?? ''));
         $notModified = ($inm !== '' && $inm === $etag)
@@ -183,7 +200,7 @@ final class AttachmentController extends Controller
             header('Cache-Control: private, max-age=86400');
         }
 
-        // Потоковая отдача: файл не держим в памяти (важно для крупных вложений).
+        // Потоковая отдача: файл не держим в памяти.
         if ($start > 0) fseek($fh, $start);
         $remaining = $end - $start + 1;
         while ($remaining > 0 && !feof($fh)) {
@@ -204,7 +221,7 @@ final class AttachmentController extends Controller
     {
         $postId = (int)$a['post_id'];
         if ($postId > 0) {
-            // Existence без тела: раздача не должна читать до 1 МБ на каждый файл (F11).
+            // Existence без тела: раздача не должна читать до 1 МБ на каждый файл.
             return Db::scalar(
                 'SELECT 1 FROM posts WHERE topic_id = ? AND id = ?',
                 [(int)$a['topic_id'], $postId]
