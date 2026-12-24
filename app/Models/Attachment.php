@@ -3,53 +3,49 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Core\Blobs;
 use App\Core\Db;
 use App\Core\Files;
 
 /**
- * Вложения файлов к сообщениям: метаданные в таблице attachments (этап 4A).
+ * Вложения файлов к сообщениям: метаданные в таблице attachments.
  *
- * Запись attachments/{id}.json и журналы-индексы attachments/drafts_{userId},
- * post_{t}_{p}, topic_{t}, scheduled_{id} слиты в одну таблицу: списки — запросы
- * по индексам, счётчик id — AUTOINCREMENT вместо attachments/meta.json.
+ * Хранилище контент-адресуемое (App\Core\Blobs): один физический файл на
+ * уникальное содержимое, путь выводится из хэша. Строка вложения — ссылка:
+ *  - hash       — SHA-256 байтов, которые лежат в хранилище (после GD);
+ *  - thumb_hash — SHA-256 миниатюры ('' — миниатюры нет);
+ *  - src_key    — SHA-256 исходных байтов + расширение + профиль настроек
+ *                 изображений: по нему повторная загрузка пропускает и GD,
+ *                 и запись, а пробник обходится без передачи байтов.
+ * Удаление строки отпускает ссылку; файл уходит только когда ссылок не
+ * осталось. Корзина: последней ссылки — перенос файла, иначе копия.
  *
- * Бинарники остаются файлами attachments/files/{id}.{ext} (+ {id}_thumb.{ext}) —
- * решение про BLOB отменено. Каталог storage закрыт .htaccess, файлы отдаются
- * только через AttachmentController с проверкой права attachment.view.
+ * Пробник (probe): клиент присылает только SHA-256 исходного файла. Без
+ * доказательства владения переиспользуются только СВОИ вложения и уже
+ * ОПУБЛИКОВАННЫЕ — иначе пробник стал бы оракулом наличия чужого файла.
+ * Тумблер attachments.dedup_probe отключает только сетевую оптимизацию;
+ * само хранилище всегда контент-адресуемое.
  *
- * Жизненный цикл: загрузка из модалки создаёт «черновик» (post_id = 0,
- * scheduled_id = 0).
- *  - обычная публикация: bind() привязывает свои свободные черновики к сообщению;
- *  - отложенная публикация: reserve()/syncScheduled() закрепляют черновики за
- *    записью планировщика (scheduled_id > 0), gcDrafts() их не трогает; при выпуске
- *    bind(..., $scheduledId) привязывает именно файлы этой записи, при отмене —
- *    deleteForScheduled();
- *  - мягкое удаление сообщения: moveToTrash() уезжает вместе с сообщением в
- *    trash/post_{t}_{p}/ (бинарники + манифест), восстановление — restoreFromTrash();
- *    окончательная уборка корзины (Files::gcTrash, 7 дней) удаляет и файлы.
+ * Жизненный цикл: загрузка создаёт «черновик» (post_id = 0, scheduled_id = 0).
+ *  - обычная публикация: bind() привязывает свои свободные черновики;
+ *  - отложенная: reserve()/syncScheduled() закрепляют за записью планировщика,
+ *    при выпуске bind(..., $scheduledId), при отмене deleteForScheduled();
+ *  - мягкое удаление: moveToTrash() → trash/post_{t}_{p}/ (бинарники + манифест),
+ *    восстановление restoreFromTrash(), окончательная уборка Files::gcTrash.
  *
- * Инвалидация кэша страницы темы: состав вложений бампает ревизию
- * versions('attachments:topic:{id}') — как раньше менялся журнал темы.
+ * Инвалидация кэша страницы темы: versions('attachments:topic:{id}').
  * ContentVersion не бампится (вложения не влияют на ленту).
  *
- * Изображения (GD): если разрешение больше image_max_width/height — картинка
- * пропорционально уменьшается до рамки resize_width × resize_height;
- * миниатюра — центральный кроп до точного thumb_width × thumb_height.
- * Перед декодированием в GD действует лимит числа пикселей (MAX_IMAGE_PIXELS).
- * Лимиты «на сообщение» (max_files / max_total_mb) проверяются и при привязке
- * (bind/reserve), учитывая уже прикреплённые файлы.
+ * Изображения (GD): уменьшение до рамки resize_* при превышении image_max_*,
+ * миниатюра — центральный кроп thumb_width × thumb_height; до декодирования
+ * действует лимит числа пикселей (MAX_IMAGE_PIXELS).
  *
- * v6 (perf): чтения вложений сообщения идут через per-request карту.
- *  - primeForPosts() — один запрос на список пар (тема, сообщение): лента
- *    читает вложения всех карточек страницы разом;
- *  - страница темы: первый вызов точечный, второй по той же теме прогревает
- *    тему целиком одним запросом (с потолком строк), дальше — из памяти.
- *    Потолок защищает от «темы на тысячи файлов»: если он достигнут, тема
- *    считается загруженной частично и непокрытые сообщения читаются точечно.
- * Карта сбрасывается на любой записи состава (bind/remove/trash/restore) —
- * счётчики лимитов и каскады всегда видят актуальные строки.
- * Панель вложений ищет вставленные в текст файлы одним проходом по телу,
- * а не регуляркой на каждое вложение.
+ * Чтения вложений сообщения идут через per-request карту
+ * (primeForPosts/primeTopic), панель ищет вставленные в текст файлы одним
+ * проходом по телу. Карта сбрасывается на любой записи состава.
+ *
+ * Обслуживание хранилища (уборка блобов-сирот, сверка с диском) — cron-группа
+ * 'dedup' (dedupGc); уборка самих строк вложений — gc().
  */
 final class Attachment
 {
@@ -73,14 +69,26 @@ final class Attachment
         'sh', 'exe', 'bat', 'cmd', 'js', 'html', 'htm', 'xhtml', 'svg', 'svgz', 'htaccess',
     ];
 
-    private const FILES     = 'attachments/files';
     private const DRAFT_TTL = 604800; // 7 дней
 
     /** Предел числа пикселей загружаемого изображения (до декодирования в GD). */
     private const MAX_IMAGE_PIXELS = 40000000; // 40 Мпикс
 
-    /** Курсор инкрементального GC в таблице meta. */
-    private const GC_CURSOR = 'gc_attachments_cursor';
+    /** Потолок хэширования файла в браузере (память вкладки), 32 МиБ. */
+    private const PROBE_HASH_MAX = 33554432;
+
+    /** Курсоры инкрементальных проходов в таблице meta. */
+    private const GC_CURSOR    = 'gc_attachments_cursor';
+    private const AUDIT_CURSOR = 'gc_att_audit_cursor';
+    private const AUDIT_META   = 'att_dedup_audit';
+
+    /** Накопительные счётчики дедупликации (meta) — для админки и наблюдаемости. */
+    private const C_HITS         = 'att_dedup_hits';
+    private const C_MISSES       = 'att_dedup_misses';
+    private const C_PROBE_HITS   = 'att_dedup_probe_hits';
+    private const C_PROBE_MISSES = 'att_dedup_probe_misses';
+    private const C_SAVED        = 'att_dedup_saved_bytes';
+    private const C_SAVED_UP     = 'att_dedup_saved_upload_bytes';
 
     /** Потолок строк при прогреве вложений темы целиком (защита от больших тем). */
     private const TOPIC_PREFETCH_LIMIT = 400;
@@ -88,16 +96,25 @@ final class Attachment
     /** @var array<int, array<int, array>> topicId => postId => строки вложений (на запрос) */
     private static array $postMap = [];
 
-    /** @var array<int, bool> темы, прочитанные целиком (пустой список = вложений нет) */
+    /** @var array<int, bool> темы, прочитанные целиком */
     private static array $topicLoaded = [];
 
     /** @var array<int, int> сколько сообщений темы уже спрашивали на этом запросе */
     private static array $asks = [];
 
-    /** Относительный путь бинарника (используется и контроллером раздачи). */
-    public static function fileRel(int $id, string $ext, bool $thumb = false): string
+    /** Путь файла вложения (блоб по хэшу); null — файла нет. */
+    public static function filePath(array $a, bool $thumb = false): ?string
     {
-        return self::FILES . '/' . $id . ($thumb ? '_thumb' : '') . '.' . $ext;
+        $hash = (string)($thumb ? $a['thumb_hash'] : $a['hash']);
+        if ($hash === '') return null;
+        return Blobs::exists($hash) ? Blobs::rel($hash) : null;
+    }
+
+    /** Пробник по хэшу включён (по умолчанию — да). */
+    public static function probeEnabled(): bool
+    {
+        $s = Settings::attachments();
+        return array_key_exists('dedup_probe', $s) ? !empty($s['dedup_probe']) : true;
     }
 
     /** @return array<string, mixed> */
@@ -117,6 +134,9 @@ final class Attachment
             'height'       => (int)$r['height'],
             'thumb'        => !empty($r['thumb']),
             'created_at'   => (int)$r['created_at'],
+            'hash'         => (string)$r['hash'],
+            'thumb_hash'   => (string)$r['thumb_hash'],
+            'src_key'      => (string)$r['src_key'],
         ];
     }
 
@@ -128,13 +148,11 @@ final class Attachment
         return $out;
     }
 
-    /** Состав вложений темы изменился — сбрасываем кэш страницы темы. */
     private static function bumpTopic(int $topicId): void
     {
         if ($topicId > 0) Db::bumpVersion('attachments:topic:' . $topicId);
     }
 
-    /** Сброс per-request карты вложений (после любой записи состава). */
     private static function forget(?int $topicId = null): void
     {
         if ($topicId === null) {
@@ -144,6 +162,22 @@ final class Attachment
             return;
         }
         unset(self::$postMap[$topicId], self::$topicLoaded[$topicId], self::$asks[$topicId]);
+    }
+
+    /** Накопительный счётчик в meta (загрузки редки — два запроса не критичны). */
+    private static function count(string $key, int $by = 1): void
+    {
+        if ($by <= 0) return;
+        Db::run(
+            'INSERT INTO meta(key, value) VALUES(?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = CAST(COALESCE(CAST(value AS INTEGER), 0) + ? AS TEXT)',
+            [$key, (string)$by, $by]
+        );
+    }
+
+    private static function counter(string $key): int
+    {
+        return (int)(Db::metaGet($key) ?? '0');
     }
 
     public static function find(int $id): ?array
@@ -174,13 +208,11 @@ final class Attachment
     {
         if ($bytes >= 1048576) {
             $mb = number_format($bytes / 1048576, 1, ',', '');
-            // Убираем «,0» для целых мегабайт: «5,0 МБ» → «5 МБ»
             return rtrim(rtrim($mb, '0'), ',') . ' МБ';
         }
         return max(1, (int)round($bytes / 1024)) . ' КБ';
     }
 
-    /** Строка для шаблонов и JS модалки. */
     public static function viewRow(array $a): array
     {
         return [
@@ -196,7 +228,6 @@ final class Attachment
         ];
     }
 
-    /** Свободные черновики пользователя (не опубликованы и не закреплены за планировщиком). */
     public static function forUser(int $userId): array
     {
         return self::hydrateAll(Db::rows(
@@ -205,10 +236,6 @@ final class Attachment
         ));
     }
 
-    /**
-     * Вложения сообщения. Чтение через per-request карту: повторные вызовы
-     * (панель, снапшот ревизии, каскад удаления) не ходят в БД.
-     */
     public static function forPost(int $topicId, int $postId): array
     {
         if ($topicId <= 0 || $postId <= 0) return [];
@@ -216,8 +243,6 @@ final class Attachment
         if (isset(self::$postMap[$topicId][$postId])) return self::$postMap[$topicId][$postId];
         if (!empty(self::$topicLoaded[$topicId])) return self::$postMap[$topicId][$postId] = [];
 
-        // Второй запрос по той же теме — страница темы: выгоднее прочитать
-        // вложения темы целиком одним запросом, чем по одному на сообщение.
         self::$asks[$topicId] = (self::$asks[$topicId] ?? 0) + 1;
         if (self::$asks[$topicId] === 2) {
             self::primeTopic($topicId);
@@ -233,11 +258,6 @@ final class Attachment
         return self::$postMap[$topicId][$postId] = $rows;
     }
 
-    /**
-     * Прогрев вложений темы одним запросом с потолком строк. Если строк меньше
-     * потолка — тема известна целиком (у сообщений без строк вложений нет).
-     * Иначе запоминаем только увиденные сообщения, остальные читаются точечно.
-     */
     private static function primeTopic(int $topicId): void
     {
         if ($topicId <= 0 || !empty(self::$topicLoaded[$topicId])) return;
@@ -250,8 +270,7 @@ final class Attachment
 
         $grouped = [];
         foreach ($rows as $r) {
-            $postId = (int)$r['post_id'];
-            $grouped[$postId][] = self::hydrate($r);
+            $grouped[(int)$r['post_id']][] = self::hydrate($r);
         }
         foreach ($grouped as $postId => $items) {
             self::$postMap[$topicId][$postId] = $items;
@@ -263,8 +282,7 @@ final class Attachment
     }
 
     /**
-     * Пакетный прогрев вложений для пар (тема, сообщение) — один запрос на
-     * список. Используется лентой: 15 карточек → один запрос вместо пятнадцати.
+     * Пакетный прогрев вложений для пар (тема, сообщение) — один запрос на список.
      * @param array<int, array{0:int,1:int}> $pairs
      */
     public static function primeForPosts(array $pairs): void
@@ -297,14 +315,12 @@ final class Attachment
             $grouped[(int)$r['topic_id']][(int)$r['post_id']][] = self::hydrate($r);
         }
 
-        // Фиксируем и пустые списки: у сообщения без вложений строки нет.
         foreach ($seen as $key => $_) {
             [$topicId, $postId] = array_map('intval', explode(':', $key));
             self::$postMap[$topicId][$postId] = $grouped[$topicId][$postId] ?? [];
         }
     }
 
-    /** Файлы, закреплённые за отложенной публикацией (ещё не выпущены). */
     public static function forScheduled(int $scheduledId): array
     {
         return self::hydrateAll(Db::rows(
@@ -314,11 +330,7 @@ final class Attachment
     }
 
     /**
-     * Вложения под сообщением: все, кроме вставленных в текст — вставка
-     * определяется по markdown-ссылке/картинке [...](.../attachment/{id}...) в теле
-     * (голое упоминание URL в коде/цитате вложение из панели не убирает).
-     * @param string|null $body если передано — не читаем тело повторно
-     *                          (оптимизация: рендер страницы уже имеет тело).
+     * Вложения под сообщением: все, кроме вставленных в текст markdown-ссылкой.
      * @return array<int, array> строки viewRow()
      */
     public static function panelForPost(int $topicId, int $postId, ?string $body = null): array
@@ -328,7 +340,6 @@ final class Attachment
 
         if ($body === null) $body = Post::bodyGet($topicId, $postId) ?? '';
 
-        // Один проход по телу вместо регулярки на каждое вложение.
         $inline = [];
         if ($body !== '' && preg_match_all('#\[[^\]]*\]\([^)]*/attachment/(\d+)[^)]*\)#', $body, $m) !== false) {
             foreach ($m[1] as $id) $inline[(int)$id] = true;
@@ -344,10 +355,7 @@ final class Attachment
     }
 
     /**
-     * Компактный снапшот вложений сообщения для истории правок: id, имя, размер,
-     * тип и наличие миниатюры. Хранится в ревизии, чтобы каждая версия показывала
-     * свои файлы даже после их последующего удаления (живость ссылки проверяется
-     * при рендере через find()).
+     * Компактный снапшот вложений сообщения для истории правок.
      * @return array<int, array{id:int,name:string,size:int,is_image:bool,thumb:bool}>
      */
     public static function snapshotForPost(int $topicId, int $postId): array
@@ -368,16 +376,140 @@ final class Attachment
         return [(int)$s['max_files'], (int)$s['max_total_mb'] * 1048576];
     }
 
-    /** Ограничения для клиентской проверки в модалке (сервер проверяет повторно). */
+    /**
+     * Ограничения для клиентской проверки в модалке (сервер проверяет повторно).
+     * Здесь же — доступность пробника и потолок хэширования в браузере.
+     */
     public static function jsLimits(): array
     {
         $s = Settings::attachments();
         return [
-            'max_files'       => $s['max_files'],
-            'max_file_bytes'  => $s['max_file_mb'] * 1048576,
-            'max_total_bytes' => $s['max_total_mb'] * 1048576,
-            'extensions'      => $s['extensions'],
+            'max_files'            => $s['max_files'],
+            'max_file_bytes'       => $s['max_file_mb'] * 1048576,
+            'max_total_bytes'      => $s['max_total_mb'] * 1048576,
+            'extensions'           => $s['extensions'],
+            'dedup_probe'          => self::probeEnabled(),
+            'probe_hash_max_bytes' => self::PROBE_HASH_MAX,
         ];
+    }
+
+    /**
+     * Ключ переиспользования: SHA-256 исходных байтов + расширение + профиль
+     * обработки изображений. Смена настроек ресайза меняет ключ — новая
+     * загрузка честно проходит обработку заново. Для не-изображений профиль
+     * не участвует.
+     */
+    private static function srcKey(string $srcHash, string $ext, array $s): string
+    {
+        $isImage = isset(self::MIME[$ext]) && str_starts_with(self::MIME[$ext], 'image/');
+        $profile = $isImage
+            ? implode(':', [
+                !empty($s['thumbs']) ? 1 : 0,
+                (int)$s['thumb_width'], (int)$s['thumb_height'],
+                (int)$s['image_max_width'], (int)$s['image_max_height'],
+                (int)$s['resize_width'], (int)$s['resize_height'],
+            ])
+            : '-';
+        return hash('sha256', $srcHash . '|' . $ext . '|' . $profile);
+    }
+
+    /**
+     * Общая проверка приёма файла (загрузка и пробник): размер, имя,
+     * расширение, лимиты черновиков. Одно место — правила не разъезжаются.
+     * @return array{ok:bool,error?:string,name?:string,ext?:string,s?:array,count?:int,total?:int}
+     */
+    private static function accept(string $rawName, int $size, int $userId): array
+    {
+        $s = Settings::attachments();
+
+        if ($size <= 0) return ['ok' => false, 'error' => 'Пустой файл.'];
+        if ($size > $s['max_file_mb'] * 1048576) {
+            return ['ok' => false, 'error' => 'Файл больше ' . $s['max_file_mb'] . ' МБ.'];
+        }
+
+        $name = trim($rawName);
+        $name = basename(str_replace('\\', '/', $name));
+        // Байтовая очистка control-символов (без /u — не даёт null на битом UTF-8).
+        $name = (string)preg_replace('/[\x00-\x1F\x7F]/', '', $name);
+        $name = mb_convert_encoding($name, 'UTF-8', 'UTF-8');
+        $name = mb_substr(trim($name), 0, 120);
+        if ($name === '') $name = 'file';
+
+        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        if ($ext === '' || in_array($ext, self::DENIED_EXT, true)) {
+            return ['ok' => false, 'error' => 'Этот формат файла запрещён.'];
+        }
+        if (!in_array($ext, $s['extensions'], true)) {
+            return ['ok' => false, 'error' => 'Формат «' . $ext . '» не разрешён. Доступны: ' . implode(', ', $s['extensions']) . '.'];
+        }
+
+        $drafts = self::forUser($userId);
+        $count  = count($drafts);
+        if ($count >= $s['max_files']) {
+            return ['ok' => false, 'error' => 'Достигнут лимит: не больше ' . $s['max_files'] . ' файлов.'];
+        }
+        $total = 0;
+        foreach ($drafts as $d) $total += (int)$d['size'];
+        if ($total + $size > $s['max_total_mb'] * 1048576) {
+            return ['ok' => false, 'error' => 'Превышен суммарный размер вложений: не больше ' . $s['max_total_mb'] . ' МБ.'];
+        }
+
+        return ['ok' => true, 'name' => $name, 'ext' => $ext, 's' => $s, 'count' => $count, 'total' => $total];
+    }
+
+    /** Живой источник для переиспользования: блоб и миниатюра на диске. */
+    private static function reusable(array $rows): ?array
+    {
+        foreach ($rows as $r) {
+            $a = self::hydrate($r);
+            if (!Blobs::exists((string)$a['hash'])) continue;
+            if (!empty($a['thumb']) && !Blobs::exists((string)$a['thumb_hash'])) continue;
+            return $a;
+        }
+        return null;
+    }
+
+    private static function insertRow(array $rec): int
+    {
+        return (int)Db::tx(static function () use ($rec): int {
+            Db::run(
+                'INSERT INTO attachments(user_id, topic_id, post_id, scheduled_id, name, ext, size,
+                        is_image, width, height, thumb, created_at, hash, thumb_hash, src_key)
+                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    (int)$rec['user_id'], (int)$rec['topic_id'], (int)$rec['post_id'], (int)$rec['scheduled_id'],
+                    (string)$rec['name'], (string)$rec['ext'], (int)$rec['size'],
+                    !empty($rec['is_image']) ? 1 : 0, (int)$rec['width'], (int)$rec['height'],
+                    !empty($rec['thumb']) ? 1 : 0, (int)$rec['created_at'],
+                    (string)$rec['hash'], (string)$rec['thumb_hash'], (string)$rec['src_key'],
+                ]
+            );
+            return (int)Db::pdo()->lastInsertId();
+        });
+    }
+
+    /** Новая строка-ссылка на существующие блобы (своё имя и владелец). */
+    private static function referenceRow(array $src, string $name, string $ext, int $userId, string $srcKey): array
+    {
+        $record = [
+            'user_id'      => $userId,
+            'topic_id'     => 0,
+            'post_id'      => 0,
+            'scheduled_id' => 0,
+            'name'         => $name,
+            'ext'          => $ext,
+            'size'         => (int)$src['size'],
+            'is_image'     => !empty($src['is_image']),
+            'width'        => (int)$src['width'],
+            'height'       => (int)$src['height'],
+            'thumb'        => !empty($src['thumb']),
+            'created_at'   => time(),
+            'hash'         => (string)$src['hash'],
+            'thumb_hash'   => (string)$src['thumb_hash'],
+            'src_key'      => $srcKey,
+        ];
+        $record['id'] = self::insertRow($record);
+        return $record;
     }
 
     /**
@@ -386,50 +518,51 @@ final class Attachment
      */
     public static function create(array $file, int $userId): array
     {
-        $s = Settings::attachments();
-        $fail = static fn (string $error): array => ['ok' => false, 'error' => $error];
-
         $err = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
         if ($err !== UPLOAD_ERR_OK) {
-            return $fail(in_array($err, [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)
+            return ['ok' => false, 'error' => in_array($err, [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)
                 ? 'Файл больше допустимого размера загрузки (ограничение PHP: upload_max_filesize / post_max_size).'
-                : 'Не удалось загрузить файл. Попробуйте ещё раз.');
+                : 'Не удалось загрузить файл. Попробуйте ещё раз.'];
         }
 
         $tmp = (string)($file['tmp_name'] ?? '');
-        if ($tmp === '' || !is_uploaded_file($tmp)) return $fail('Не удалось прочитать загруженный файл.');
-
-        $size = (int)@filesize($tmp);
-        if ($size <= 0) return $fail('Пустой файл.');
-        if ($size > $s['max_file_mb'] * 1048576) {
-            return $fail('Файл больше ' . $s['max_file_mb'] . ' МБ.');
+        if ($tmp === '' || !is_uploaded_file($tmp)) {
+            return ['ok' => false, 'error' => 'Не удалось прочитать загруженный файл.'];
         }
 
-        $name = trim((string)($file['name'] ?? ''));
-        $name = basename(str_replace('\\', '/', $name));
-        // Байтовая очистка control-символов (без /u — не даёт null на битом UTF-8)
-        // и замена невалидных UTF-8 последовательностей, чтобы имя не «схлопывалось».
-        $name = (string)preg_replace('/[\x00-\x1F\x7F]/', '', $name);
-        $name = mb_convert_encoding($name, 'UTF-8', 'UTF-8');
-        $name = mb_substr(trim($name), 0, 120);
-        if ($name === '') $name = 'file';
+        return self::ingest($tmp, (string)($file['name'] ?? ''), $userId);
+    }
 
-        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
-        if ($ext === '' || in_array($ext, self::DENIED_EXT, true)) {
-            return $fail('Этот формат файла запрещён.');
-        }
-        if (!in_array($ext, $s['extensions'], true)) {
-            return $fail('Формат «' . $ext . '» не разрешён. Доступны: ' . implode(', ', $s['extensions']) . '.');
-        }
+    /**
+     * Общая часть загрузки: проверки, переиспользование по хэшу, запись блоба.
+     * Отделена от create(), чтобы is_uploaded_file() оставался единственной
+     * точкой входа для HTTP.
+     * @return array{ok: bool, error?: string, attachment?: array}
+     */
+    private static function ingest(string $tmp, string $rawName, int $userId): array
+    {
+        $fail = static fn (string $error): array => ['ok' => false, 'error' => $error];
 
-        $drafts = self::forUser($userId);
-        if (count($drafts) >= $s['max_files']) {
-            return $fail('Достигнут лимит: не больше ' . $s['max_files'] . ' файлов.');
-        }
-        $total = $size;
-        foreach ($drafts as $d) $total += (int)$d['size'];
-        if ($total > $s['max_total_mb'] * 1048576) {
-            return $fail('Превышен суммарный размер вложений: не больше ' . $s['max_total_mb'] . ' МБ.');
+        $size  = (int)@filesize($tmp);
+        $check = self::accept($rawName, $size, $userId);
+        if (empty($check['ok'])) return $fail((string)$check['error']);
+
+        $s = $check['s']; $name = (string)$check['name']; $ext = (string)$check['ext'];
+
+        $srcHash = @hash_file('sha256', $tmp);
+        if ($srcHash === false) return $fail('Не удалось прочитать загруженный файл.');
+        $srcKey = self::srcKey($srcHash, $ext, $s);
+
+        // Такое содержимое уже есть — ссылаемся: ни GD, ни записи на диск.
+        $reuse = self::reusable(Db::rows(
+            'SELECT * FROM attachments WHERE src_key = ? AND ext = ? ORDER BY id LIMIT 5',
+            [$srcKey, $ext]
+        ));
+        if ($reuse !== null) {
+            $record = self::referenceRow($reuse, $name, $ext, $userId, $srcKey);
+            self::count(self::C_HITS);
+            self::count(self::C_SAVED, (int)$reuse['size']);
+            return ['ok' => true, 'attachment' => self::viewRow($record)];
         }
 
         $raw = @file_get_contents($tmp);
@@ -444,13 +577,23 @@ final class Attachment
             if ($info === false) return $fail('Файл «' . $name . '» не является корректным изображением.');
             $width = (int)$info[0];
             $height = (int)$info[1];
-            // Защита от decompression-bomb: лимит пикселей проверяем ДО декодирования
-            // в GD (imagecreatefromstring выделил бы width*height*4 байт памяти).
+            // Защита от decompression-bomb: лимит пикселей ДО декодирования в GD.
             if ($width * $height > self::MAX_IMAGE_PIXELS) {
                 return $fail('Разрешение изображения слишком велико (максимум ' . (int)(self::MAX_IMAGE_PIXELS / 1000000) . ' Мпикс).');
             }
             $thumbData = self::processImage($raw, $ext, $width, $height, $s);
             $size = strlen($raw);
+        }
+
+        $hash      = hash('sha256', $raw);
+        $thumbHash = $thumbData !== null ? hash('sha256', $thumbData) : '';
+
+        try {
+            Blobs::acquire($hash, $raw);
+            if ($thumbHash !== '') Blobs::acquire($thumbHash, $thumbData);
+        } catch (\Throwable $e) {
+            error_log('[Attachment] не удалось сохранить блоб ' . $hash . ': ' . $e->getMessage());
+            return $fail('Не удалось сохранить файл. Попробуйте ещё раз.');
         }
 
         $record = [
@@ -466,45 +609,83 @@ final class Attachment
             'height'       => $height,
             'thumb'        => $thumbData !== null,
             'created_at'   => time(),
+            'hash'         => $hash,
+            'thumb_hash'   => $thumbHash,
+            'src_key'      => $srcKey,
         ];
 
-        $id = Db::tx(static function () use ($record): int {
-            Db::run(
-                'INSERT INTO attachments(user_id, topic_id, post_id, scheduled_id, name, ext, size,
-                        is_image, width, height, thumb, created_at)
-                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [
-                    $record['user_id'], 0, 0, 0, $record['name'], $record['ext'], $record['size'],
-                    $record['is_image'] ? 1 : 0, $record['width'], $record['height'],
-                    $record['thumb'] ? 1 : 0, $record['created_at'],
-                ]
-            );
-            return (int)Db::pdo()->lastInsertId();
-        });
-
         try {
-            Files::put(self::fileRel($id, $ext), $raw);
-            if ($thumbData !== null) Files::put(self::fileRel($id, $ext, true), $thumbData);
+            $record['id'] = self::insertRow($record);
         } catch (\Throwable $e) {
-            // Бинарник не записался — запись не должна остаться сиротой.
-            Db::run('DELETE FROM attachments WHERE id = ?', [$id]);
-            error_log('[Attachment] не удалось сохранить файл #' . $id . ': ' . $e->getMessage());
+            // Строка не создалась — отпускаем ссылки; файл-сироту уберёт sweep.
+            Blobs::release($hash);
+            if ($thumbHash !== '') Blobs::release($thumbHash);
+            error_log('[Attachment] не удалось создать вложение: ' . $e->getMessage());
             return $fail('Не удалось сохранить файл. Попробуйте ещё раз.');
         }
 
-        $record['id'] = $id;
+        self::count(self::C_MISSES);
         return ['ok' => true, 'attachment' => self::viewRow($record)];
     }
 
     /**
-     * Привязка черновиков к опубликованному сообщению.
+     * Пробник: клиент прислал только SHA-256 исходного файла — байты не
+     * передаются. Если такое содержимое уже есть, создаётся своя ссылка.
      *
-     * Обычная публикация ($scheduledId = 0): только свои свободные черновики.
-     * Выпуск отложенной публикации ($scheduledId > 0): только файлы, закреплённые
-     * именно за этой записью планировщика (владелец не важен — список проверен
-     * при закреплении). Чужие/уже привязанные id молча пропускаются.
-     * Лимиты «на сообщение» учитывают уже привязанные файлы (повторные правки
-     * не накапливают сверх max_files / max_total_mb). Возвращает число привязанных.
+     * Приватность: без доказательства владения переиспользуем только СВОИ
+     * вложения и уже ОПУБЛИКОВАННЫЕ (post_id > 0).
+     *
+     * Лимиты пересчитываются по РЕАЛЬНОМУ размеру сохранённого файла, а не по
+     * заявленному клиентом. Промах — не ошибка: клиент отправляет файл обычно.
+     *
+     * @return array{ok:bool,miss?:bool,reused?:bool,error?:string,attachment?:array}
+     */
+    public static function probe(string $sha256, string $rawName, int $declaredSize, int $userId): array
+    {
+        $miss = static fn (): array => ['ok' => false, 'miss' => true];
+
+        if (!self::probeEnabled()) return $miss();
+
+        $sha256 = strtolower(trim($sha256));
+        if (preg_match('/^[a-f0-9]{64}$/', $sha256) !== 1) return $miss();
+
+        $check = self::accept($rawName, $declaredSize, $userId);
+        if (empty($check['ok'])) return ['ok' => false, 'miss' => false, 'error' => (string)$check['error']];
+
+        $s    = $check['s'];
+        $name = (string)$check['name'];
+        $ext  = (string)$check['ext'];
+        $srcKey = self::srcKey($sha256, $ext, $s);
+
+        $src = self::reusable(Db::rows(
+            'SELECT * FROM attachments
+              WHERE src_key = ? AND ext = ? AND (user_id = ? OR post_id > 0)
+              ORDER BY id LIMIT 5',
+            [$srcKey, $ext, $userId]
+        ));
+        if ($src === null) {
+            self::count(self::C_PROBE_MISSES);
+            return $miss();
+        }
+
+        $storedSize = (int)$src['size'];
+        if ((int)$check['count'] >= (int)$s['max_files']
+            || (int)$check['total'] + $storedSize > (int)$s['max_total_mb'] * 1048576) {
+            self::count(self::C_PROBE_MISSES);
+            return $miss();
+        }
+
+        $record = self::referenceRow($src, $name, $ext, $userId, $srcKey);
+        self::count(self::C_PROBE_HITS);
+        self::count(self::C_SAVED, $storedSize);
+        self::count(self::C_SAVED_UP, $declaredSize);
+
+        return ['ok' => true, 'reused' => true, 'attachment' => self::viewRow($record)];
+    }
+
+    /**
+     * Привязка черновиков к опубликованному сообщению.
+     * Лимиты «на сообщение» учитывают уже привязанные файлы.
      */
     public static function bind(array $ids, int $userId, int $topicId, int $postId, int $scheduledId = 0): int
     {
@@ -551,10 +732,7 @@ final class Attachment
         return $n;
     }
 
-    /**
-     * Закрепление своих свободных черновиков за отложенной публикацией.
-     * Лимиты «на публикацию» учитывают уже закреплённые файлы.
-     */
+    /** Закрепление своих свободных черновиков за отложенной публикацией. */
     public static function reserve(array $ids, int $userId, int $scheduledId): int
     {
         $ids = array_values(array_unique(array_map('intval', $ids)));
@@ -587,11 +765,7 @@ final class Attachment
         });
     }
 
-    /**
-     * Синхронизация списка файлов отложенной публикации с формой: новые свои
-     * черновики закрепляются, убранные из списка — удаляются. Вызывается при
-     * создании и правке отложенной публикации.
-     */
+    /** Синхронизация списка файлов отложенной публикации с формой. */
     public static function syncScheduled(array $ids, int $userId, int $scheduledId): void
     {
         if ($scheduledId <= 0) return;
@@ -602,22 +776,25 @@ final class Attachment
         self::reserve($ids, $userId, $scheduledId);
     }
 
-    /** Удаление вложения: бинарники и строка таблицы. */
+    /**
+     * Удаление вложения: строка снимается первой, затем отпускаются ссылки.
+     * Физически файл удаляется только если ссылок больше нет.
+     */
     public static function remove(int $id): ?array
     {
         $a = self::find($id);
         if ($a === null) return null;
 
-        Files::deleteFile(self::fileRel($id, (string)$a['ext']));
-        if (!empty($a['thumb'])) Files::deleteFile(self::fileRel($id, (string)$a['ext'], true));
-
         Db::run('DELETE FROM attachments WHERE id = ?', [$id]);
+
+        Blobs::release((string)$a['hash']);
+        if ((string)$a['thumb_hash'] !== '') Blobs::release((string)$a['thumb_hash']);
+
         if ((int)$a['post_id'] > 0) self::bumpTopic((int)$a['topic_id']);
         self::forget((int)$a['topic_id']);
         return $a;
     }
 
-    /** Окончательная очистка вложений сообщения (без корзины). */
     public static function deleteForPost(int $topicId, int $postId): int
     {
         $n = 0;
@@ -627,7 +804,6 @@ final class Attachment
         return $n;
     }
 
-    /** Очистка вложений темы (удаление темы необратимо). */
     public static function deleteForTopic(int $topicId): int
     {
         $n = 0;
@@ -637,7 +813,6 @@ final class Attachment
         return $n;
     }
 
-    /** Удаление файлов, закреплённых за отложенной публикацией (отмена/удаление записи). */
     public static function deleteForScheduled(int $scheduledId): int
     {
         $n = 0;
@@ -648,11 +823,10 @@ final class Attachment
     }
 
     /**
-     * Мягкое удаление сообщения: бинарники уезжают в каталог корзины сообщения,
-     * строки таблицы удаляются. Манифест attachments.json хранит полные записи
-     * для восстановления. Окончательная уборка корзины (Files::gcTrash) удаляет
-     * каталог вместе с файлами — отдельно чистить нечего.
-     * Вызывается под блокировкой темы из Post::moveToTrash().
+     * Мягкое удаление сообщения: бинарники уезжают в каталог корзины, строки
+     * удаляются. Общий блоб не переносится, а КОПИРУЕТСЯ — живые ссылки обязаны
+     * остаться рабочими. Манифест — обычные строки вложений: путь блоба
+     * выводится из хэша, поэтому формат манифеста не расширялся.
      */
     public static function moveToTrash(int $topicId, int $postId, string $trashRel): int
     {
@@ -660,15 +834,21 @@ final class Attachment
         if ($items === []) return 0;
 
         Files::ensureDir(STORAGE_PATH . '/' . $trashRel . '/attachments');
+
         foreach ($items as $a) {
-            $id = (int)$a['id'];
+            $id  = (int)$a['id'];
             $ext = (string)$a['ext'];
-            Files::rename(self::fileRel($id, $ext), $trashRel . '/attachments/' . $id . '.' . $ext);
-            if (!empty($a['thumb'])) {
-                Files::rename(self::fileRel($id, $ext, true), $trashRel . '/attachments/' . $id . '_thumb.' . $ext);
-            }
+
+            // Ссылка снимается до решения о судьбе файла — иначе счётчик
+            // ссылок учёл бы саму удаляемую строку.
             Db::run('DELETE FROM attachments WHERE id = ?', [$id]);
+
+            Blobs::toTrash((string)$a['hash'], $trashRel . '/attachments/' . $id . '.' . $ext);
+            if ((string)$a['thumb_hash'] !== '') {
+                Blobs::toTrash((string)$a['thumb_hash'], $trashRel . '/attachments/' . $id . '_thumb.' . $ext);
+            }
         }
+
         Files::put($trashRel . '/attachments.json', json_encode($items, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         self::bumpTopic($topicId);
         self::forget($topicId);
@@ -676,10 +856,12 @@ final class Attachment
     }
 
     /**
-     * Восстановление вложений из корзины сообщения: бинарники возвращаются на
-     * место, строки воссоздаются из манифеста с прежними id (ссылки в тексте и
-     * снапшоты ревизий остаются валидными).
-     * Вызывается под блокировкой темы из Post::restore() до удаления каталога.
+     * Восстановление вложений из корзины: строки воссоздаются с прежними id
+     * (ссылки в тексте и снапшоты ревизий остаются валидными). Если такое
+     * содержимое уже снова живое — ссылка идёт на существующий файл, копия
+     * корзины удаляется.
+     * Каждый файл — под своим замком блоба и в своей транзакции (порядок
+     * «замок → транзакция», иначе взаимная блокировка с параллельной загрузкой).
      */
     public static function restoreFromTrash(string $trashRel, int $topicId, int $postId): int
     {
@@ -688,33 +870,38 @@ final class Attachment
         $items = json_decode($raw, true);
         if (!is_array($items)) return 0;
 
-        $n = Db::tx(static function () use ($items, $trashRel, $topicId, $postId): int {
-            $n = 0;
-            foreach ($items as $a) {
-                if (!is_array($a) || !isset($a['id'])) continue;
-                $id = (int)$a['id'];
-                $ext = (string)($a['ext'] ?? '');
-                Files::rename($trashRel . '/attachments/' . $id . '.' . $ext, self::fileRel($id, $ext));
-                if (!empty($a['thumb'])) {
-                    Files::rename($trashRel . '/attachments/' . $id . '_thumb.' . $ext, self::fileRel($id, $ext, true));
-                }
-                Db::run(
-                    'INSERT OR REPLACE INTO attachments(id, user_id, topic_id, post_id, scheduled_id, name, ext,
-                            size, is_image, width, height, thumb, created_at)
-                     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [
-                        $id, (int)($a['user_id'] ?? 0), $topicId, $postId, 0,
-                        (string)($a['name'] ?? ''), $ext, (int)($a['size'] ?? 0),
-                        !empty($a['is_image']) ? 1 : 0, (int)($a['width'] ?? 0), (int)($a['height'] ?? 0),
-                        !empty($a['thumb']) ? 1 : 0, (int)($a['created_at'] ?? time()),
-                    ]
-                );
-                $n++;
-            }
-            if ($n > 0) self::bumpTopic($topicId);
-            return $n;
-        });
+        $n = 0;
+        foreach ($items as $a) {
+            if (!is_array($a) || !isset($a['id'], $a['hash'])) continue;
+            $id  = (int)$a['id'];
+            $ext = (string)($a['ext'] ?? '');
+            $hash      = (string)$a['hash'];
+            $thumbHash = (string)($a['thumb_hash'] ?? '');
 
+            Blobs::attachFrom($hash, $trashRel . '/attachments/' . $id . '.' . $ext);
+
+            // Строка возвращается сразу: она держит ссылку и на миниатюру,
+            // поэтому параллельная уборка не успеет счесть блоб сиротой.
+            Db::run(
+                'INSERT OR REPLACE INTO attachments(id, user_id, topic_id, post_id, scheduled_id, name, ext,
+                        size, is_image, width, height, thumb, created_at, hash, thumb_hash, src_key)
+                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    $id, (int)($a['user_id'] ?? 0), $topicId, $postId, 0,
+                    (string)($a['name'] ?? ''), $ext, (int)($a['size'] ?? 0),
+                    !empty($a['is_image']) ? 1 : 0, (int)($a['width'] ?? 0), (int)($a['height'] ?? 0),
+                    !empty($a['thumb']) ? 1 : 0, (int)($a['created_at'] ?? time()),
+                    $hash, $thumbHash, (string)($a['src_key'] ?? ''),
+                ]
+            );
+
+            if ($thumbHash !== '') {
+                Blobs::attachFrom($thumbHash, $trashRel . '/attachments/' . $id . '_thumb.' . $ext);
+            }
+            $n++;
+        }
+
+        if ($n > 0) self::bumpTopic($topicId);
         self::forget($topicId);
         return $n;
     }
@@ -729,15 +916,9 @@ final class Attachment
     }
 
     /**
-     * Плановая уборка вложений (bin/cron.php, группа «Обслуживание»).
-     * Покадровый обход строк таблицы attachments: курсор в meta + бюджет времени,
-     * как в остальных инкрементальных GC:
-     *  - осиротевшие привязки (post_id > 0, сообщение исчезло без корзины);
-     *  - осиротевшие закрепления (scheduled_id > 0, запись планировщика исчезла
-     *    или уже не pending);
-     *  - устаревшие свободные черновики (старше DRAFT_TTL).
-     * Закреплённые за ожидающей публикацией и живые привязанные файлы не трогаются.
-     * Бинарники удалённых сообщений лежат в trash/ и убираются Files::gcTrash.
+     * Плановая уборка вложений: осиротевшие привязки и закрепления, устаревшие
+     * свободные черновики. Курсор в meta + бюджет времени. Обслуживание
+     * хранилища — отдельная cron-группа 'dedup' (dedupGc).
      */
     public static function gc(bool $force = false): int
     {
@@ -751,10 +932,7 @@ final class Attachment
         $last = $cursor;
 
         while (true) {
-            $rows = Db::rows(
-                'SELECT * FROM attachments WHERE id > ? ORDER BY id LIMIT 50',
-                [$last]
-            );
+            $rows = Db::rows('SELECT * FROM attachments WHERE id > ? ORDER BY id LIMIT 50', [$last]);
             if ($rows === []) break;
 
             foreach ($rows as $row) {
@@ -789,14 +967,105 @@ final class Attachment
         } else {
             Db::metaSet(self::GC_CURSOR, (string)$last);
         }
+
         return $removed;
+    }
+
+    /**
+     * Обслуживание хранилища — cron-группа 'dedup': уборка блобов-сирот и
+     * сверка реестра с диском. Возвращает число удалённых объектов.
+     */
+    public static function dedupGc(bool $force = false): int
+    {
+        $removed = 0;
+        try {
+            $removed = Blobs::sweep($force ? 0.5 : 0.1);
+        } catch (\Throwable $e) {
+            error_log('[Attachment] уборка блобов: ' . $e->getMessage());
+        }
+        self::dedupAudit($force ? 1000 : 200);
+        return $removed;
+    }
+
+    /**
+     * Сверка реестра блобов с диском (наблюдаемость): бюджетный проход курсором,
+     * накопительный итог цикла в meta. Расхождение — сигнал о потере файлов
+     * (диск, ручное вмешательство, неполное восстановление бэкапа).
+     * @return array{checked:int,missing:int,done:bool,at:int}
+     */
+    public static function dedupAudit(int $limit = 200): array
+    {
+        $limit  = max(1, $limit);
+        $cursor = (string)(Db::metaGet(self::AUDIT_CURSOR) ?? '');
+
+        $acc = ['checked' => 0, 'missing' => 0, 'done' => false, 'at' => 0];
+        if ($cursor !== '') {
+            $prev = json_decode((string)(Db::metaGet(self::AUDIT_META) ?? ''), true);
+            if (is_array($prev)) $acc = array_merge($acc, $prev);
+        }
+
+        $rows = Db::rows(
+            'SELECT hash FROM attachment_blobs WHERE hash > ? ORDER BY hash LIMIT ' . $limit,
+            [$cursor]
+        );
+        foreach ($rows as $r) {
+            $hash   = (string)$r['hash'];
+            $cursor = $hash;
+            $acc['checked']++;
+            $file = Files::path(Blobs::rel($hash));
+            clearstatcache(true, $file);
+            if (!is_file($file)) $acc['missing']++;
+        }
+
+        $done = count($rows) < $limit;
+        if ($done) {
+            Db::run('DELETE FROM meta WHERE key = ?', [self::AUDIT_CURSOR]);
+        } else {
+            Db::metaSet(self::AUDIT_CURSOR, $cursor);
+        }
+
+        $acc['done'] = $done;
+        $acc['at']   = time();
+        Db::metaSet(self::AUDIT_META, json_encode($acc, JSON_UNESCAPED_UNICODE));
+
+        if ($done && $acc['missing'] > 0) {
+            error_log('[Attachment] реестр блобов расходится с диском: отсутствует файлов — ' . $acc['missing']);
+        }
+        return $acc;
+    }
+
+    /**
+     * Сводка хранилища для админки: ссылки/уникальные файлы, занятое место,
+     * экономия диска и трафика, попадания/промахи, итог сверки с диском.
+     * Оценка приблизительная: size строки — основной файл, реестр учитывает
+     * и миниатюры.
+     */
+    public static function dedupStats(): array
+    {
+        $logical  = (int)(Db::scalar('SELECT COALESCE(SUM(size), 0) FROM attachments') ?? 0);
+        $physical = (int)(Db::scalar('SELECT COALESCE(SUM(size), 0) FROM attachment_blobs') ?? 0);
+        $audit = json_decode((string)(Db::metaGet(self::AUDIT_META) ?? ''), true);
+
+        return [
+            'probe_enabled'      => self::probeEnabled(),
+            'attachments'        => (int)(Db::scalar('SELECT COUNT(*) FROM attachments') ?? 0),
+            'blobs'              => (int)(Db::scalar('SELECT COUNT(*) FROM attachment_blobs') ?? 0),
+            'logical_bytes'      => $logical,
+            'physical_bytes'     => $physical,
+            'saved_bytes'        => max(0, $logical - $physical),
+            'hits'               => self::counter(self::C_HITS),
+            'misses'             => self::counter(self::C_MISSES),
+            'probe_hits'         => self::counter(self::C_PROBE_HITS),
+            'probe_misses'       => self::counter(self::C_PROBE_MISSES),
+            'reused_bytes'       => self::counter(self::C_SAVED),
+            'saved_upload_bytes' => self::counter(self::C_SAVED_UP),
+            'audit'              => is_array($audit) ? $audit : ['checked' => 0, 'missing' => 0, 'done' => false, 'at' => 0],
+        ];
     }
 
     /**
      * Обработка изображения: уменьшение до рамки resize_* (если больше
      * image_max_*) и миниатюра-кроп thumb_*. Без GD оригинал сохраняется как есть.
-     * $raw/$width/$height обновляются при успешном уменьшении; возвращается
-     * бинарник миниатюры или null.
      */
     private static function processImage(string &$raw, string $ext, int &$width, int &$height, array $s): ?string
     {
@@ -830,7 +1099,6 @@ final class Attachment
                 $th = (int)$s['thumb_height'];
                 $dst = imagecreatetruecolor($tw, $th);
                 self::prepareCanvas($dst, $ext);
-                // Центральный кроп: миниатюра ровно thumb_width × thumb_height.
                 $scale = max($tw / $width, $th / $height);
                 $sw = max(1, (int)round($tw / $scale));
                 $sh = max(1, (int)round($th / $scale));
