@@ -19,7 +19,9 @@ namespace App\Core;
  * v10 (этап 3C-3): post_revisions (история правок) и render_cache (Markdown → HTML).
  * v11 (этап 3D): polls, poll_votes, poll_snapshots — опросы и история голосов.
  * v12 (этап 3E): scheduled — отложенные публикации (запись + индекс в одной таблице).
- * v13 (этап 4A): attachments — метаданные вложений (бинарники остаются файлами).
+ * v13 (этап 4A): attachments — метаданные вложений и реестр блобов attachment_blobs:
+ * бинарники контент-адресуемые (один файл на уникальное содержимое), строка
+ * вложения — ссылка по hash/thumb_hash; src_key — сигнатура исходных байтов.
  * v14 (этап 4B-1): trash_posts — корзина сообщений (тело + снапшот метаданных).
  * v15 (этап 4B-2): trash_topics — корзина тем (тела сообщений удалённой темы).
  * v16 (этап 5A): reports — жалобы вместо журнала reports.jsonl.
@@ -366,10 +368,18 @@ final class Db
             'CREATE INDEX IF NOT EXISTS idx_scheduled_topic ON scheduled(target_topic_id, status)',
         ],
         13 => [
-            // Вложения (этап 4A): запись attachments/{id}.json и журналы-индексы
-            // (drafts_{user}, post_{t}_{p}, topic_{t}, scheduled_{id}) слиты в одну
-            // таблицу; списки — запросы по индексам. Бинарники остаются файлами
-            // attachments/files/{id}.{ext} (+ {id}_thumb) — решение про BLOB отменено.
+            // Вложения (этап 4A): метаданные в таблице attachments, списки — запросы
+            // по индексам. Бинарники контент-адресуемые: один физический файл на
+            // уникальное содержимое, путь выводится из хэша
+            // (attachments/files/{xx}/{hash}.bin), строка вложения — ссылка.
+            //   hash       — SHA-256 байтов в хранилище (после обработки GD);
+            //   thumb_hash — SHA-256 миниатюры ('' — миниатюры нет);
+            //   src_key    — SHA-256 исходных байтов + ext + профиль настроек
+            //                изображений: повторная загрузка пропускает GD и
+            //                запись, а пробник обходится без передачи байтов.
+            // Реестр attachment_blobs — каталог блобов (размер + момент создания):
+            // дешёвая сводка и уборка сирот. Ссылок считаем запросом по attachments,
+            // поэтому счётчик в реестре не хранится и не может разойтись.
             'CREATE TABLE IF NOT EXISTS attachments (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -383,13 +393,25 @@ final class Db
                 width INTEGER NOT NULL DEFAULT 0,
                 height INTEGER NOT NULL DEFAULT 0,
                 thumb INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                hash TEXT NOT NULL DEFAULT \'\',
+                thumb_hash TEXT NOT NULL DEFAULT \'\',
+                src_key TEXT NOT NULL DEFAULT \'\'
             )',
             'CREATE INDEX IF NOT EXISTS idx_att_post ON attachments(topic_id, post_id, id)',
             'CREATE INDEX IF NOT EXISTS idx_att_topic ON attachments(topic_id, id)',
             'CREATE INDEX IF NOT EXISTS idx_att_drafts ON attachments(user_id, post_id, scheduled_id, id)',
             'CREATE INDEX IF NOT EXISTS idx_att_scheduled ON attachments(scheduled_id, post_id, id)',
             'CREATE INDEX IF NOT EXISTS idx_att_created ON attachments(created_at)',
+            'CREATE TABLE IF NOT EXISTS attachment_blobs (
+                hash TEXT PRIMARY KEY,
+                size INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )',
+            'CREATE INDEX IF NOT EXISTS idx_att_blobs_created ON attachment_blobs(created_at)',
+            'CREATE INDEX IF NOT EXISTS idx_att_hash ON attachments(hash)',
+            'CREATE INDEX IF NOT EXISTS idx_att_thumb_hash ON attachments(thumb_hash)',
+            'CREATE INDEX IF NOT EXISTS idx_att_src ON attachments(src_key, id)',
         ],
         14 => [
             // Корзина сообщений (этап 4B-1) вместо trash/post_{t}_{p}/body.md,

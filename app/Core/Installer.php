@@ -28,8 +28,9 @@ use App\Models\User;
  * polls/*.json и revisions/poll_{id}/ под маркером polls_imported.
  * Этап 3E: отложенные публикации в SQLite (scheduled); разовый импорт
  * scheduled/*.json и индекса под маркером scheduled_imported.
- * Этап 4A: метаданные вложений в SQLite (attachments); разовый импорт
- * attachments/*.json и журналов под маркером attachments_imported.
+ * Этап 4A: метаданные вложений в SQLite (attachments). Файлового legacy у
+ * вложений нет: бинарники контент-адресуемые (один файл на SHA-256), поэтому
+ * импортёр вложений не нужен — таблица наполняется загрузкой файлов.
  * Этап 4B: корзина в SQLite (trash_posts/trash_topics); разовый импорт файловой
  * корзины под маркером trash_imported (бинарники вложений остаются на месте).
  * Этап 5A: жалобы в SQLite (reports); разовый импорт журнала reports.jsonl
@@ -52,7 +53,8 @@ final class Installer
      * 12: ревизии в SQLite (этап 3C-3) — история правок перенесена в post_revisions.
      * 13: опросы в SQLite (этап 3D) — определения, голоса и снапшоты перенесены.
      * 14: отложенные публикации в SQLite (этап 3E) — записи и индекс перенесены.
-     * 15: вложения в SQLite (этап 4A) — метаданные перенесены, бинарники файлами.
+     * 15: вложения в SQLite (этап 4A) — метаданные в таблице, бинарники
+     * контент-адресуемые (attachments/files/{xx}/{hash}.bin).
      * 16: корзина в SQLite (этап 4B) — записи и тела удалённых тем перенесены.
      * 17: жалобы в SQLite (этап 5A) — журнал жалоб перенесён в таблицу reports.
      * 18: агрегаты в SQLite (этап 5C) — счётчики разделов, лента и топ авторов.
@@ -115,7 +117,6 @@ final class Installer
             self::importLegacyRevisions();
             self::importLegacyPolls();
             self::importLegacyScheduled();
-            self::importLegacyAttachments();
             self::importLegacyTrash();
             self::importLegacyReports();
             self::importLegacyStats();
@@ -659,56 +660,6 @@ final class Installer
 
             if ($imported > 0) Db::bumpVersion('scheduled');
             Db::metaSet('scheduled_imported', date('c'));
-        });
-    }
-
-    /**
-     * Разовый импорт метаданных вложений в таблицу attachments (этап 4A).
-     * Запись attachments/{id}.json — источник истины (в ней уже есть topic_id,
-     * post_id, scheduled_id); журналы-индексы дают только состав, поэтому
-     * достаточно перенести записи. Бинарники attachments/files/* не трогаются.
-     * Id сохраняются: на них ссылаются ссылки в текстах и снапшоты ревизий.
-     */
-    private static function importLegacyAttachments(): void
-    {
-        if (Db::metaGet('attachments_imported') !== null) return;
-
-        Db::tx(static function (): void {
-            if (Db::metaGet('attachments_imported') !== null) return;
-
-            $imported = 0;
-            foreach (glob(STORAGE_PATH . '/attachments/*.json') ?: [] as $file) {
-                $name = basename($file, '.json');
-                if ($name === 'meta') continue;
-                $id = (int)$name;
-                if ($id <= 0) continue;
-                $a = Legacy::recordGet('attachments', $id);
-                if (!$a) continue;
-
-                $imported += Db::run(
-                    'INSERT OR IGNORE INTO attachments(id, user_id, topic_id, post_id, scheduled_id, name, ext,
-                            size, is_image, width, height, thumb, created_at)
-                     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [
-                        $id, (int)($a['user_id'] ?? 0), (int)($a['topic_id'] ?? 0), (int)($a['post_id'] ?? 0),
-                        (int)($a['scheduled_id'] ?? 0), (string)($a['name'] ?? ''), (string)($a['ext'] ?? ''),
-                        (int)($a['size'] ?? 0), !empty($a['is_image']) ? 1 : 0,
-                        (int)($a['width'] ?? 0), (int)($a['height'] ?? 0), !empty($a['thumb']) ? 1 : 0,
-                        (int)($a['created_at'] ?? time()),
-                    ]
-                );
-                self::preserveLegacy($file);
-            }
-
-            // Журналы-индексы и счётчик id больше не нужны.
-            foreach (glob(STORAGE_PATH . '/attachments/*.jsonl') ?: [] as $journal) {
-                self::preserveLegacy($journal);
-            }
-            $meta = STORAGE_PATH . '/attachments/meta.json';
-            if (is_file($meta)) self::preserveLegacy($meta);
-
-            if ($imported > 0) Db::bumpVersion('topics:live');
-            Db::metaSet('attachments_imported', date('c'));
         });
     }
 

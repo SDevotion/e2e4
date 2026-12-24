@@ -41,11 +41,17 @@ use App\Models\User;
  * v6.3 (perf, F14): операционная гигиена — мёртвые задачи очереди по сроку
  * хранения, протухшие advisory-локи и истёкшие токены активации/сброса. Всё это
  * восстановимо/неusable по истечении срока, поэтому удаление безопасно.
+ *
+ * Дедупликация вложений вынесена в отдельную группу 'dedup': backfill старых
+ * файлов, уборка блобов-сирот и сверка реестра с диском — работа с диском, её
+ * не стоит смешивать с уборкой корзин и бэкапом. Счётчики группы стандартные
+ * (processed/purged/failed), поэтому диспетчер показывает её без правок шаблона.
  */
 final class Cron
 {
     private const TICK_SECONDS = 30;
     private const MAINTENANCE_SECONDS = 900;
+    private const DEDUP_SECONDS = 900;
     private const QUEUE_BATCH = 20;
     private const MAX_BATCHES = 10;
     private const WORKER_LOCK_TTL = 600;
@@ -57,6 +63,7 @@ final class Cron
     public const JOBS = [
         'queue'       => ['label' => 'Очередь и отложенные публикации', 'interval' => self::TICK_SECONDS],
         'maintenance' => ['label' => 'Обслуживание хранилища', 'interval' => self::MAINTENANCE_SECONDS],
+        'dedup'       => ['label' => 'Дедупликация вложений', 'interval' => self::DEDUP_SECONDS],
     ];
 
     /** Выполнить все созревшие группы (CLI/тесты). Веб-запросы это не вызывают. */
@@ -147,7 +154,9 @@ final class Cron
 
     private static function lockTtl(string $job): int
     {
-        return $job === 'maintenance' ? 1800 : 300;
+        if ($job === 'maintenance') return 1800;
+        if ($job === 'dedup') return 600;
+        return 300;
     }
 
     private static function budgetSeconds(): float
@@ -163,7 +172,11 @@ final class Cron
         $result  = [];
         $err     = '';
         try {
-            $result = $job === 'queue' ? self::runQueue() : self::runMaintenance($force);
+            $result = match ($job) {
+                'queue' => self::runQueue(),
+                'dedup' => self::runDedup(),
+                default => self::runMaintenance($force),
+            };
         } catch (\Throwable $e) {
             $err = $e->getMessage();
             error_log('[Cron] ' . $job . ': ' . $err);
@@ -256,6 +269,49 @@ final class Cron
             default:
                 throw new \RuntimeException('Неизвестный тип задачи: ' . $type);
         }
+    }
+
+    /**
+     * Дедупликация вложений: backfill старых файлов, уборка блобов-сирот и
+     * сверка реестра с диском. Работа идёт своим курсором и с бюджетом внутри
+     * Attachment::dedupGc(), поэтому группа не блокирует планировщик надолго.
+     * Расхождение реестра с диском — не «уборка», а сигнал: пишем в лог
+     * модерации, чтобы администратор увидел потерю файлов.
+     *
+     * @return array{processed: int, purged: int, failed: int}
+     */
+    private static function runDedup(): array
+    {
+        $result = ['processed' => 0, 'purged' => 0, 'failed' => 0];
+
+        try {
+            $result['purged'] = Attachment::dedupGc(true);
+        } catch (\Throwable $e) {
+            $result['failed']++;
+            error_log('[Cron] dedup gc: ' . $e->getMessage());
+        }
+
+        try {
+            $stats = Attachment::dedupStats();
+            $audit = is_array($stats['audit'] ?? null) ? $stats['audit'] : [];
+            $result['processed'] = (int)($audit['checked'] ?? 0);
+            $missing = (int)($audit['missing'] ?? 0);
+            if ($missing > 0 && !empty($audit['done'])) {
+                ModerationLog::add(
+                    'storage.dedup',
+                    ModerationLog::SYSTEM_ID,
+                    '',
+                    'Дедупликация вложений: ' . $missing . ' записей хранилища ссылаются на отсутствующие файлы — проверьте storage и резервные копии',
+                    0,
+                    ['missing' => $missing, 'checked' => (int)($audit['checked'] ?? 0)]
+                );
+            }
+        } catch (\Throwable $e) {
+            $result['failed']++;
+            error_log('[Cron] dedup stats: ' . $e->getMessage());
+        }
+
+        return $result;
     }
 
     /** @return array{purged: int} */
