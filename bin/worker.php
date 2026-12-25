@@ -12,7 +12,7 @@ declare(strict_types=1);
  * Перед очередью воркер публикует отложенные темы, чьё время наступило
  * (ScheduledTopic::publishDue) — точность расписания при cron раз в минуту.
  *
- * Типы задач: user.purge, topic.purge, log.compact, mail.send.
+ * Типы задач: user.purge, topic.purge, mail.send.
  * mail.send резолвит SMTP-настройки из settings (в очереди секретов нет).
  */
 
@@ -38,7 +38,6 @@ spl_autoload_register(static function (string $class): void {
     }
 });
 
-use App\Core\Legacy;
 use App\Core\Lock;
 use App\Core\Mailer;
 use App\Core\Queue;
@@ -99,9 +98,6 @@ try {
                         break;
                     case 'topic.purge':
                         Topic::purgeTrash($payload);
-                        break;
-                    case 'log.compact':
-                        Legacy::compactLog((string)($payload['name'] ?? ''));
                         break;
                     case 'mail.send':
                         $r = Mailer::sendNow(
