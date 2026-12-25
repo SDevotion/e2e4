@@ -67,6 +67,11 @@ try {
                     <input id="auth-login-password" type="password" name="password" placeholder="Пароль"
                            required autocomplete="current-password" class="w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white">
                 </div>
+
+                <label class="flex items-center gap-2 text-xs/5 text-black/75 cursor-pointer select-none">
+                    <input type="checkbox" name="remember" value="1" class="h-4 w-4 rounded border-zinc-300 text-yellow-500 focus:ring-violet-200">
+                    Запомнить меня на этом устройстве
+                </label>
             </div>
 
             <div class="flex flex-col gap-3 p-4 border-t border-zinc-200 bg-zinc-50">
