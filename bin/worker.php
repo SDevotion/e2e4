@@ -4,8 +4,9 @@ declare(strict_types=1);
 /**
  * Воркер фоновых задач (очередь в SQLite).
  * Запуск: php bin/worker.php   (полноценный cron, каждую минуту).
- * Конкурентные запуски исключаются advisory-локом 'worker' в таблице locks
- * (его же берёт Cron::runQueue при ручном запуске группы из админки).
+ * Конкурентные запуски исключаются замком 'worker' единого фасада Lock (flock):
+ * файл locks/worker.lock, его же берёт Cron::runQueue при ручном запуске группы
+ * из админки. Ядро освобождает замок при падении процесса — TTL не нужен.
  * Обработчики идемпотентны; при сбое задача повторяется до Queue::MAX_ATTEMPTS.
  *
  * Перед очередью воркер публикует отложенные темы, чьё время наступило
@@ -30,7 +31,6 @@ date_default_timezone_set('Europe/Moscow');
 mb_internal_encoding('UTF-8');
 
 require APP_PATH . '/helpers.php';
-
 spl_autoload_register(static function (string $class): void {
     if (str_starts_with($class, 'App\\')) {
         $file = APP_PATH . '/' . str_replace('\\', '/', substr($class, 4)) . '.php';
@@ -38,17 +38,26 @@ spl_autoload_register(static function (string $class): void {
     }
 });
 
-use App\Core\Db;
 use App\Core\Legacy;
+use App\Core\Lock;
 use App\Core\Mailer;
 use App\Core\Queue;
 use App\Models\ScheduledTopic;
 use App\Models\Topic;
 use App\Models\User;
 
-// Единственный воркер одновременно (advisory-лок с TTL).
-if (!Db::lock('worker', 600)) {
-    echo "worker: уже запущен, пропуск\n";
+// Единственный воркер одновременно (try-lock, без ожидания).
+$workerLock    = Lock::jobFile('worker');
+$releaseWorker = Lock::guard($workerLock, 0.0, Lock::POLL_US, 'worker');
+if ($releaseWorker === null) {
+    // Различаем «уже запущен» и «замок недоступен»: второе — проблема прав,
+    // о ней нужно сказать, а не выдавать за работающего соседа.
+    if (Lock::isHeld($workerLock)) {
+        echo "worker: уже запущен, пропуск\n";
+    } else {
+        error_log('[worker] не удалось взять замок воркера — проверьте права на storage/locks');
+        echo "worker: замок недоступен, пропуск\n";
+    }
     exit(0);
 }
 
@@ -69,6 +78,7 @@ try {
 
     $maxBatches = 50;
     $attempted = [];
+
     for ($batch = 0; $batch < $maxBatches; $batch++) {
         // Уже обработанную в этом проходе задачу повторно не берём.
         $tasks = [];
@@ -115,7 +125,7 @@ try {
         }
     }
 } finally {
-    Db::unlock('worker');
+    $releaseWorker();
 }
 
 echo "worker: processed={$processed} failed={$failed}\n";
