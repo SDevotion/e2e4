@@ -23,7 +23,7 @@ use App\Models\User;
  *
  * stats() — только запускавшиеся группы (runs>0): строка-маркер last_run,
  * созданная для пропуска группы, в статистику не попадает (как прежний
- * отдельный cron/stats.json не содержал «пропущенных» групп).
+ * отдельный cron/stats.json не содержал «пропущенных групп»).
  *
  * v6 (perf): в обслуживание добавлены уборки, которые раньше случайно
  * срабатывали внутри пользовательского запроса: кэш рендера (сироты + давние
@@ -277,9 +277,6 @@ final class Cron
                 break;
             case 'topic.purge':
                 Topic::purgeTrash($payload);
-                break;
-            case 'log.compact':
-                Legacy::compactLog((string)($payload['name'] ?? ''));
                 break;
             case 'mail.send':
                 $r = Mailer::sendNow(

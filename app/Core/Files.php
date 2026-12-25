@@ -7,10 +7,9 @@ namespace App\Core;
  * Файловые примитивы для бинарников (этап 5E-1).
  *
  * Данные форума живут в SQLite; файлами остаются только бинарники вложений
- * (attachments/files/{xx}/{hash}.bin + миниатюры) и их корзина (trash/post_{t}_{p}/).
- * Этот класс — узкий I/O-слой для них: атомарная запись tmp+rename с проверкой
- * результата ввода-вывода, валидация путей, O(1)-перемещение и рекурсивное
- * удаление каталога.
+ * (attachments/files/{xx}/{hash}.bin + миниатюры). Этот класс — узкий I/O-слой
+ * для них: атомарная запись tmp+rename с проверкой результата ввода-вывода,
+ * валидация путей, O(1)-перемещение и рекурсивное удаление каталога.
  *
  * Блокировки: механика захвата живёт в App\Core\Lock — едином фасаде flock для
  * Files и HttpCache. Здесь остаётся только ПОЛИТИКА ПУТЕЙ: правило «пул или
@@ -222,36 +221,22 @@ final class Files
 
     /**
      * Файл блокируется из пула (256), а не сайдкаром? Пул — для массовых leaf:
-     * бинарники вложений (attachments/files/), .md/.html, а также legacy-пути
-     * reads/views/ratelimit, users/{id}, posts/meta_{id}, журналы posts/ и
-     * attachments/ — их блокировки всегда внутренние (захватываются под
-     * блокировкой сущности либо автономно и не держатся при захвате других)
-     * → коллизии пула не создают циклов ожидания. Внешние мьютексы сущностей
-     * (topics/{id}.json, scheduled/{id}.json) остаются сайдкарами: они держатся
-     * при захвате других блокировок, и порядок блокировок должен различать
-     * сущности. Legacy-ветки правила сохранены для совместимости путей замков
-     * при импорте старых установок и задаче log.compact.
+     * бинарники вложений (attachments/files/) и .md/.html. Их блокировки всегда
+     * внутренние (захватываются под блокировкой сущности либо автономно и не
+     * держатся при захвате других) → коллизии пула не создают циклов ожидания.
+     * Внешние мьютексы сущностей (topics/{id}.json, scheduled/{id}.json) остаются
+     * сайдкарами: они держатся при захвате других блокировок, и порядок
+     * блокировок должен различать сущности.
      */
     public static function isPooledLock(string $file): bool
     {
-        if (str_ends_with($file, '.md') || str_ends_with($file, '.html')
-            || str_starts_with($file, STORAGE_PATH . '/cache/')) {
+        if (str_ends_with($file, '.md') || str_ends_with($file, '.html')) {
             return true;
         }
         $root = STORAGE_PATH . '/';
         if (!str_starts_with($file, $root)) return false;
         $rel = substr($file, strlen($root));
-        if (str_starts_with($rel, 'reads/') || str_starts_with($rel, 'views/') || str_starts_with($rel, 'ratelimit/')) {
-            return true;
-        }
-        if (preg_match('#^users/\d+\.json$#', $rel) === 1) return true;
-        if (preg_match('#^posts/meta_\d+\.json$#', $rel) === 1) return true;
-        if (preg_match('#^posts/topic_\d+\.jsonl$#', $rel) === 1) return true;
-        if (preg_match('#^posts/bodies_\d+(_\d+)?\.jsonl$#', $rel) === 1) return true;
-        if (preg_match('#^attachments/\d+\.json$#', $rel) === 1) return true;
-        if (preg_match('#^attachments/(drafts_\d+|post_\d+_\d+|topic_\d+|scheduled_\d+)\.jsonl$#', $rel) === 1) return true;
-        if (str_starts_with($rel, 'attachments/files/')) return true;
-        return false;
+        return str_starts_with($rel, 'attachments/files/');
     }
 
     private static function lockPathFor(string $file): string
@@ -344,9 +329,9 @@ final class Files
     }
 
     /**
-     * Уборка каталогов корзины по mtime (7 суток) — окончательное удаление
-     * бинарников вложений. Строки корзины в БД имеют свой TTL (Post/Topic),
-     * это страховка для файловой части. $budgetSec ограничивает проход.
+     * Уборка каталогов trash/ по mtime (7 суток) — защитный проход: приложение
+     * каталоги корзины больше не создаёт (корзина живёт в БД, строки имеют
+     * свой TTL — Post/Topic). $budgetSec ограничивает проход.
      */
     public static function gcTrash(bool $force = false, float $budgetSec = 0.0): void
     {
