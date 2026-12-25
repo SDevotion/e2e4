@@ -27,6 +27,10 @@ declare(strict_types=1);
  * промахе) сбрасывается между тестами вместе со счётчиками HttpCache.
  * v1.12 (perf, F8): per-request мемо ревизий Db::$versions сбрасывается между
  * тестами, как и остальные снапшоты.
+ * v1.13: блокировки — единый фасад Lock. Реестр захватов сбрасывается через
+ * Lock::reset() (раньше раннер вручную закрывал Files::$locks). Дополнительно
+ * раннер копит наблюдения Lock за порядком захвата по ВСЕМ тестам и печатает
+ * сводку в конце: это инвентаризация реальных путей блокировок, а не догадки.
  */
 
 if (PHP_SAPI !== 'cli') { http_response_code(403); exit("CLI only\n"); }
@@ -60,6 +64,7 @@ use App\Core\Db;
 use App\Core\Files;
 use App\Core\Gate;
 use App\Core\HttpCache;
+use App\Core\Lock;
 use App\Core\Session;
 use App\Models\Category;
 use App\Models\Post;
@@ -123,16 +128,9 @@ function resetLocalSnapshots(): void
 
 function resetState(): void
 {
-    $locks = getStatic(Files::class, 'locks');
-    if (is_array($locks)) {
-        foreach ($locks as $entry) {
-            if (isset($entry['fh']) && is_resource($entry['fh'])) {
-                @flock($entry['fh'], LOCK_UN);
-                @fclose($entry['fh']);
-            }
-        }
-    }
-    setStatic(Files::class, 'locks', []);
+    // Единый реестр flock-захватов (Files + HttpCache). Закрываем ДО сноса
+    // хранилища, иначе процесс продолжит держать fd удалённого inode.
+    Lock::reset();
 
     // Сессию закрываем ДО сноса хранилища: handler пишет в SQLite, и открытая
     // сессия на shutdown пересоздала бы удалённый каталог/файл БД.
@@ -175,6 +173,31 @@ function seedForum(): void
     Category::create('Cat', '', 1);
     Section::create(1, 'S1', '', 1);
     Section::create(1, 'S2', '', 2);
+}
+
+// ---------- Наблюдение за блокировками ----------
+
+/**
+ * Копим нарушения порядка захвата по всем тестам (Lock сбрасывается между
+ * тестами, поэтому собираем до следующего resetState). Это фаза наблюдения:
+ * факты собираются, но ни один тест из-за них не падает.
+ */
+function collectLockWatch(string $test): void
+{
+    foreach (Lock::violations() as $v) {
+        $sig = $v['kind'] . '|' . $v['outer'] . '|' . $v['inner'];
+        if (!isset($GLOBALS['__lock_watch'][$sig])) {
+            $GLOBALS['__lock_watch'][$sig] = [
+                'kind'  => $v['kind'],
+                'outer' => $v['outer'],
+                'inner' => $v['inner'],
+                'ranks' => $v['rank_outer'] . '→' . $v['rank_inner'],
+                'count' => 0,
+                'test'  => $test,
+            ];
+        }
+        $GLOBALS['__lock_watch'][$sig]['count'] += $v['count'];
+    }
 }
 
 // ---------- Многопроцессность ----------
@@ -308,6 +331,7 @@ function expectException(callable $fn, string $class = RuntimeException::class):
 }
 
 $GLOBALS['__tests'] = ['pass' => 0, 'fail' => 0, 'failures' => []];
+$GLOBALS['__lock_watch'] = [];
 
 function test(string $name, callable $fn): void
 {
@@ -323,6 +347,8 @@ function test(string $name, callable $fn): void
         $GLOBALS['__tests']['fail']++;
         $GLOBALS['__tests']['failures'][] = $name . ' — ' . $e->getMessage();
         echo "  ✗ {$name} — {$e->getMessage()}\n";
+    } finally {
+        collectLockWatch($name);
     }
 }
 
@@ -350,5 +376,19 @@ if ($t['fail'] > 0) {
     echo "\nпадения:\n";
     foreach ($t['failures'] as $f) echo '  - ' . $f . "\n";
 }
+
+$w = $GLOBALS['__lock_watch'];
+if ($w !== []) {
+    echo "\nнаблюдение блокировок (Lock): " . count($w) . " сигнатур\n";
+    $i = 0;
+    foreach ($w as $row) {
+        if ($i++ >= 30) {
+            echo '  … ещё ' . (count($w) - 30) . "\n";
+            break;
+        }
+        echo "  [{$row['kind']}] {$row['outer']} → {$row['inner']} ({$row['ranks']}) ×{$row['count']}, впервые: {$row['test']}\n";
+    }
+}
+
 ob_end_flush();
 exit($t['fail'] === 0 ? 0 : 1);

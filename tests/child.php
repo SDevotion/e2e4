@@ -26,6 +26,7 @@ define('APP_PATH', BASE_PATH . '/app');
 define('STORAGE_PATH', rtrim($storage, '/'));
 define('APP_DEBUG', false);
 define('APP_BASE_URL', '');
+
 date_default_timezone_set('Europe/Moscow');
 mb_internal_encoding('UTF-8');
 
@@ -39,6 +40,7 @@ spl_autoload_register(static function (string $class): void {
 
 use App\Core\Files;
 use App\Core\Legacy;
+use App\Core\Lock;
 use App\Core\Queue;
 use App\Core\RateLimiter;
 use App\Core\Session;
@@ -101,6 +103,14 @@ try {
             }
             out(['ok' => true, 'n' => $n]);
 
+        case 'lockhold':
+            // Захватываем замок фоновой задачи и завершаемся БЕЗ освобождения.
+            // Ядро обязано снять flock при закрытии дескриптора — это и есть
+            // преимущество flock перед advisory-строкой с TTL: «протухшего
+            // занято» не бывает, родитель берёт замок сразу.
+            $release = Lock::guard(Lock::jobFile('crash_probe'), 0.0, Lock::POLL_US, 'crash_probe');
+            out(['ok' => true, 'held' => $release !== null]);
+
         case 'authrequest':
             // Контроллеры завершают запрос через exit (redirect/json), поэтому
             // результат снимаем в shutdown-обработчике: статус, тело, flash/old
@@ -113,20 +123,17 @@ try {
             $_POST = (array)($req['post'] ?? []);
             $_GET = (array)($req['get'] ?? []);
             if (!empty($req['ajax'])) $_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
-
             if (!empty($req['session'])) {
                 Session::start();
                 foreach ((array)$req['session'] as $key => $value) $_SESSION[$key] = $value;
                 $_COOKIE[session_name()] = session_id();
             }
-
             // Прогрев лимитера: n попыток до вызова контроллера (id — для лимитов на пользователя)
             foreach ((array)($req['throttle'] ?? []) as $t) {
                 for ($i = 0; $i < (int)$t['n']; $i++) {
                     RateLimiter::attempt((string)$t['action'], (int)$t['limit'], (int)$t['window'], (string)($t['id'] ?? ''));
                 }
             }
-
             register_shutdown_function(static function (): void {
                 $body = '';
                 while (ob_get_level() > 0) {
@@ -140,7 +147,6 @@ try {
                     'userId' => (int)($_SESSION['user_id'] ?? 0),
                 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
             });
-
             ob_start();
             if (!empty($req['view'])) {
                 echo View::render((string)$req['view'], (array)($req['viewData'] ?? []));
