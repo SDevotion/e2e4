@@ -6,6 +6,7 @@ namespace App\Controllers;
 use App\Core\Auth;
 use App\Core\Controller;
 use App\Core\RateLimiter;
+use App\Core\RememberMe;
 use App\Core\Request;
 use App\Core\Session;
 use App\Models\Reads;
@@ -87,6 +88,10 @@ final class AuthController extends Controller
         RateLimiter::clear('login');
         RateLimiter::clear('login.account', $account);
         Auth::login($user);
+        // «Запомнить меня»: постоянная cookie поверх сессионного входа.
+        if (Request::input('remember') === '1') {
+            RememberMe::issue((int)$user['id']);
+        }
         Session::flash('success', 'С возвращением, ' . $user['username'] . '!');
         $this->formRedirect($this->successTarget());
     }
