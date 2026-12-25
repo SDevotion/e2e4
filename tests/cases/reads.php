@@ -46,7 +46,7 @@ test('unreadPage: непрочитанные, полные записи, markAll
     assertSame(0, Reads::markAll(99), 'повторный markAll ничего не двигает');
 });
 
-test('markAll: O(1) запись — только baseline, без карты всех тем', function () {
+test('markAll: baseline + граничные метки текущей секунды, без карты всех тем', function () {
     seedForum();
     for ($i = 0; $i < 20; $i++) {
         $t = Topic::create(1, 10, 'Тема ' . $i);
@@ -56,11 +56,22 @@ test('markAll: O(1) запись — только baseline, без карты в
 
     assertSame(20, Reads::markAll(99));
 
-    // Per-topic меток не осталось — только строка baseline.
-    assertSame(0, (int)Db::scalar('SELECT COUNT(*) FROM reads WHERE user_id = ?', [99]));
+    $baseline = Reads::baseline(99);
+    assertTrue($baseline > 0);
     assertSame(1, (int)Db::scalar('SELECT COUNT(*) FROM read_baseline WHERE user_id = ?', [99]));
-    assertTrue(Reads::baseline(99) > 0);
-    assertSame([], Reads::map(99));
+
+    // Метки остались ТОЛЬКО у тем границы (last_post_at > baseline) — это снимок
+    // «прочитано до этого id» для тем текущей секунды. Тем старше baseline нет;
+    // в обычную секунду граничных тем нет вовсе, и запись остаётся O(1).
+    $boundary = (int)Db::scalar('SELECT COUNT(*) FROM topics WHERE last_post_at > ?', [$baseline]);
+    assertSame($boundary, (int)Db::scalar('SELECT COUNT(*) FROM reads WHERE user_id = ?', [99]));
+    assertSame(0, (int)Db::scalar(
+        'SELECT COUNT(*) FROM reads r JOIN topics t ON t.id = r.topic_id
+          WHERE r.user_id = ? AND t.last_post_at <= ?',
+        [99, $baseline]
+    ));
+    // Граничная метка покрывает текущий last_post_id — всё прочитано.
+    assertSame(0, Reads::countUnread(99));
 });
 
 test('baseline: новое сообщение после отметки снова непрочитанное', function () {
@@ -79,6 +90,30 @@ test('baseline: новое сообщение после отметки снов
         [time() + 10, (int)$t['id']]);
     Topic::touchIndex((int)$t['id']);
     setStatic(Topic::class, 'live', null);
+
+    assertSame(1, Reads::unreadPage(99, 1)['total']);
+});
+
+test('markAll: пост той же секунды после отметки остаётся непрочитанным', function () {
+    seedForum();
+    $t = Topic::create(1, 10, 'Тема');
+    $p = Post::create((int)$t['id'], 10, 'первый');
+    Topic::onNewPost((int)$t['id'], 10, (int)$p['id']);
+
+    Reads::markAll(99);
+    assertSame(0, Reads::unreadPage(99, 1)['total']);
+
+    // Сообщение в граничную секунду отметки (baseline + 1), но ПОСЛЕ отметки:
+    // id больше снятой граничной метки — тема снова непрочитана. Раньше
+    // baseline = time() при строгом «>» навсегда прятал такие сообщения.
+    $ts = Reads::baseline(99) + 1;
+    Db::run('INSERT INTO posts(topic_id, id, author_id, created_at, body) VALUES(?, 2, 10, ?, ?)',
+        [(int)$t['id'], $ts, 'второй']);
+    Db::run('UPDATE topics SET last_post_id = 2, last_post_at = ?, posts_count = 2 WHERE id = ?',
+        [$ts, (int)$t['id']]);
+    Topic::touchIndex((int)$t['id']);
+    setStatic(Topic::class, 'live', null);
+    setStatic(Reads::class, 'maps', []);
 
     assertSame(1, Reads::unreadPage(99, 1)['total']);
 });
