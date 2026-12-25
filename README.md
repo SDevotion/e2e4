@@ -272,7 +272,9 @@ Advisory-таблица `locks` и API `Db::lock/unlock/locked` удалены; 
 |---|---|
 | Дашборд (CPU, кэш, категории настроек) | `/admin` |
 | Пользователи | `/admin/users` |
-| Регистрация: метод / домены / параметры | `/admin/registration[/domains|/params]` |
+| Регистрация: метод | `/admin/registration` |
+| Регистрация: запрещённые домены | `/admin/registration/domains` |
+| Регистрация: параметры | `/admin/registration/params` |
 | Роли | `/admin/roles` |
 | Категории / разделы | `/admin/categories`, `/admin/sections` |
 | Горячие темы | `/admin/content` |
