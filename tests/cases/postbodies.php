@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 use App\Core\Db;
 use App\Core\Files;
-use App\Core\Legacy;
-use App\Core\Installer;
 use App\Core\Paginator;
 use App\Models\Post;
 use App\Models\Topic;
@@ -15,7 +13,7 @@ use App\Models\User;
  * Файловых журналов posts/topic_{id}.jsonl, posts/bodies_{id}_{chunk}.jsonl и
  * posts/meta_{id}.json больше нет; id — per-topic из счётчика topics.post_seq.
  * Этап 4B: корзина — строки trash_posts (сообщение) и trash_topics (тема);
- * бинарники вложений остаются файлами, retention гарантирован TTL.
+ * вложения корзины помечаются deleted_at и держат блобы, retention — TTL.
  */
 
 function pbSetup(): array
@@ -161,84 +159,10 @@ test('тела: страница за границей PER_PAGE читает с�
     assertSame(2, Post::pageOf($tid, Paginator::PER_PAGE + 1), 'посадка на вторую страницу');
 });
 
-test('тела: legacy-журналы импортируются в таблицу ровно один раз', function () {
-    [$uid, $tid] = pbSetup();
-    Legacy::logAppend('posts/topic_' . $tid, ['id' => 1, 'topic_id' => $tid, 'author_id' => $uid, 'created_at' => time() - 100]);
-    Legacy::logAppend('posts/topic_' . $tid, ['id' => 2, 'topic_id' => $tid, 'author_id' => $uid, 'created_at' => time() - 50]);
-    Legacy::logAppend('posts/bodies_' . $tid, ['id' => 1, 'body' => 'старое тело 1']);          // legacy без чанков
-    Legacy::logAppend('posts/bodies_' . $tid . '_0', ['id' => 2, 'body' => 'старое тело 2']);   // чанк
-    Legacy::mutate('posts/meta_' . $tid, static function (array &$d): void { $d['next_id'] = 5; });
-
-    $m = new ReflectionMethod(Installer::class, 'importLegacyPosts');
-    $m->setAccessible(true);
-    $m->invoke(null);
-    resetLocalSnapshots();
-
-    assertSame('старое тело 1', Post::bodyGet($tid, 1));
-    assertSame('старое тело 2', Post::bodyGet($tid, 2));
-    $found = Post::find($tid, 2);
-    assertTrue($found !== null && $found['body'] === 'старое тело 2');
-    assertFalse(is_file(STORAGE_PATH . '/posts/topic_' . $tid . '.jsonl'), 'журнал метаданных сохранён как .bak');
-    assertFalse(is_file(STORAGE_PATH . '/posts/bodies_' . $tid . '.jsonl'), 'legacy-журнал тел сохранён как .bak');
-    assertFalse(is_file(STORAGE_PATH . '/posts/bodies_' . $tid . '_0.jsonl'), 'чанк тел сохранён как .bak');
-
-    $next = Post::create($tid, $uid, 'новое');
-    assertSame(6, (int)$next['id'], 'счётчик id продолжен с legacy next_id');
-
-    $m->invoke(null); // маркер: повторный импорт — no-op
-    assertSame(3, (int)Db::scalar('SELECT COUNT(*) FROM posts WHERE topic_id = ?', [$tid]));
-});
-
-test('тела: legacy-корзина импортируется в таблицы ровно один раз', function () {
-    [$uid, $tid] = pbSetup();
-
-    // Файловая корзина сообщения (до этапа 4B-1): meta.json + body.md.
-    $rel = 'trash/post_' . $tid . '_7';
-    Files::put($rel . '/body.md', 'удалённое тело');
-    Files::put($rel . '/meta.json', json_encode([
-        'row'         => ['id' => 7, 'topic_id' => $tid, 'author_id' => $uid, 'created_at' => time() - 200],
-        'topic_id'    => $tid,
-        'post_id'     => 7,
-        'topic_title' => 'Тема',
-        'author_name' => 'author',
-        'deleted_at'  => time() - 100,
-        'actor_id'    => 0,
-        'actor_name'  => '',
-        'excerpt'     => 'удалённое',
-    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-
-    // Файловая корзина темы (до этапа 4B-2): bodies.jsonl.
-    Files::put('trash/topic_9_deadbeef/bodies.jsonl',
-        json_encode(['id' => 1, 'body' => 'тело темы'], JSON_UNESCAPED_UNICODE) . "\n");
-
-    $m = new ReflectionMethod(Installer::class, 'importLegacyTrash');
-    $m->setAccessible(true);
-    $m->invoke(null);
-
-    $t = Db::row('SELECT * FROM trash_posts WHERE topic_id = ? AND post_id = 7', [$tid]);
-    assertTrue($t !== null, 'корзина сообщения импортирована');
-    assertSame('удалённое тело', (string)$t['body']);
-    assertSame('Тема', (string)$t['topic_title']);
-    assertTrue((int)$t['deleted_at'] > 0, 'срок хранения не сброшен');
-    assertFalse(is_file(STORAGE_PATH . '/' . $rel . '/body.md'), 'файл тела сохранён как .bak');
-    assertFalse(is_file(STORAGE_PATH . '/' . $rel . '/meta.json'), 'снапшот метаданных сохранён как .bak');
-
-    $bodies = json_decode((string)Db::scalar('SELECT bodies FROM trash_topics WHERE trash_key = ?', ['topic_9_deadbeef']), true);
-    assertTrue(is_array($bodies) && $bodies !== [], 'корзина темы импортирована');
-    assertSame('тело темы', (string)$bodies[0]['body']);
-    assertTrue(Db::metaGet('trash_imported') !== null);
-
-    $m->invoke(null); // маркер: повторный импорт — no-op
-    assertSame(1, (int)Db::scalar('SELECT COUNT(*) FROM trash_posts WHERE post_id = 7'));
-    assertSame(1, (int)Db::scalar('SELECT COUNT(*) FROM trash_topics WHERE trash_key = ?', ['topic_9_deadbeef']));
-});
-
 test('тела: конкурентное создание в одну тему — без потерь и дублей id', function () {
     if (!function_exists('proc_open')) { echo "    (пропуск: proc_open недоступен)\n"; return; }
     [$uid, $tid] = pbSetup();
-    Legacy::mutate('test/postcreate', static function (array &$d) use ($tid, $uid): void {
-        $d = ['topic_id' => $tid, 'author_id' => $uid];
-    });
+    Files::put('test/postcreate.json', json_encode(['topic_id' => $tid, 'author_id' => $uid], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     $workers = 4; $n = 25;
     $runs = runChildren('postcreate', $workers, $n);
     if ($runs === []) return;

@@ -121,12 +121,12 @@ test('админ-панель: разделы скрыты без прав, об
 test('диспетчер задач: очередь, планировщик и ручной запуск групп', function () {
     seedForum();
     adminDashLogin(Gate::fullPermissions());
-    Queue::enqueue('log.compact', ['name' => 'admin/testlog']);
+    Queue::enqueue('topic.purge', ['trash' => 'trash/admin_probe', 'topic_id' => 1]);
     $html = adminCronHtml();
 
     assertTrue(str_contains($html, 'Диспетчер задач'), 'нет заголовка страницы');
     assertTrue(str_contains($html, 'Очередь фоновых задач'), 'нет блока очереди');
-    assertTrue(str_contains($html, 'log.compact'), 'нет разбивки очереди по типам');
+    assertTrue(str_contains($html, 'topic.purge'), 'нет разбивки очереди по типам');
     assertTrue(str_contains($html, 'Планировщик (cron)'), 'нет блока планировщика');
     assertTrue(str_contains($html, 'action="' . url('/admin/cron/queue/run') . '"'), 'нет формы запуска очереди');
     assertTrue(str_contains($html, 'action="' . url('/admin/cron/maintenance/run') . '"'), 'нет формы запуска обслуживания');

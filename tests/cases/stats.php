@@ -2,8 +2,6 @@
 declare(strict_types=1);
 
 use App\Core\Db;
-use App\Core\Files;
-use App\Core\Installer;
 use App\Models\Authors;
 use App\Models\Post;
 use App\Models\Stats;
@@ -14,16 +12,8 @@ use App\Models\User;
  * Этап 5C: агрегаты в SQLite (stats_sections, stats_recent, authors).
  * Проверяем то, что решает судьбу данных главной и админки: инкременты
  * счётчиков, потолок ленты «последних тем», пересчёт при удалении/переносе,
- * топ авторов с инвалидацией кэша и уход legacy-файлов в .bak.
+ * топ авторов с инвалидацией кэша.
  */
-
-/** Вызов приватного статического импортёра установщика. */
-function stInvoke(string $method): void
-{
-    $m = new ReflectionMethod(Installer::class, $method);
-    $m->setAccessible(true);
-    $m->invoke(null);
-}
 
 /** Тема с первым сообщением — обычный путь главной. */
 function stTopic(int $sectionId, int $authorId, string $title): array
@@ -103,23 +93,4 @@ test('топ авторов: агрегат в таблице, кэш инвал
     Db::run('DELETE FROM authors');
     assertSame([$id => 1], Authors::rebuild(), 'rebuild восстанавливает агрегат по счётчикам users');
     assertSame(1, Authors::top(5)[0]['topics_count'], 'источник истины — users.topics_count');
-});
-
-test('импорт: legacy stats.json и stats/authors.json уходят в .bak', function () {
-    seedForum();
-    $topic = stTopic(1, 10, 'Живая тема');
-    Files::put('stats.json', json_encode(['sections' => [], 'totals' => ['topics' => 99, 'posts' => 99], 'recent' => []]));
-    Files::put('stats/authors.json', '{"10":99}');
-
-    stInvoke('importLegacyStats');
-
-    assertTrue(Db::metaGet('stats_imported') !== null, 'маркер выставлен');
-    assertFalse(is_file(STORAGE_PATH . '/stats.json'));
-    assertFalse(is_file(STORAGE_PATH . '/stats/authors.json'));
-    assertTrue(glob(STORAGE_PATH . '/stats.json.*.bak') !== [], 'бэкап агрегата есть');
-    assertSame(['topics' => 1, 'posts' => 1], Stats::totals(), 'агрегат пересчитан по таблицам, а не по legacy');
-    assertSame((int)$topic['id'], Stats::recent(5)[0]['id']);
-
-    stInvoke('importLegacyStats');
-    assertSame(['topics' => 1, 'posts' => 1], Stats::totals(), 'повторный вызов идемпотентен');
 });

@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 use App\Core\Db;
-use App\Core\Legacy;
+use App\Core\Files;
 use App\Core\Gate;
 use App\Core\View;
 use App\Models\Feed;
@@ -21,9 +21,7 @@ use App\Models\User;
 
 function reportRequest(array $spec): array
 {
-    Legacy::mutate('test/authreq', static function (array &$data) use ($spec): void {
-        $data = $spec;
-    });
+    Files::put('test/authreq.json', json_encode($spec, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     $runs = runChildren('authrequest', 1, 1);
     if ($runs === []) return [];
     assertChildrenOk($runs);

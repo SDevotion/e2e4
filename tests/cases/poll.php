@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 use App\Core\Auth;
 use App\Core\Db;
-use App\Core\Files;
-use App\Core\Installer;
 use App\Core\Gate;
 use App\Core\Session;
 use App\Core\View;
@@ -230,27 +228,6 @@ test('опрос: удаление опроса и каскад при удал�
     Topic::delete($id2);
     assertSame(null, Poll::find($id2), 'опрос удаляется вместе с темой');
     assertSame([], Poll::votes($id2));
-});
-
-test('опрос: старая настройка allow_change читается как allow_revoke', function () {
-    seedForum();
-    [$topic] = pollSeed();
-    $id = (int)$topic['id'];
-
-    // Запись до переименования поля: legacy-файл без allow_revoke.
-    $legacy = Poll::find($id);
-    unset($legacy['allow_revoke']);
-    $legacy['allow_change'] = true;
-    Db::run('DELETE FROM polls WHERE topic_id = ?', [$id]);
-    Files::put('polls/topic_' . $id . '.json', json_encode($legacy, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-
-    $m = new ReflectionMethod(Installer::class, 'importLegacyPolls');
-    $m->setAccessible(true);
-    $m->invoke(null);
-
-    assertTrue(Poll::find($id)['allow_revoke']);
-    Poll::vote($id, 10, [1]);
-    assertTrue(Poll::revoke($id, 10)['ok']);
 });
 
 test('опрос: права заведены в реестре', function () {

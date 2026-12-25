@@ -2,10 +2,6 @@
 declare(strict_types=1);
 
 use App\Core\Db;
-use App\Core\Files;
-use App\Core\Legacy;
-use App\Core\Installer;
-use App\Core\ViewCounter;
 use App\Models\Post;
 use App\Models\Topic;
 
@@ -88,35 +84,4 @@ test('темы: удаление убирает строку темы и счё�
     assertSame(null, Topic::find($id));
     assertSame(0, (int)Db::scalar('SELECT COUNT(*) FROM views WHERE topic_id = ?', [$id]));
     assertFalse(isset(Topic::liveIndex()[$id]));
-});
-
-test('темы: legacy-файлы импортируются в таблицу ровно один раз', function () {
-    seedForum();
-    Legacy::recordPut('topics', 7, [
-        'id' => 7, 'section_id' => 1, 'author_id' => 10, 'title' => 'Legacy',
-        'created_at' => time() - 100, 'last_post_at' => time() - 50,
-        'last_post_user_id' => 10, 'posts_count' => 2, 'last_post_id' => 2,
-        'is_pinned' => true, 'is_closed' => false, 'recent_posts' => [],
-    ]);
-    Legacy::logAppend('topics/section_1', [
-        'id' => 7, 'last_post_at' => time() - 50, 'is_pinned' => true,
-        'posts_count' => 2, 'last_post_id' => 2,
-    ]);
-    Files::put('views/topic_7.json', json_encode(['views' => 9]));
-
-    $m = new ReflectionMethod(Installer::class, 'importLegacyTopics');
-    $m->setAccessible(true);
-    $m->invoke(null);
-
-    $t = Topic::find(7);
-    assertTrue($t !== null, 'тема импортирована');
-    assertSame('Legacy', $t['title']);
-    assertSame(true, $t['is_pinned']);
-    assertSame(2, $t['last_post_id']);
-    assertSame(9, ViewCounter::get(7));
-    assertFalse(is_file(STORAGE_PATH . '/topics/7.json'), 'legacy-запись сохранена как .bak');
-    assertFalse(is_file(STORAGE_PATH . '/topics/section_1.jsonl'), 'legacy-индекс сохранён как .bak');
-
-    $m->invoke(null); // маркер: повторный импорт — no-op
-    assertSame(1, (int)Db::scalar('SELECT COUNT(*) FROM topics WHERE id = ?', [7]));
 });

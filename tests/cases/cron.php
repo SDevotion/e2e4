@@ -4,7 +4,6 @@ declare(strict_types=1);
 use App\Core\Cron;
 use App\Core\Db;
 use App\Core\Files;
-use App\Core\Legacy;
 use App\Core\Lock;
 use App\Core\Queue;
 use App\Models\ScheduledTopic;
@@ -35,9 +34,7 @@ function cronSkipMaintenance(): void
 test('cron: tick выполняет задачи очереди и пишет статистику', function () {
     seedForum();
     cronSkipMaintenance();
-    Legacy::logAppend('cron/testlog', ['id' => 1, 'v' => 'a']);
-    Legacy::logAppend('cron/testlog', ['id' => 1, 'v' => 'b']);
-    Queue::enqueue('log.compact', ['name' => 'cron/testlog']);
+    Queue::enqueue('topic.purge', ['trash' => 'trash/cron_probe', 'topic_id' => 1]);
 
     Cron::tick();
 
@@ -52,7 +49,7 @@ test('cron: повторный tick раньше срока пропускает
     seedForum();
     cronSkipMaintenance();
     Cron::tick(); // первый проход — очередь пуста
-    Queue::enqueue('log.compact', ['name' => 'cron/empty']);
+    Queue::enqueue('topic.purge', ['trash' => 'trash/cron_empty', 'topic_id' => 1]);
     Cron::tick(); // срок ещё не подошёл — задача остаётся в очереди
     assertSame(1, count(Queue::pending()));
 

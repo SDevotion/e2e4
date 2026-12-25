@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-use App\Core\Legacy;
+use App\Core\Files;
 use App\Core\Request;
 use App\Core\Session;
 use App\Core\View;
@@ -12,14 +12,12 @@ use App\Models\User;
 
 /**
  * Контроллеры авторизации завершают запрос через exit, поэтому гоняем их
- * в дочернем процессе (job authrequest). Спецификацию кладём в test/authreq.
+ * в дочернем процессе (job authrequest). Спецификацию кладём в test/authreq.json.
  * Если proc_open недоступен — тест пропускается, как тесты конкурентности.
  */
 function authRequest(array $spec): array
 {
-    Legacy::mutate('test/authreq', static function (array &$data) use ($spec): void {
-        $data = $spec;
-    });
+    Files::put('test/authreq.json', json_encode($spec, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     $runs = runChildren('authrequest', 1, 1);
     if ($runs === []) return [];
     assertChildrenOk($runs);
