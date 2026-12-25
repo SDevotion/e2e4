@@ -15,10 +15,17 @@ final class Auth
     {
         $id = (int)Session::get('user_id', 0);
         if ($id <= 0) {
-            self::$resolved = false;
-            self::$cached = null;
-            self::$cachedId = 0;
-            return null;
+            // Remember-me: сессия пуста/истекла, но есть постоянная cookie.
+            // attempt() сам восстановит сессию (Auth::login) и продлит токен.
+            $remembered = RememberMe::attempt();
+            if ($remembered !== null) {
+                $id = (int)$remembered['id'];
+            } else {
+                self::$resolved = false;
+                self::$cached = null;
+                self::$cachedId = 0;
+                return null;
+            }
         }
 
         // Per-request мемоизация: одно чтение пользователя на запрос вместо десятков.
@@ -55,7 +62,12 @@ final class Auth
 
     public static function id(): int
     {
-        return (int)Session::get('user_id', 0);
+        $id = (int)Session::get('user_id', 0);
+        if ($id <= 0) {
+            $user = self::user(); // триггерит remember-me при пустой сессии
+            $id = $user !== null ? (int)$user['id'] : 0;
+        }
+        return $id;
     }
 
     public static function login(array $user): void
@@ -70,6 +82,7 @@ final class Auth
 
     public static function logout(): void
     {
+        RememberMe::forget();
         Session::forget('user_id');
         Session::forget('auth_stamp');
         Session::regenerate();

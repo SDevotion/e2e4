@@ -58,6 +58,8 @@ final class HttpCache
     {
         if (Request::method() !== 'GET') return false;
         if (isset($_COOKIE[session_name()])) return false;
+        // Remember-me: держатель постоянной cookie — не гость, даже без сессии.
+        if (isset($_COOKIE[RememberMe::COOKIE_NAME])) return false;
         $path = Request::path();
         return $path === '/' || preg_match('#^/(section|topic)/\d+$#', $path) === 1;
     }
@@ -82,7 +84,7 @@ final class HttpCache
      * и versions('section:{id}') бампаются в одной транзакции с записью темы.
      * Сообщения (этап 3C-2) тоже в БД: любая их запись бампает versions('topic:{id}')
      * (create/updateBody/delete/restore), отдельная версия журнала не нужна.
-     * Опросы (этап 3D) тоже в БД: определение и голоса бампают versions('poll:{id}').
+     * Опросы (этап 3D) тоже в БД: определение и голоса бампает versions('poll:{id}').
      * Вложения (этап 4A) — метаданные в БД: состав файлов темы бампает
      * versions('attachments:topic:{id}'); сами бинарники остаются файлами.
      *
