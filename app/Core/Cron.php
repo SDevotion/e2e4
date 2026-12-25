@@ -5,6 +5,7 @@ namespace App\Core;
 
 use App\Models\Attachment;
 use App\Models\ModerationLog;
+use App\Models\Post;
 use App\Models\Reads;
 use App\Models\ScheduledTopic;
 use App\Models\Topic;
@@ -18,9 +19,7 @@ use App\Models\User;
  * минуту) и bin/cron.php (обслуживание, каждые 15 минут), либо ручной запуск
  * из админки (CronController::run → forceRun).
  *
- * Состояние групп — в таблице cron_jobs (last_run/runs/stats). Взаимоисключение —
- * advisory-локи в таблице locks (Db::lock): лок группы 'cron_{job}' и общий лок
- * очереди 'worker' (его же берёт bin/worker.php). Локи с TTL.
+ * Состояние групп — в таблице cron_jobs (last_run/runs/stats).
  *
  * stats() — только запускавшиеся группы (runs>0): строка-маркер last_run,
  * созданная для пропуска группы, в статистику не попадает (как прежний
@@ -39,8 +38,22 @@ use App\Models\User;
  * без предела. Активные сессии не трогаются — условие строго по expires_at.
  *
  * v6.3 (perf, F14): операционная гигиена — мёртвые задачи очереди по сроку
- * хранения, протухшие advisory-локи и истёкшие токены активации/сброса. Всё это
- * восстановимо/неusable по истечении срока, поэтому удаление безопасно.
+ * хранения и истёкшие токены активации/сброса. Всё это восстановимо/неusable
+ * по истечении срока, поэтому удаление безопасно.
+ *
+ * v7 (фаза A1): взаимоисключение групп переведено с advisory-локов таблицы
+ * locks на единый фасад Lock (flock). Замок группы 'cron_{job}' и общий замок
+ * очереди 'worker' (его же берёт bin/worker.php) — файлы фиксированного набора
+ * locks/*.lock. Выигрыш: ядро освобождает замок при падении процесса, поэтому
+ * TTL, «протухшее занято» и подбор срока больше не нужны. Захват и освобождение
+ * живут в одном методе (runJob), кросс-методной передачи дескриптора нет.
+ * Поле busy в диспетчере — проба Lock::isHeld (LOCK_SH): видна для любого
+ * процесса, без TTL.
+ *
+ * v7.1 (фаза B1): уборка протухших advisory-строк удалена — с фазы A2 их не
+ * создаёт ни один продакшн-путь (группы и воркер на flock, проход планировщика
+ * — отметка в meta, замок записи — flock). Таблица locks остаётся только за
+ * контрактом Db и его тестами; её удаление — фаза B2.
  *
  * Дедупликация вложений вынесена в отдельную группу 'dedup': backfill старых
  * файлов, уборка блобов-сирот и сверка реестра с диском — работа с диском, её
@@ -54,7 +67,6 @@ final class Cron
     private const DEDUP_SECONDS = 900;
     private const QUEUE_BATCH = 20;
     private const MAX_BATCHES = 10;
-    private const WORKER_LOCK_TTL = 600;
 
     /** Не чаще раза в час: уборка меток прочитанного по всему форуму. */
     private const READS_GC_SECONDS = 3600;
@@ -73,7 +85,7 @@ final class Cron
             foreach (self::JOBS as $job => $meta) {
                 $last = (int)(Db::scalar('SELECT last_run FROM cron_jobs WHERE name = ?', [$job]) ?? 0);
                 if (time() - $last < (int)$meta['interval']) continue;
-                if (!Db::lock('cron_' . $job, self::lockTtl($job))) continue;
+                // null — группа занята другим держателем: просто пропускаем.
                 self::runJob($job);
             }
         } catch (\Throwable $e) {
@@ -86,12 +98,12 @@ final class Cron
         if (!isset(self::JOBS[$job])) {
             return ['ok' => false, 'error' => 'Неизвестная группа задач.'];
         }
-        if (!Db::lock('cron_' . $job, self::lockTtl($job))) {
-            return ['ok' => false, 'error' => 'Группа уже выполняется — попробуйте через несколько секунд.'];
-        }
 
         $error  = '';
         $result = self::runJob($job, $error, true);
+        if ($result === null) {
+            return ['ok' => false, 'error' => 'Группа уже выполняется — попробуйте через несколько секунд.'];
+        }
         if ($error !== '') {
             return ['ok' => false, 'error' => $error, 'result' => $result];
         }
@@ -131,7 +143,7 @@ final class Cron
                 'purged'           => (int)($row['purged'] ?? 0),
                 'last_duration_ms' => (int)($row['last_duration_ms'] ?? 0),
                 'last_error'       => (string)($row['last_error'] ?? ''),
-                'busy'             => Db::locked('cron_' . $job),
+                'busy'             => Lock::isHeld(Lock::jobFile('cron_' . $job)),
             ];
         }
         return $out;
@@ -152,13 +164,6 @@ final class Cron
         return $out;
     }
 
-    private static function lockTtl(string $job): int
-    {
-        if ($job === 'maintenance') return 1800;
-        if ($job === 'dedup') return 600;
-        return 300;
-    }
-
     private static function budgetSeconds(): float
     {
         return 30.0; // CLI-воркер / тесты / ручной запуск из админки
@@ -166,8 +171,24 @@ final class Cron
 
     // ---------- Исполнение ----------
 
-    private static function runJob(string $job, ?string &$error = null, bool $force = false): array
+    /**
+     * Прогон группы под её замком. null — замок занят (группа уже выполняется).
+     * Замок берётся и освобождается здесь же: владелец и освобождающий — один
+     * метод. Отказ по таймауту не ждёт (try-lock), как прежний Db::lock.
+     */
+    private static function runJob(string $job, ?string &$error = null, bool $force = false): ?array
     {
+        $lockFile = Lock::jobFile('cron_' . $job);
+        $release  = Lock::guard($lockFile, 0.0, Lock::POLL_US, 'cron:' . $job);
+        if ($release === null) {
+            // Различаем «занято» и «не удалось открыть файл»: второе — проблема
+            // прав на storage/locks, а не работающий сосед. Молчать о ней нельзя.
+            if (!Lock::isHeld($lockFile)) {
+                error_log('[Cron] не удалось взять замок группы ' . $job . ' — проверьте права на storage/locks');
+            }
+            return null;
+        }
+
         $started = microtime(true);
         $result  = [];
         $err     = '';
@@ -181,7 +202,7 @@ final class Cron
             $err = $e->getMessage();
             error_log('[Cron] ' . $job . ': ' . $err);
         } finally {
-            Db::unlock('cron_' . $job);
+            $release();
         }
 
         try {
@@ -199,8 +220,9 @@ final class Cron
     {
         $result = ['processed' => 0, 'failed' => 0, 'published' => 0, 'scheduled_failed' => 0];
 
-        // Общий лок очереди с bin/worker.php — двойная обработка исключена.
-        if (!Db::lock('worker', self::WORKER_LOCK_TTL)) return $result;
+        // Общий замок очереди с bin/worker.php — двойная обработка исключена.
+        $release = Lock::guard(Lock::jobFile('worker'), 0.0, Lock::POLL_US, 'worker');
+        if ($release === null) return $result;
 
         try {
             try {
@@ -213,8 +235,10 @@ final class Cron
 
             $attempted = [];
             $deadline  = microtime(true) + self::budgetSeconds();
+
             for ($batch = 0; $batch < self::MAX_BATCHES; $batch++) {
                 if (microtime(true) >= $deadline) break;
+
                 $tasks = [];
                 foreach (Queue::pending(self::QUEUE_BATCH) as $t) {
                     if (!isset($attempted[(int)$t['id']])) $tasks[] = $t;
@@ -239,7 +263,7 @@ final class Cron
                 }
             }
         } finally {
-            Db::unlock('worker');
+            $release();
         }
 
         return $result;
@@ -326,14 +350,17 @@ final class Cron
         Files::gcTmp(true);
         Attachment::gc(true);
 
+        // Legacy-каталоги корзины (trash/*) — дочистка файлового хвоста старых
+        // версий; на чистой установке их нет. Новая корзина сообщений — в БД.
         $trashDir = STORAGE_PATH . '/trash';
         $before   = is_dir($trashDir) ? (glob($trashDir . '/*', GLOB_ONLYDIR) ?: []) : [];
         $trashBudget = $deadline - microtime(true);
         Files::gcTrash(true, $trashBudget > 0 ? $trashBudget : 0.001);
         $after  = is_dir($trashDir) ? (glob($trashDir . '/*', GLOB_ONLYDIR) ?: []) : [];
-        $purged = array_values(array_diff($before, $after));
-        if ($purged !== []) {
-            $names = array_map(static fn (string $path): string => basename($path), $purged);
+        $purgedDirs = array_values(array_diff($before, $after));
+
+        if ($purgedDirs !== []) {
+            $names = array_map(static fn (string $path): string => basename($path), $purgedDirs);
             ModerationLog::add(
                 'storage.gc',
                 ModerationLog::SYSTEM_ID,
@@ -342,6 +369,27 @@ final class Cron
                     . ' (' . implode(', ', array_slice($names, 0, 5)) . (count($names) > 5 ? ', …' : '') . ')',
                 0,
                 ['dirs' => $names]
+            );
+        }
+
+        // Корзина сообщений в БД: TTL-уборка строк trash_posts вместе с
+        // помеченными вложениями (Blobs::release освобождает файлы без ссылок).
+        $purgedRows = 0;
+        if (microtime(true) < $deadline) {
+            try {
+                $purgedRows = Post::gcTrash(max(0.001, $deadline - microtime(true)));
+            } catch (\Throwable $e) {
+                error_log('[Cron] trash_posts gc: ' . $e->getMessage());
+            }
+        }
+        if ($purgedRows > 0) {
+            ModerationLog::add(
+                'storage.gc',
+                ModerationLog::SYSTEM_ID,
+                '',
+                'Плановая уборка: окончательно удалено сообщений из корзины — ' . $purgedRows,
+                0,
+                ['posts' => $purgedRows]
             );
         }
 
@@ -367,7 +415,7 @@ final class Cron
             }
         }
 
-        return ['purged' => count($purged)];
+        return ['purged' => count($purgedDirs) + $purgedRows];
     }
 
     /**
@@ -386,9 +434,11 @@ final class Cron
     /**
      * Операционная гигиена (F14). Каждая уборка независима и безопасна:
      *  - мёртвые задачи очереди старше срока хранения (Queue::gc);
-     *  - протухшие advisory-локи: истёкший лок и так перехватываем (Db::lock),
-     *    удаление строки ничего не меняет в семантике, только чистит таблицу;
      *  - истёкшие токены активации/сброса: по expires_at они уже неusable.
+     *
+     * Уборки advisory-строк здесь больше нет (фаза B1): замки групп, воркера и
+     * записей планировщика — flock, ядро снимает их само; проход планировщика —
+     * отметка в meta. Чистить в таблице locks нечего.
      */
     private static function gcOperational(): void
     {
@@ -396,12 +446,6 @@ final class Cron
             Queue::gc(true);
         } catch (\Throwable $e) {
             error_log('[Cron] queue gc: ' . $e->getMessage());
-        }
-
-        try {
-            Db::run('DELETE FROM locks WHERE expires_at < ?', [time()]);
-        } catch (\Throwable $e) {
-            error_log('[Cron] locks gc: ' . $e->getMessage());
         }
 
         try {
@@ -451,6 +495,7 @@ final class Cron
                 $d = json_decode((string)$row['stats'], true);
                 if (is_array($d)) $stats = $d;
             }
+
             $stats['last_duration_ms'] = (int)round((microtime(true) - $started) * 1000);
             $stats['last_error']       = mb_substr($error, 0, 300);
             foreach (['processed', 'failed', 'published', 'scheduled_failed', 'purged'] as $key) {
@@ -458,6 +503,7 @@ final class Cron
                     $stats[$key] = (int)($stats[$key] ?? 0) + (int)$result[$key];
                 }
             }
+
             Db::run(
                 'INSERT INTO cron_jobs(name, last_run, runs, stats) VALUES(?, ?, ?, ?)
                  ON CONFLICT(name) DO UPDATE SET last_run = excluded.last_run, runs = excluded.runs, stats = excluded.stats',

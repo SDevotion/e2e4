@@ -7,30 +7,33 @@ namespace App\Core;
  * Файловые примитивы для бинарников (этап 5E-1).
  *
  * Данные форума живут в SQLite; файлами остаются только бинарники вложений
- * (attachments/files/{id}.{ext} + миниатюры) и их корзина (trash/post_{t}_{p}/).
+ * (attachments/files/{xx}/{hash}.bin + миниатюры) и их корзина (trash/post_{t}_{p}/).
  * Этот класс — узкий I/O-слой для них: атомарная запись tmp+rename с проверкой
  * результата ввода-вывода, валидация путей, O(1)-перемещение и рекурсивное
  * удаление каталога.
  *
- * Блокировки (этап 5E-3c): реестр захватов процесса живёт здесь — FileDB
- * удалён. Мьютекс реентерабельный: вложенный захват того же пути не блокирует
- * сам себя (важно для каскадов Topic::delete → Attachment::deleteForTopic).
- * Правило «пул или сайдкар» (isPooledLock) сохраняет прежние пути замков:
- * массовые leaf-бинарники берут замок из пула locks/, мьютексы сущностей
- * (topics/{id}.json, scheduled/{id}.json) — сайдкар рядом с путём.
+ * Блокировки: механика захвата живёт в App\Core\Lock — едином фасаде flock для
+ * Files и HttpCache. Здесь остаётся только ПОЛИТИКА ПУТЕЙ: правило «пул или
+ * сайдкар» (isPooledLock/lockPathFor). Мьютекс реентерабельный по lock-файлу:
+ * вложенный захват того же пути не блокирует сам себя (важно для каскадов
+ * Topic::delete → Attachment::deleteForTopic), и коллизия пула тоже не
+ * блокирует сам себя, т.к. два ресурса дают один lock-файл.
+ *
+ * deleteFileUnlocked() — удаление без захвата: для вызывающего, который уже
+ * держит замок сущности/блоба. Вложенный сайдкар под leaf-замком пула нарушает
+ * порядок захвата и при коллизии слотов даёт цикл ожидания.
  *
  * Журналов, JSON-снапшотов и кэша здесь нет — это таблицы БД (этапы 0…5D).
  *
  * Этап 5E-2: сюда же переехали обходы уборки файловой части (gcTmp,
  * walkIncremental, gcTrash) — Cron и StorageGC вызывают Files.
- * Этап 5E-3c: реестр замков переехал сюда из FileDB; FileDB удалён.
+ *
+ * Курсоры инкрементальных обходов — строки в meta, а не файлы: это служебное
+ * состояние прохода, а не данные хранилища. Файлов cron/gc_*_state больше нет.
  */
 final class Files
 {
     private const LOCK_TIMEOUT_SEC = 5.0;
-
-    /** @var array<string, array{fh: resource, depth: int}> */
-    private static array $locks = [];
 
     /**
      * Абсолютный путь внутри хранилища. Пустой путь, NUL и «..» запрещены:
@@ -76,13 +79,11 @@ final class Files
             throw new \InvalidArgumentException('Недопустимый путь: ' . $file);
         }
         self::ensureDir(dirname($file));
-
         $tmp = $file . '.' . bin2hex(random_bytes(8)) . '.tmp';
         $h = @fopen($tmp, 'xb');
         if ($h === false) {
             throw new \RuntimeException('Не удалось создать временный файл: ' . $tmp);
         }
-
         try {
             self::writeAll($h, $contents, $file);
             if (!fflush($h)) {
@@ -94,7 +95,6 @@ final class Files
             @unlink($tmp);
             throw $e;
         }
-
         if (!@fclose($h)) {
             @unlink($tmp);
             throw new \RuntimeException('Не удалось закрыть временный файл: ' . $file);
@@ -133,7 +133,6 @@ final class Files
         $file = self::path($relative);
         clearstatcache(true, $file);
         if (!is_file($file)) return null;
-
         $raw = @file_get_contents($file);
         if ($raw === false) {
             throw new \RuntimeException('Не удалось прочитать файл: ' . $file);
@@ -148,7 +147,6 @@ final class Files
         $to   = self::path($toRelative);
         clearstatcache(true, $from);
         if (!file_exists($from)) return false;
-
         self::ensureDir(dirname($to));
         if (!@rename($from, $to)) {
             throw new \RuntimeException('Не удалось переместить: ' . $from . ' → ' . $to);
@@ -158,15 +156,24 @@ final class Files
 
     public static function deleteFile(string $relative): bool
     {
+        return (bool)self::withLock($relative, static fn (): bool => self::deleteFileUnlocked($relative));
+    }
+
+    /**
+     * Удаление файла БЕЗ захвата замка — для вызывающего, который уже держит
+     * замок сущности или блоба. Брать под leaf-замком пула ещё и сайдкар
+     * удаляемого файла нельзя: это обратный порядок захвата (пул → сущность),
+     * а при коллизии слотов пула — цикл ожидания. false — файла нет.
+     */
+    public static function deleteFileUnlocked(string $relative): bool
+    {
         $file = self::path($relative);
-        return (bool)self::withLock($relative, static function () use ($file): bool {
-            clearstatcache(true, $file);
-            if (!is_file($file)) return false;
-            if (!@unlink($file)) {
-                throw new \RuntimeException('Не удалось удалить файл: ' . $file);
-            }
-            return true;
-        });
+        clearstatcache(true, $file);
+        if (!is_file($file)) return false;
+        if (!@unlink($file)) {
+            throw new \RuntimeException('Не удалось удалить файл: ' . $file);
+        }
+        return true;
     }
 
     /**
@@ -178,12 +185,10 @@ final class Files
         if (str_contains($relative, '..')) return false;
         $dir = self::path($relative);
         if (!is_dir($dir)) return false;
-
         $real = realpath($dir);
         $root = realpath(STORAGE_PATH);
         if ($real === false || $root === false || $real === $root) return false;
         if (!str_starts_with($real . DIRECTORY_SEPARATOR, $root . DIRECTORY_SEPARATOR)) return false;
-
         $items = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($real, \FilesystemIterator::SKIP_DOTS),
             \RecursiveIteratorIterator::CHILD_FIRST
@@ -201,7 +206,7 @@ final class Files
         return @rmdir($real);
     }
 
-    // ---------- Блокировки (реестр переехал из FileDB на этапе 5E-3c) ----------
+    // ---------- Блокировки (механика — в Lock, здесь политика путей) ----------
 
     /**
      * Мьютекс вокруг файловой части операции. Реентерабельный: вложенный захват
@@ -210,13 +215,9 @@ final class Files
      */
     public static function withLock(string $relative, callable $fn): mixed
     {
-        $file = self::path($relative);
-        self::acquireLock($file);
-        try {
-            return $fn();
-        } finally {
-            self::releaseLock($file);
-        }
+        $file     = self::path($relative);
+        $lockFile = self::lockPathFor($file);
+        return Lock::withLock($lockFile, $fn, self::LOCK_TIMEOUT_SEC, Lock::POLL_US, $relative);
     }
 
     /**
@@ -261,51 +262,11 @@ final class Files
         return $file . '.lock';
     }
 
-    /** @return resource */
-    private static function acquireLock(string $file)
-    {
-        $lockFile = self::lockPathFor($file);
-        if (isset(self::$locks[$lockFile])) {
-            self::$locks[$lockFile]['depth']++;
-            return self::$locks[$lockFile]['fh'];
-        }
-
-        self::ensureDir(dirname($lockFile));
-        $fh = @fopen($lockFile, 'c+');
-        if ($fh === false) {
-            throw new \RuntimeException('Не удалось открыть lock-файл: ' . $lockFile);
-        }
-
-        $deadline = microtime(true) + self::LOCK_TIMEOUT_SEC;
-        while (!@flock($fh, LOCK_EX | LOCK_NB)) {
-            if (microtime(true) >= $deadline) {
-                fclose($fh);
-                throw new \RuntimeException('Таймаут ожидания блокировки: ' . $lockFile);
-            }
-            usleep(10000);
-        }
-
-        self::$locks[$lockFile] = ['fh' => $fh, 'depth' => 1];
-        return $fh;
-    }
-
-    private static function releaseLock(string $file): void
-    {
-        $lockFile = self::lockPathFor($file);
-        if (!isset(self::$locks[$lockFile])) return;
-        if (--self::$locks[$lockFile]['depth'] > 0) return;
-
-        $fh = self::$locks[$lockFile]['fh'];
-        unset(self::$locks[$lockFile]);
-        @flock($fh, LOCK_UN);
-        @fclose($fh);
-    }
-
     // ---------- Инкрементальная уборка файловой части ----------
 
     /**
      * Уборка мусорных .tmp после сбоев записи (старше суток). Вероятностный
-     * триггер 1/500, из cron — $force=true. Обход инкрементальный, с курсором.
+     * триггер 1/500, из cron — $force=true. Обход инкрементальный, курсор в meta.
      */
     public static function gcTmp(bool $force = false): void
     {
@@ -321,18 +282,20 @@ final class Files
     /**
      * Инкрементальный обход хранилища с курсором и бюджетом времени: за вызов
      * работаем не дольше $budgetSec, позиция (список оставшихся каталогов +
-     * текущий каталог + смещение) хранится в state-файле и продолжается при
+     * текущий каталог + смещение) хранится строкой в meta и продолжается при
      * следующем вызове. Так периодическая уборка не делает полный рекурсивный
      * скан сотен тысяч файлов за один раз. Возвращает true по завершении обхода.
+     *
+     * $cursorKey — ключ в meta (не путь!): курсор — служебное состояние прохода,
+     * а не данные хранилища. Файлов cron/gc_*_state больше не создаётся.
      */
-    public static function walkIncremental(string $stateRel, callable $visit, float $budgetSec = 0.1): bool
+    public static function walkIncremental(string $cursorKey, callable $visit, float $budgetSec = 0.1): bool
     {
         $root = realpath(STORAGE_PATH);
         if ($root === false || !is_dir($root)) return true;
 
-        $stateFile = self::path($stateRel);
         $state = null;
-        $raw = self::rawGet($stateFile);
+        $raw = Db::metaGet($cursorKey);
         if ($raw !== null) {
             $decoded = json_decode($raw, true);
             if (is_array($decoded)) $state = $decoded;
@@ -343,7 +306,7 @@ final class Files
         while (microtime(true) < $deadline) {
             if ($state['dir'] === null) {
                 if (($state['pending'] ?? []) === []) {
-                    if (is_file($stateFile)) @unlink($stateFile);
+                    Db::run('DELETE FROM meta WHERE key = ?', [$cursorKey]);
                     return true;
                 }
                 $state['dir'] = array_pop($state['pending']);
@@ -372,12 +335,11 @@ final class Files
             }
         }
 
-        self::ensureDir(dirname($stateFile));
-        self::atomicWrite($stateFile, json_encode([
+        Db::metaSet($cursorKey, json_encode([
             'pending' => array_values($state['pending'] ?? []),
             'dir'     => $state['dir'],
             'off'     => (int)$state['off'],
-        ]), false);
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         return false;
     }
 
@@ -404,17 +366,5 @@ final class Files
                 }
             }
         }
-    }
-
-    /** Сырое чтение по абсолютному пути: нет файла — null, нечитаемый — ошибка. */
-    private static function rawGet(string $file): ?string
-    {
-        clearstatcache(true, $file);
-        if (!is_file($file)) return null;
-        $raw = @file_get_contents($file);
-        if ($raw === false) {
-            throw new \RuntimeException('Не удалось прочитать файл: ' . $file);
-        }
-        return $raw;
     }
 }

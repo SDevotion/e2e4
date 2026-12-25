@@ -22,6 +22,15 @@ namespace App\Core;
  * рендера, сохранила бы устаревшее тело под НОВОЙ версией и отдавала его гостям
  * до TTL. Под зафиксированной (старой) версии такое тело просто осиротеет:
  * читатели считают ключ от текущей ревизии и его не увидят, TTL уберёт запись.
+ * v6.4: самодельный flock в guard() заменён единым фасадом Lock. Ожидание 2 с,
+ * пауза 5 мс и деградация в null сохранены; освобождающий callable идемпотентен,
+ * захват участвует в общем реестре и в наблюдении за порядком блокировок.
+ * v6.5: замок рендера берётся из ПУЛА на 256 слотов (locks/http_{xx}.lock), а не
+ * по файлу на каждый «адрес × страница». Число файлов замков стало константой.
+ * Коллизия слота лишь сериализует два рендера: guard ждёт до 2 с и деградирует
+ * в рендер без замка — корректность не меняется. Пул НЕ удаляется уборкой:
+ * unlink файла замка между проверкой flock и удалением дал бы двух владельцев
+ * на разных inode. StorageGC::gcHttpLocks() снят вместе с TTL-эвристикой.
  *
  *  - Micro-cache только для гостей без session-cookie: GET '/'|'/section/{id}'|'/topic/{id}'.
  *  - ETag/304 для всех GET-200 HTML; авторизованным — private, no-cache.
@@ -29,6 +38,10 @@ namespace App\Core;
 final class HttpCache
 {
     private const TTL = 60;
+
+    /** Ожидание замка рендера и пауза поллинга (прежние значения guard). */
+    private const GUARD_WAIT_SEC = 2.0;
+    private const GUARD_POLL_US  = 5000;
 
     private static int $hits = 0;
     private static int $misses = 0;
@@ -204,26 +217,18 @@ final class HttpCache
      * рендерит страницу, остальные ждут (до 2 с) и подхватывают готовый кэш.
      * Инвалидация по ContentVersion остаётся мгновенной. null — рендер без замка
      * (деградация при недоступности flock). Используется только в App::run.
+     *
+     * Слот пула (256), а не файл на страницу: число замков константно. Коллизия
+     * слота сериализует два рендера, но не ломает корректность — после захвата
+     * serveHit() перепроверяет кэш СВОЕЙ страницы.
      * @return callable|null
      */
     public static function guard(): ?callable
     {
         if (!self::eligible()) return null;
-        $dir = STORAGE_PATH . '/locks';
-        if (!is_dir($dir)) @mkdir($dir, 0775, true);
-        $file = $dir . '/http_' . sha1(self::lockId()) . '.lock';
-        $fh = @fopen($file, 'c+');
-        if ($fh === false) return null;
-
-        $deadline = microtime(true) + 2.0;
-        while (!@flock($fh, LOCK_EX | LOCK_NB)) {
-            if (microtime(true) >= $deadline) { fclose($fh); return null; }
-            usleep(5000);
-        }
-        return static function () use ($fh): void {
-            @flock($fh, LOCK_UN);
-            @fclose($fh);
-        };
+        $id   = self::lockId();
+        $file = STORAGE_PATH . '/locks/http_' . substr(sha1($id), 0, 2) . '.lock';
+        return Lock::guard($file, self::GUARD_WAIT_SEC, self::GUARD_POLL_US, $id);
     }
 
     public static function counters(): array

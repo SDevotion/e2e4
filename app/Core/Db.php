@@ -9,7 +9,6 @@ namespace App\Core;
  * BEGIN IMMEDIATE с повторной проверкой версии.
  * WAL, busy_timeout, synchronous=NORMAL, foreign_keys=ON.
  * tx() — BEGIN IMMEDIATE, вложенность через savepoints.
- * lock()/unlock()/locked() — advisory-локи с TTL в таблице locks.
  * version()/bumpVersion() — посущностные ревизии для ключей кэша
  * (замена mtime:size:inode файлов); бамп в одной транзакции с записью.
  *
@@ -37,6 +36,16 @@ namespace App\Core;
  * а не сам блоб: SQLite больше не читает/сравнивает сотни КБ на каждом set.
  * v23: is_news в topics/scheduled — новостные темы: карточка ленты всегда
  * показывает стартовое сообщение; сортировка и счётчики не затрагиваются.
+ * v24: advisory-локи удалены целиком. Взаимное исключение — flock через
+ * App\Core\Lock (ядро освобождает замок при падении процесса, TTL не нужен),
+ * дроссели и отметки — meta/cron_jobs. Таблица locks больше не создаётся
+ * (строка убрана из миграции 1) и снимается миграцией 24 у баз, уже стоявших
+ * на v1…v23. Методы lock()/unlock()/locked() удалены; возврат старого паттерна
+ * ловит сканер tests/cases/_locksrc.php.
+ * v25: корзина вложений переезжает в БД — мягкое удаление помечает строки
+ * attachments.deleted_at, они продолжают держать блобы (Blobs::refs считает
+ * и корзинные ссылки); каталог корзины и манифест больше не создаются.
+ * TTL-уборка строк и освобождение блобов — Post::gcTrash.
  *
  * v6 (perf): подготовленные запросы кэшируются на процесс, курсоры закрываются
  * сразу после выборки, ведутся счётчики запросов/времени SQL (stats()).
@@ -45,10 +54,17 @@ namespace App\Core;
  * мемо ключа, чтобы запись в том же процессе была видна сразу. Кросс-процессная
  * свежесть сохраняется: мемо живёт только в пределах запроса (как снапшоты
  * Settings/Section/Stats), а ключ записи HttpCache фиксируется на промахе (F7).
+ *
+ * v6.4: inTransaction() — состояние write-транзакции для наблюдателя блокировок
+ * (Lock): файловый замок под открытой транзакцией держит единственного писателя.
+ * Метод опирается на собственный счётчик вложенности и не открывает соединение.
+ * Откат в tx() — безусловный, но защищён от вторичной ошибки: опираться на
+ * PDO::inTransaction() нельзя — SQLite-драйвер не помечает транзакцию, открытую
+ * через exec('BEGIN'), и «умный» пропуск отката оставлял её открытой.
  */
 final class Db
 {
-    public const SCHEMA_VERSION = 23;
+    public const SCHEMA_VERSION = 25;
 
     private const DB_FILE         = 'database.sqlite';
     private const BUSY_TIMEOUT_MS = 10000;
@@ -77,7 +93,8 @@ final class Db
             'CREATE TABLE IF NOT EXISTS versions (key TEXT PRIMARY KEY, rev INTEGER NOT NULL DEFAULT 0)',
             "INSERT OR IGNORE INTO versions(key, rev) VALUES ('global', 0)",
             'CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)',
-            'CREATE TABLE IF NOT EXISTS locks (name TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)',
+            // Таблица locks здесь больше не создаётся (v24): advisory-локи
+            // заменены flock. Не возвращать — поймает сканер _locksrc.php.
         ],
         2 => [
             'CREATE TABLE IF NOT EXISTS queue (
@@ -342,6 +359,9 @@ final class Db
             // индекса scheduled/index.jsonl слиты в одну строку; счётчик id —
             // AUTOINCREMENT вместо scheduled/meta.json. Списки и планировщик
             // читают таблицу по (status, publish_at), а не весь журнал.
+            // ВНИМАНИЕ: is_news здесь быть НЕ должно — колонку добавляет миграция 23
+            // (ALTER и для topics, и для scheduled). Дубль в CREATE даёт
+            // «duplicate column name» на первой же миграции чистой базы.
             'CREATE TABLE IF NOT EXISTS scheduled (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 kind TEXT NOT NULL DEFAULT \'topic\',
@@ -417,8 +437,9 @@ final class Db
             // Корзина сообщений (этап 4B-1) вместо trash/post_{t}_{p}/body.md,
             // meta.json и журнала trash/post_index.jsonl. Тело и снапшот метаданных
             // лежат в строке; TTL считается по deleted_at, а не по mtime каталога.
-            // Бинарники вложений и их манифест остаются файлами в том же каталоге —
-            // их убирает Files::gcTrash.
+            // Вложения корзины живут в БД: строки attachments помечаются deleted_at
+            // (миграция 25) и держат блобы, пока не истечёт TTL; окончательная уборка
+            // строк и файлов — Post::gcTrash. Файловый каталог корзины не создаётся.
             'CREATE TABLE IF NOT EXISTS trash_posts (
                 topic_id INTEGER NOT NULL,
                 post_id INTEGER NOT NULL,
@@ -570,6 +591,20 @@ final class Db
             'ALTER TABLE topics ADD COLUMN is_news INTEGER NOT NULL DEFAULT 0',
             'ALTER TABLE scheduled ADD COLUMN is_news INTEGER NOT NULL DEFAULT 0',
         ],
+        24 => [
+            // Advisory-локи удалены: взаимное исключение — flock (App\Core\Lock),
+            // дроссели и отметки — meta/cron_jobs. Таблица не создаётся с миграции 1
+            // (строка убрана); здесь она снимается у базы, уже стоявшей на v1…v23.
+            // DROP IF EXISTS идемпотентен и для чистой установки — no-op.
+            'DROP TABLE IF EXISTS locks',
+        ],
+        25 => [
+            // Корзина вложений переезжает в БД: мягкое удаление — отметка deleted_at.
+            // Строка остаётся и держит ссылку на блоб (Blobs::refs считает и корзинные),
+            // каталог корзины и манифест больше не создаются. TTL — Post::gcTrash.
+            'ALTER TABLE attachments ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0',
+            'CREATE INDEX IF NOT EXISTS idx_attachments_deleted ON attachments(deleted_at)',
+        ],
     ];
 
     public static function path(): string
@@ -634,9 +669,17 @@ final class Db
                 self::$txDepth--;
                 return $result;
             } catch (\Throwable $e) {
-                $pdo->exec('ROLLBACK TO SAVEPOINT ' . $sp);
-                $pdo->exec('RELEASE SAVEPOINT ' . $sp);
+                // Глубину снимаем до отката, чтобы счётчик не протёк, даже если
+                // откат бросит вторично. Сам откат — безусловный: полагаться на
+                // PDO::inTransaction() нельзя — драйвер не помечает транзакцию,
+                // открытую через exec('SAVEPOINT'), и пропуск оставлял её открытой.
                 self::$txDepth--;
+                try {
+                    $pdo->exec('ROLLBACK TO SAVEPOINT ' . $sp);
+                    $pdo->exec('RELEASE SAVEPOINT ' . $sp);
+                } catch (\Throwable $e2) {
+                    error_log('[Db] savepoint rollback: ' . $e2->getMessage());
+                }
                 throw $e;
             }
         }
@@ -649,10 +692,30 @@ final class Db
             self::$txDepth = 0;
             return $result;
         } catch (\Throwable $e) {
-            $pdo->exec('ROLLBACK');
             self::$txDepth = 0;
+            // Откат безусловный: мы точно открыли транзакцию (см. $txDepth).
+            // try/catch страхует от вторичной ошибки, если SQLite уже откатил
+            // её сам (например, при SQLITE_FULL) — иначе она заместила бы
+            // исходную причину падения.
+            try {
+                $pdo->exec('ROLLBACK');
+            } catch (\Throwable $e2) {
+                error_log('[Db] rollback: ' . $e2->getMessage());
+            }
             throw $e;
         }
+    }
+
+    /**
+     * Открыта ли write-транзакция. НЕ создаёт соединение: наблюдателю
+     * блокировок (Lock) нужен ответ и там, где БД ещё не подключали.
+     * Источник истины — собственный счётчик вложенности; на него можно
+     * положиться, в отличие от PDO::inTransaction() при BEGIN через exec().
+     */
+    public static function inTransaction(): bool
+    {
+        if (self::$txDepth > 0) return true;
+        return self::$pdo !== null && self::$pdo->inTransaction();
     }
 
     public static function run(string $sql, array $params = []): int
@@ -777,31 +840,6 @@ final class Db
         );
         // Запись в этом же процессе должна быть видна сразу (F8).
         unset(self::$versions[$key]);
-    }
-
-    public static function lock(string $name, int $ttl): bool
-    {
-        $now = time();
-        return (bool)self::tx(static function () use ($name, $now, $ttl): bool {
-            $exp = Db::scalar('SELECT expires_at FROM locks WHERE name = ?', [$name]);
-            if ($exp !== null && (int)$exp > $now) return false;
-            Db::run(
-                'INSERT INTO locks(name, expires_at) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET expires_at = excluded.expires_at',
-                [$name, $now + $ttl]
-            );
-            return true;
-        });
-    }
-
-    public static function unlock(string $name): void
-    {
-        self::run('DELETE FROM locks WHERE name = ?', [$name]);
-    }
-
-    public static function locked(string $name): bool
-    {
-        $exp = self::scalar('SELECT expires_at FROM locks WHERE name = ?', [$name]);
-        return $exp !== null && (int)$exp > time();
     }
 
     public static function reset(): void
