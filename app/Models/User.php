@@ -180,13 +180,16 @@ final class User
         $now      = time();
 
         try {
-            $id = Db::tx(static function () use ($username, $nameKey, $emailKey, $hash, $isActivated, $now): int {
+            $id = Db::tx(static function () use ($username, $nameKey, $email, $emailKey, $hash, $isActivated, $now): int {
+                // email — оригинальный регистр (local-part теоретически case-sensitive,
+                // письма должны уходить на адрес как введён); email_key — lower для
+                // UNIQUE-индекса и регистронезависимого поиска.
                 Db::run(
                     'INSERT INTO users(username, name_key, email, email_key, password_hash, role,
                         is_blocked, is_activated, created_at, about, location, website,
                         topics_count, posts_count, password_changed_at, must_change_password, anonymized)
                      VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0)',
-                    [$username, $nameKey, $emailKey, $emailKey, $hash, 'user', $isActivated ? 1 : 0, $now, '', '', '']
+                    [$username, $nameKey, $email, $emailKey, $hash, 'user', $isActivated ? 1 : 0, $now, '', '', '']
                 );
                 $newId = (int)Db::pdo()->lastInsertId();
                 self::bumpRoleCount('user', 1);
@@ -202,7 +205,7 @@ final class User
         return [
             'id'            => $id,
             'username'      => $username,
-            'email'         => $emailKey,
+            'email'         => $email,
             'password_hash' => $hash,
             'role'          => 'user',
             'is_blocked'    => false,

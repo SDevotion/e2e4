@@ -11,8 +11,9 @@ use App\Core\Paginator;
  *
  * reads(user_id, topic_id, last_post_id) — метка на тему;
  * read_baseline(user_id, ts)             — отметка «прочитано всё».
- * markAll остаётся O(1)-записью: удаляем per-topic строки и ставим baseline,
- * карту всех тем не материализуем.
+ * markAll: удаляем per-topic строки, ставим baseline = now-1 и снимаем
+ * граничные метки тем текущей секунды (last_post_at >= now). Карту всех тем
+ * не материализуем; в обычную секунду граничных тем нет — запись O(1).
  *
  * v6 (perf): подсчёт и страница непрочитанного считаются SQL-запросом
  * (topics LEFT JOIN reads по PK + baseline), а не проходом по ВСЕМУ индексу
@@ -36,6 +37,12 @@ use App\Core\Paginator;
  * если сообщение уже прочитано. На горячем GET вошедшего, который дочитал тему,
  * это read вместо write-UPSERT (чтения не блокируют единственного писателя).
  * Гонка двух отметок по-прежнему разрешается условием UPSERT «только вперёд».
+ *
+ * v6.4: граница секунды в markAll. baseline = now-1 + снимок last_post_id тем
+ * текущей секунды: пост, созданный в ТУ ЖЕ секунду ПОСЛЕ отметки, имеет id
+ * больше снятой метки и остаётся непрочитанным. Раньше baseline = now при
+ * строгом «last_post_at > baseline» навсегда прятал такие посты. Условия
+ * непрочитанного (isUnread/unreadSql/pruneStale) не менялись.
  */
 final class Reads
 {
@@ -120,27 +127,45 @@ final class Reads
         }
     }
 
-    /** «Отметить всё прочитанным»: считаем непрочитанные, затем baseline + сброс меток. */
+    /**
+     * «Отметить всё прочитанным»: считаем непрочитанные, затем baseline + сброс
+     * меток + граничный снимок текущей секунды.
+     *
+     * Граница секунды: baseline ставится на now-1, а темы, активные в текущую
+     * секунду (last_post_at >= now), получают метку своего last_post_id на
+     * момент отметки. Пост, созданный в ту же секунду ПОСЛЕ markAll, имеет
+     * больший id и остаётся непрочитанным; всё, что было до отметки, прочитано.
+     * В обычную секунду активных тем нет — запись остаётся O(1).
+     */
     public static function markAll(int $userId): int
     {
         if ($userId <= 0) return 0;
 
         $count = self::countUnread($userId);
         $now = time();
+        $baseline = $now - 1;
 
-        Db::tx(static function () use ($userId, $now): void {
+        Db::tx(static function () use ($userId, $now, $baseline): void {
             // Заодно уходят метки удалённых тем — отдельный проход не нужен.
             Db::run('DELETE FROM reads WHERE user_id = ?', [$userId]);
+            // Граничный снимок: «прочитано до этого id» для тем текущей секунды.
+            Db::run(
+                'INSERT INTO reads(user_id, topic_id, last_post_id)
+                 SELECT ?, id, last_post_id FROM topics WHERE last_post_at >= ?',
+                [$userId, $now]
+            );
             Db::run(
                 'INSERT INTO read_baseline(user_id, ts) VALUES(?, ?)
                  ON CONFLICT(user_id) DO UPDATE SET ts = excluded.ts',
-                [$userId, $now]
+                [$userId, $baseline]
             );
             Db::bumpVersion(self::versionKey($userId));
         });
 
-        self::$maps[$userId] = [];
-        self::$baselines[$userId] = $now;
+        // Карта меток изменилась (появились граничные строки) — снапшот запроса
+        // больше не годится, перечитаем лениво при следующем обращении.
+        unset(self::$maps[$userId]);
+        self::$baselines[$userId] = $baseline;
 
         return $count;
     }
