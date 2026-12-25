@@ -9,6 +9,7 @@ use App\Core\Files;
 use App\Core\Paginator;
 use App\Core\Queue;
 use App\Core\RateLimiter;
+use App\Core\RememberMe;
 
 /**
  * Пользователи в таблице users (этап 2A миграции).
@@ -284,6 +285,8 @@ final class User
                 'UPDATE users SET password_hash = ?, password_changed_at = ?, must_change_password = 0 WHERE id = ?',
                 [$hash, $now, $id]
             );
+            // Смена пароля гасит и remember-токены всех устройств.
+            RememberMe::forgetForUser($id);
             return [self::find($id), $hadInitial];
         });
 
@@ -326,6 +329,7 @@ final class User
         Reads::forgetForUser($id);
         PasswordReset::forgetForUser($id);
         EmailVerification::forgetForUser($id);
+        RememberMe::forgetForUser($id);
         Authors::forget($id);
         return true;
     }
@@ -504,6 +508,7 @@ final class User
         Authors::forget($id);
         PasswordReset::forgetForUser($id);
         EmailVerification::forgetForUser($id);
+        RememberMe::forgetForUser($id);
 
         // Свободные черновики вложений автора убираем сразу: привязанные файлы
         // уже ушли в каскаде тем/сообщений, закреплённые — в каскаде отложенных.
