@@ -67,3 +67,21 @@
 
 ```bash
 php -S 127.0.0.1:8080 -t public public/index.php
+```
+
+### Пример nginx
+```bash
+server {
+    listen 80;
+    server_name forum.example.com;
+    root /path/to/e2e4/public;
+    index index.php;
+
+    location / { try_files $uri /index.php?$query_string; }
+    location ~ \.php$ {
+        include fastcgi_params;
+        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+    }
+}
+```
