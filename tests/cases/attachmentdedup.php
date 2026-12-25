@@ -116,18 +116,19 @@ test('дедуп: корзина общего файла не ломает жи�
     resetLocalSnapshots();
 
     assertTrue(Files::get($path) !== null, 'живая ссылка второго сообщения цела');
-    $trashRel = 'trash/post_' . $tid . '_' . (int)$reply['id'];
-    assertTrue(Files::get($trashRel . '/attachments/' . $ia . '.txt') === 'shared', 'копия в корзине');
-    assertTrue(Files::get($trashRel . '/attachments.json') !== null, 'манифест на месте');
+    assertSame([], Attachment::forPost($tid, (int)$reply['id']), 'вложения удалённого сообщения не в живых');
+    assertTrue((int)Attachment::find($ia)['deleted_at'] > 0, 'строка помечена, а не удалена');
+    assertFalse(is_dir(STORAGE_PATH . '/trash/post_' . $tid . '_' . (int)$reply['id']), 'каталога корзины нет');
 
     Post::restore($tid, (int)$reply['id']);
     resetLocalSnapshots();
     assertTrue(Attachment::find($ia) !== null);
+    assertSame(0, (int)Attachment::find($ia)['deleted_at']);
     assertSame($path, Attachment::filePath(Attachment::find($ia)));
     assertSame(1, (int)Db::scalar('SELECT COUNT(*) FROM attachment_blobs'), 'дубликат блоба не создан');
 });
 
-test('дедуп: последней ссылки файл уезжает в корзину, восстановление ссылается на новый блоб', function () {
+test('дедуп: последней ссылки файл остаётся до уборки, восстановление возвращает тот же блоб', function () {
     [$topic, $reply] = dedupTopic(10);
     $tid = (int)$topic['id'];
     $a = dedupUpload(10, 'a.txt', 'payload');
@@ -137,11 +138,12 @@ test('дедуп: последней ссылки файл уезжает в к�
 
     Post::delete($tid, (int)$reply['id']);
     resetLocalSnapshots();
-    assertTrue(Files::get($path) === null, 'файл переехал в корзину');
-    assertSame(0, (int)Db::scalar('SELECT COUNT(*) FROM attachment_blobs'));
+    assertTrue(Files::get($path) !== null, 'блоб жив: корзинная ссылка держит его');
+    assertSame(1, (int)Db::scalar('SELECT COUNT(*) FROM attachment_blobs'));
 
     $c = dedupUpload(10, 'c.txt', 'payload');
-    assertTrue(Files::get($path) !== null, 'новое содержимое записано заново');
+    assertTrue(Files::get($path) !== null, 'повторная загрузка ссылается на тот же блоб');
+    assertSame(1, (int)Db::scalar('SELECT COUNT(*) FROM attachment_blobs'), 'второй копии нет');
 
     Post::restore($tid, (int)$reply['id']);
     resetLocalSnapshots();

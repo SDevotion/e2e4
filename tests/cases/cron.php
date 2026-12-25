@@ -5,6 +5,7 @@ use App\Core\Cron;
 use App\Core\Db;
 use App\Core\Files;
 use App\Core\Legacy;
+use App\Core\Lock;
 use App\Core\Queue;
 use App\Models\ScheduledTopic;
 use App\Models\Topic;
@@ -15,6 +16,10 @@ use App\Models\User;
  * Обслуживание иначе писало бы снапшот Backup в реальный BASE_PATH/backups,
  * а дедупликация добавляла бы свою строку в Cron::stats() и ломала проверку
  * «занятая группа ничего не запускала». Этап 1B: маркер — cron_jobs.last_run.
+ *
+ * Фаза A1: замок группы — flock через Lock, а не строка в таблице locks.
+ * «Занято» имитируется сырым flock на отдельном дескрипторе: flock различает
+ * open-описания, поэтому конфликтует даже внутри одного процесса.
  */
 function cronSkipMaintenance(): void
 {
@@ -30,7 +35,6 @@ function cronSkipMaintenance(): void
 test('cron: tick выполняет задачи очереди и пишет статистику', function () {
     seedForum();
     cronSkipMaintenance();
-
     Legacy::logAppend('cron/testlog', ['id' => 1, 'v' => 'a']);
     Legacy::logAppend('cron/testlog', ['id' => 1, 'v' => 'b']);
     Queue::enqueue('log.compact', ['name' => 'cron/testlog']);
@@ -47,17 +51,14 @@ test('cron: tick выполняет задачи очереди и пишет с
 test('cron: повторный tick раньше срока пропускается, forceRun обходит TTL', function () {
     seedForum();
     cronSkipMaintenance();
-
     Cron::tick(); // первый проход — очередь пуста
-
     Queue::enqueue('log.compact', ['name' => 'cron/empty']);
-    Cron::tick(); // TTL свежий — задача остаётся в очереди
+    Cron::tick(); // срок ещё не подошёл — задача остаётся в очереди
     assertSame(1, count(Queue::pending()));
 
     $r = Cron::forceRun('queue');
     assertTrue($r['ok']);
     assertSame([], Queue::pending());
-
     $stats = Cron::stats();
     assertSame(2, (int)$stats['queue']['runs']);
 });
@@ -66,7 +67,6 @@ test('cron: tick публикует созревшие отложенные те
     seedForum();
     cronSkipMaintenance();
     $user = User::create('author', 'a@example.com', 'secret123');
-
     ScheduledTopic::create([
         'section_id'  => 1,
         'author_id'   => (int)$user['id'],
@@ -89,10 +89,8 @@ test('cron: tick публикует созревшие отложенные те
 test('cron: сбойная задача помечается failed и попадает в статистику', function () {
     seedForum();
     cronSkipMaintenance();
-
     Queue::enqueue('nope.unknown', []);
     Cron::tick();
-
     $stats = Cron::stats();
     assertSame(1, (int)$stats['queue']['failed']);
     assertSame(1, count(Queue::pending()), 'retryable-задача остаётся в очереди');
@@ -102,22 +100,27 @@ test('cron: занятая группа не запускается повтор
     seedForum();
     cronSkipMaintenance();
 
-    // Лок группы занят другим держателем (TTL в будущем), срок прохода уже подошёл.
-    Db::run(
-        'INSERT INTO locks(name, expires_at) VALUES(?, ?)
-         ON CONFLICT(name) DO UPDATE SET expires_at = excluded.expires_at',
-        ['cron_queue', time() + 3600]
-    );
+    // Замок группы держит другой держатель, срок прохода уже подошёл.
+    $lockFile = Lock::jobFile('cron_queue');
+    Files::ensureDir(dirname($lockFile));
+    $fh = fopen($lockFile, 'c+');
+    assertTrue(is_resource($fh));
+    assertTrue(flock($fh, LOCK_EX));
 
     try {
         $r = Cron::forceRun('queue');
         assertFalse($r['ok'], 'занятый замок — запуск отклоняется');
-
+        assertTrue(Lock::isHeld($lockFile), 'диспетчер видит занятую группу');
         Cron::tick(); // не должен упасть и не должен работать
         assertSame([], Cron::stats());
     } finally {
-        Db::run('DELETE FROM locks WHERE name = ?', ['cron_queue']);
+        flock($fh, LOCK_UN);
+        fclose($fh);
     }
+
+    // Замок освобождён — группа снова запускается.
+    assertFalse(Lock::isHeld($lockFile));
+    assertTrue(Cron::forceRun('queue')['ok']);
 });
 
 test('cron: forceRun неизвестной группы — ошибка', function () {
@@ -128,10 +131,8 @@ test('cron: forceRun неизвестной группы — ошибка', func
 test('cron: status отдаёт интервалы, счётчики и ближайший срок', function () {
     seedForum();
     cronSkipMaintenance();
-
     Cron::forceRun('queue');
     $status = Cron::status();
-
     assertTrue(isset($status['queue'], $status['maintenance'], $status['dedup']));
     assertSame(30, $status['queue']['interval']);
     assertSame(900, $status['maintenance']['interval']);
@@ -145,7 +146,6 @@ test('cron: status отдаёт интервалы, счётчики и ближ
 
 test('cron: maintenance убирает старый trash и пишет статистику', function () {
     seedForum();
-
     // Свежий «снапшот», чтобы Backup::maybeRun не создавал настоящий архив
     // в реальном каталоге проекта. После теста всё за собой убираем.
     $dir     = BASE_PATH . '/backups';

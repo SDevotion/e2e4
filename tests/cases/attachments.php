@@ -163,7 +163,7 @@ test('вложения: отмена отложенной публикации (
     assertTrue(Attachment::find((int)$a['id']) === null, 'файлы отменённой публикации удалены');
 });
 
-test('вложения: удаление сообщения уносит файлы в корзину, восстановление возвращает', function () {
+test('вложения: удаление сообщения помечает вложения, восстановление возвращает', function () {
     [$topic, $reply] = attTopic(10);
     $a = attMake(10, 'pic.png');
     Attachment::bind([$a['id']], 10, (int)$topic['id'], (int)$reply['id']);
@@ -173,18 +173,18 @@ test('вложения: удаление сообщения уносит фай�
     Post::delete((int)$topic['id'], (int)$reply['id']);
     resetLocalSnapshots();
     assertSame([], Attachment::forPost((int)$topic['id'], (int)$reply['id']));
-    assertTrue(Attachment::find((int)$a['id']) === null, 'запись удалена из живых');
-    assertTrue(Files::get($rel) === null, 'бинарник ушёл из живых');
-    $trashRel = 'trash/post_' . (int)$topic['id'] . '_' . (int)$reply['id'];
-    assertTrue(Files::get($trashRel . '/attachments.json') !== null, 'манифест в корзине');
-    assertTrue(Files::get($trashRel . '/attachments/' . (int)$a['id'] . '.png') !== null, 'бинарник в корзине');
+    $marked = Attachment::find((int)$a['id']);
+    assertTrue($marked !== null, 'строка остаётся (мягкое удаление)');
+    assertTrue((int)$marked['deleted_at'] > 0, 'помечена deleted_at');
+    assertTrue(Files::get($rel) !== null, 'бинарник на месте — корзинная ссылка держит блоб');
+    assertFalse(is_dir(STORAGE_PATH . '/trash/post_' . (int)$topic['id'] . '_' . (int)$reply['id']), 'каталога корзины нет');
 
     $restored = Post::restore((int)$topic['id'], (int)$reply['id']);
     assertTrue($restored !== null);
     resetLocalSnapshots();
     assertSame(1, count(Attachment::forPost((int)$topic['id'], (int)$reply['id'])));
-    assertTrue(Attachment::find((int)$a['id']) !== null);
-    assertTrue(Files::get($rel) !== null, 'бинарник вернулся');
+    assertSame(0, (int)Attachment::find((int)$a['id'])['deleted_at']);
+    assertTrue(Files::get($rel) !== null, 'бинарник цел');
 });
 
 test('вложения: окончательная уборка корзины удаляет файлы сообщения', function () {
@@ -195,15 +195,15 @@ test('вложения: окончательная уборка корзины �
     Post::delete((int)$topic['id'], (int)$reply['id']);
     resetLocalSnapshots();
 
-    $trashRel = 'trash/post_' . (int)$topic['id'] . '_' . (int)$reply['id'];
-    touch(STORAGE_PATH . '/' . $trashRel, time() - 8 * 86400);
-    clearstatcache();
-    Files::gcTrash(true);
+    // Старим запись корзины за пределы TTL (7 дней) и запускаем уборку.
+    Db::run('UPDATE trash_posts SET deleted_at = ? WHERE topic_id = ? AND post_id = ?',
+        [time() - 8 * 86400, (int)$topic['id'], (int)$reply['id']]);
+    Post::gcTrash(2.0);
 
-    assertTrue(!is_dir(STORAGE_PATH . '/' . $trashRel), 'каталог корзины удалён');
-    assertTrue(Files::get($rel) === null);
-    assertTrue(Attachment::find((int)$a['id']) === null);
-    assertTrue(Post::restore((int)$topic['id'], (int)$reply['id']) === null);
+    assertTrue(Files::get($rel) === null, 'блоб освобождён — ссылок не осталось');
+    assertTrue(Attachment::find((int)$a['id']) === null, 'строка вложения удалена жёстко');
+    assertTrue(Post::restore((int)$topic['id'], (int)$reply['id']) === null, 'восстановление невозможно');
+    assertFalse(is_dir(STORAGE_PATH . '/trash/post_' . (int)$topic['id'] . '_' . (int)$reply['id']));
 });
 
 test('вложения: удаление темы удаляет привязанные файлы', function () {
