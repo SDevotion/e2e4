@@ -5,7 +5,7 @@ declare(strict_types=1);
  * Дочерний процесс для тестов конкурентности.
  * Не запускается напрямую человеком — только из tests/run.php через runChildren().
  *
- *   php tests/child.php --storage=/tmp/... --job=counter --id=0 --n=100 --offset=0
+ *   php tests/child.php --storage=/tmp/... --job=queue --id=0 --n=100 --offset=0
  *
  * Печатает одну строку RESULT {json} и завершается с кодом 0/1.
  */
@@ -39,7 +39,6 @@ spl_autoload_register(static function (string $class): void {
 });
 
 use App\Core\Files;
-use App\Core\Legacy;
 use App\Core\Lock;
 use App\Core\Queue;
 use App\Core\RateLimiter;
@@ -62,27 +61,6 @@ function out(array $data): never
 
 try {
     switch ($job) {
-        case 'counter':
-            for ($i = 0; $i < $n; $i++) {
-                Legacy::mutate('conc/counter', static function (array &$d): void {
-                    $d['n'] = (int)($d['n'] ?? 0) + 1;
-                }, false);
-            }
-            out(['ok' => true, 'n' => $n]);
-
-        case 'append':
-            for ($i = 1; $i <= $n; $i++) {
-                Legacy::logAppend('conc/journal', ['id' => $offset + $i, 'w' => $worker]);
-            }
-            out(['ok' => true, 'n' => $n]);
-
-        case 'bigappend':
-            $pad = str_repeat('x', 2048);
-            for ($i = 1; $i <= $n; $i++) {
-                Legacy::logAppend('conc/big', ['id' => $offset + $i, 'w' => $worker, 'pad' => $pad]);
-            }
-            out(['ok' => true, 'n' => $n]);
-
         case 'queue':
             for ($i = 0; $i < $n; $i++) {
                 Queue::enqueue('test.noop', ['w' => $worker, 'i' => $i]);
@@ -114,8 +92,8 @@ try {
         case 'authrequest':
             // Контроллеры завершают запрос через exit (redirect/json), поэтому
             // результат снимаем в shutdown-обработчике: статус, тело, flash/old
-            // и user_id из сессии. Спецификация запроса — в test/authreq.
-            $req = Legacy::jsonRead('test/authreq');
+            // и user_id из сессии. Спецификация запроса — в test/authreq.json.
+            $req = json_decode((string)Files::get('test/authreq.json'), true) ?: [];
             $_SERVER['REQUEST_METHOD'] = (string)($req['method'] ?? 'POST');
             $_SERVER['REQUEST_URI'] = (string)($req['uri'] ?? '/');
             $_SERVER['SCRIPT_NAME'] = '/index.php';
@@ -177,7 +155,7 @@ try {
 
         case 'postcreate':
             // Конкурентное создание сообщений в одну тему (таблица posts, счётчик topics.post_seq).
-            $spec = Legacy::jsonRead('test/postcreate');
+            $spec = json_decode((string)Files::get('test/postcreate.json'), true) ?: [];
             $tid  = (int)$spec['topic_id'];
             $uid  = (int)$spec['author_id'];
             for ($i = 1; $i <= $n; $i++) {
