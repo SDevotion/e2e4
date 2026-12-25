@@ -150,7 +150,19 @@ final class AuthController extends Controller
         $settings = Settings::mail();
         $requireActivation = Settings::registrationRequiresActivation();
 
-        $user = User::create($username, $email, $password, !$requireActivation);
+        // UNIQUE-гонка: между проверками выше и INSERT параллельная регистрация
+        // могла занять имя/e-mail. User::create превращает нарушение UNIQUE в
+        // RuntimeException — показываем ошибку формы, а не отдаём 500.
+        try {
+            $user = User::create($username, $email, $password, !$requireActivation);
+        } catch (\RuntimeException $e) {
+            $errors = [];
+            if (User::findByName($username)) $errors[] = 'Это имя уже занято.';
+            if (User::findByEmail($email))   $errors[] = 'Этот e-mail уже зарегистрирован.';
+            if ($errors === [])              $errors[] = 'Это имя или e-mail уже заняты.';
+            $this->formFail($errors, ['username' => $username, 'email' => $email]);
+            return;
+        }
 
         // Всё, что было на форуме до регистрации, для новичка уже прочитано:
         // непрочитанными считаются только сообщения, появившиеся после регистрации
