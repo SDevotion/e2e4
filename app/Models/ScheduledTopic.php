@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Core\Db;
+use App\Core\Lock;
 use App\Core\Paginator;
 
 /**
@@ -13,22 +14,30 @@ use App\Core\Paginator;
  * Запись scheduled/{id}.json и строка индекса scheduled/index.jsonl слиты в
  * одну строку; счётчик id — AUTOINCREMENT вместо scheduled/meta.json. Списки
  * и планировщик читают таблицу по (status, publish_at), а не весь журнал.
- * Файлы scheduled/* больше не создаются и не читаются; TTL-маркер tick —
- * advisory-лок scheduled_tick в таблице locks (файл tick.lock не нужен).
+ * Файлы scheduled/* больше не создаются и не читаются.
  *
  * Статусы: pending (ждёт срока), published (опубликована), failed (отменена).
  * Списки показывают только pending; история — в логе модерации.
  *
  * Публикацию в срок выполняют bin/worker.php и tick(); publishOne() идемпотентен
- * и защищён advisory-локом записи (параллельный вызов не создаёт дубль).
+ * и защищён замком записи (параллельный вызов не создаёт дубль).
  * Права общие для тем и сообщений (scheduled.*), проверяются в контроллерах.
  *
  * Флаги темы (is_pinned/is_closed/is_news) хранятся в черновике и применяются
  * при публикации — «Новостная тема» переживает планирование и правку.
  *
  * Вложения закрепляются за записью сразу при create() (Attachment::reserve) —
- * между созданием и закреплением нет окна; сами файлы вложений переезжают
- * на этапе 4.
+ * между созданием и закреплением нет окна.
+ *
+ * v7 (фаза A2): два РАЗНЫХ механизма вместо двух advisory-локов.
+ *  - Замок записи — flock через Lock (locks/sched_{id % ITEM_LOCK_SLOTS}.lock).
+ *    Ядро освобождает его при падении процесса: TTL и «протухшее занято» не
+ *    нужны. Коллизия слота даёт лишь ложное «уже обрабатывается» (запись
+ *    останется pending и выйдет на следующем тике), но никогда — дубль.
+ *  - Проход планировщика (tick) — НЕ мьютекс, а дроссель «не чаще раза в
+ *    TICK_SECONDS» с ручным сбросом. Он обязан переживать процесс, поэтому
+ *    живёт отметкой в meta, а не замком: атомарный UPSERT с условием по
+ *    прежней отметке. flock здесь принципиально не подходит.
  */
 final class ScheduledTopic
 {
@@ -40,12 +49,14 @@ final class ScheduledTopic
 
     public const MIN_LEAD = 60;
     public const MAX_HORIZON = 365 * 86400;
+
+    /** Число слотов замков записей: фиксированный набор файлов в storage. */
+    public const ITEM_LOCK_SLOTS = 64;
+
     private const TICK_SECONDS = 30;
 
-    /** Advisory-лок прохода планировщика и защиты записи от двойной публикации. */
-    private const TICK_LOCK = 'scheduled_tick';
-    private const ITEM_LOCK = 'scheduled_item_';
-    private const ITEM_LOCK_TTL = 60;
+    /** Отметка последнего прохода планировщика (meta) — дроссель, не замок. */
+    private const TICK_MARKER = 'scheduled_tick_at';
 
     /** Колонки «строки индекса» — проекция для списков и планировщика. */
     private const INDEX_COLS = 'id, author_id, section_id, publish_at, status, kind, target_topic_id';
@@ -109,6 +120,7 @@ final class ScheduledTopic
     {
         $now  = time();
         $poll = $data['poll'] ?? null;
+
         $item = [
             'kind'            => (string)($data['kind'] ?? 'topic'),
             'target_topic_id' => (int)($data['target_topic_id'] ?? 0),
@@ -134,8 +146,8 @@ final class ScheduledTopic
         $id = Db::tx(static function () use ($item): int {
             Db::run(
                 'INSERT INTO scheduled(kind, target_topic_id, section_id, author_id, author_name, title, body,
-                        poll, attachments, is_pinned, is_closed, is_news, publish_at, status, topic_id, post_id, error,
-                        created_at, updated_at)
+                 poll, attachments, is_pinned, is_closed, is_news, publish_at, status, topic_id, post_id, error,
+                 created_at, updated_at)
                  VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     $item['kind'], $item['target_topic_id'], $item['section_id'], $item['author_id'],
@@ -157,6 +169,7 @@ final class ScheduledTopic
         // должно быть окна (единое правило атомарности вложений, как в
         // Post::delete / publishOne).
         Attachment::reserve($item['attachments'], (int)$item['author_id'], $id);
+
         return $item;
     }
 
@@ -172,6 +185,7 @@ final class ScheduledTopic
             $item['body']        = (string)$data['body'];
             $item['publish_at']  = (int)$data['publish_at'];
             $item['attachments'] = self::normalizeIds($data['attachments'] ?? $item['attachments']);
+
             if (!self::isPost($item)) {
                 $item['section_id'] = (int)$data['section_id'];
                 $item['title']      = (string)$data['title'];
@@ -184,8 +198,8 @@ final class ScheduledTopic
 
             Db::run(
                 'UPDATE scheduled SET body = ?, publish_at = ?, attachments = ?, section_id = ?, title = ?,
-                        poll = ?, is_pinned = ?, is_closed = ?, is_news = ?, updated_at = ?
-                  WHERE id = ? AND status = ?',
+                 poll = ?, is_pinned = ?, is_closed = ?, is_news = ?, updated_at = ?
+                 WHERE id = ? AND status = ?',
                 [
                     $item['body'], $item['publish_at'], json_encode($item['attachments']),
                     $item['section_id'], $item['title'],
@@ -213,6 +227,7 @@ final class ScheduledTopic
 
         // Закреплённые файлы больше не будут опубликованы — удаляем их.
         Attachment::deleteForScheduled($id);
+
         return $item;
     }
 
@@ -220,7 +235,6 @@ final class ScheduledTopic
     public static function forgetForUser(int $userId): array
     {
         if ($userId <= 0) return [];
-
         $deleted = [];
         foreach (Db::rows('SELECT id FROM scheduled WHERE author_id = ? ORDER BY id', [$userId]) as $row) {
             $item = self::delete((int)$row['id']);
@@ -237,6 +251,7 @@ final class ScheduledTopic
         if ($authorId !== null) { $where[] = 'author_id = ?'; $params[] = $authorId; }
         if ($status !== '')     { $where[] = 'status = ?';    $params[] = $status; }
         if ($where !== []) $sql .= ' WHERE ' . implode(' AND ', $where);
+
         // Прежний порядок: ожидающие сверху, затем по сроку, при равенстве — свежие id.
         $sql .= " ORDER BY (CASE WHEN status = 'pending' THEN 0 ELSE 1 END), publish_at ASC, id DESC";
 
@@ -244,6 +259,7 @@ final class ScheduledTopic
         foreach (Db::rows($sql, $params) as $row) {
             $rows[] = self::indexRow($row);
         }
+
         if ($filter !== null) {
             $rows = array_values(array_filter($rows, $filter));
         }
@@ -274,8 +290,8 @@ final class ScheduledTopic
         $rows = [];
         foreach (Db::rows(
             'SELECT ' . self::INDEX_COLS . " FROM scheduled
-              WHERE status = 'pending' AND publish_at <= ?
-              ORDER BY publish_at ASC, id ASC LIMIT {$limit}",
+             WHERE status = 'pending' AND publish_at <= ?
+             ORDER BY publish_at ASC, id ASC LIMIT {$limit}",
             [time()]
         ) as $row) {
             $rows[] = self::indexRow($row);
@@ -331,7 +347,6 @@ final class ScheduledTopic
             }
 
             $isPost = self::isPost($item);
-
             if ($isPost) {
                 $target = Topic::find((int)$item['target_topic_id']);
                 if ($target === null) {
@@ -378,7 +393,6 @@ final class ScheduledTopic
                         ['scheduled_id' => $id]
                     );
                 }
-
                 if (!empty($item['is_pinned'])) Topic::toggleFlag((int)$topic['id'], 'is_pinned');
                 if (!empty($item['is_closed'])) Topic::toggleFlag((int)$topic['id'], 'is_closed');
                 if (!empty($item['is_news'])) Topic::toggleFlag((int)$topic['id'], 'is_news');
@@ -398,6 +412,7 @@ final class ScheduledTopic
                     ['published', $topicId, $postId, '', $now, $id]
                 );
             });
+
             $item['status']     = 'published';
             $item['topic_id']   = $topicId;
             $item['post_id']    = $postId;
@@ -426,9 +441,9 @@ final class ScheduledTopic
     public static function tick(): void
     {
         try {
-            // TTL-замок вместо файла scheduled/tick.lock: не чаще раза в 30 секунд,
-            // параллельный проход не запускается, при падении замок сам протухает.
-            if (!Db::lock(self::TICK_LOCK, self::TICK_SECONDS)) return;
+            // Дроссель, а не мьютекс: не чаще раза в TICK_SECONDS. Отметка
+            // обязана переживать процесс, поэтому живёт в meta, а не в замке.
+            if (!self::claimTick()) return;
             self::publishDue();
         } catch (\Throwable $e) {
             error_log('[scheduled] tick: ' . $e->getMessage());
@@ -444,7 +459,6 @@ final class ScheduledTopic
         $format = strlen($value) === 16 ? 'Y-m-d\TH:i' : 'Y-m-d\TH:i:s';
         $dt = \DateTimeImmutable::createFromFormat($format, $value);
         if ($dt === false) return null;
-
         $errors = \DateTimeImmutable::getLastErrors();
         if (is_array($errors) && ($errors['warning_count'] > 0 || $errors['error_count'] > 0)) return null;
 
@@ -500,6 +514,7 @@ final class ScheduledTopic
         Db::tx(static function () use ($id, $error, $now): void {
             Db::run('UPDATE scheduled SET status = ?, error = ?, updated_at = ? WHERE id = ?', ['failed', $error, $now, $id]);
         });
+
         $item['status']     = 'failed';
         $item['error']      = $error;
         $item['updated_at'] = $now;
@@ -518,17 +533,38 @@ final class ScheduledTopic
     }
 
     /**
-     * Advisory-лок записи: параллельная публикация одной записи не создаёт дубль.
-     * null — замок занят другим процессом (TTL сам освободит его при падении).
+     * Атомарная заявка на проход планировщика: не чаще раза в TICK_SECONDS.
+     * Один UPSERT с условием по прежней отметке — SQLite сериализует запись,
+     * поэтому два параллельных процесса не пройдут оба. Условие эквивалентно
+     * прежнему advisory-локу: пропускаем, если last <= now - TICK_SECONDS.
+     */
+    private static function claimTick(): bool
+    {
+        $now = time();
+        return Db::run(
+            'INSERT INTO meta(key, value) VALUES(?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value
+             WHERE CAST(meta.value AS INTEGER) <= ?',
+            [self::TICK_MARKER, (string)$now, $now - self::TICK_SECONDS]
+        ) > 0;
+    }
+
+    /**
+     * Замок записи: параллельная публикация одной записи не создаёт дубль.
+     * flock через единый фасад — ядро снимает его при падении процесса, TTL
+     * не нужен. Слот фиксированного набора: коллизия даёт лишь ложное «занято»
+     * (запись останется pending), но не дубль.
+     * null — замок занят другим держателем.
      */
     private static function withItemLock(int $id, callable $fn): mixed
     {
-        $name = self::ITEM_LOCK . $id;
-        if (!Db::lock($name, self::ITEM_LOCK_TTL)) return null;
+        $name    = 'sched_' . ($id % self::ITEM_LOCK_SLOTS);
+        $release = Lock::guard(Lock::jobFile($name), 0.0, Lock::POLL_US, 'scheduled:' . $id);
+        if ($release === null) return null;
         try {
             return $fn();
         } finally {
-            Db::unlock($name);
+            $release();
         }
     }
 
@@ -538,9 +574,9 @@ final class ScheduledTopic
         return array_values(array_unique(array_map('intval', (array)$ids)));
     }
 
-    /** Новая/изменённая запись должна выйти без ожидания TTL планировщика. */
+    /** Новая/изменённая запись должна выйти без ожидания дросселя планировщика. */
     private static function forgetTick(): void
     {
-        Db::unlock(self::TICK_LOCK);
+        Db::run('DELETE FROM meta WHERE key = ?', [self::TICK_MARKER]);
     }
 }

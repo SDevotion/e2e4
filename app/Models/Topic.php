@@ -32,10 +32,6 @@ use App\Core\Queue;
  *   versions('section:{id}') — список раздела (HttpCache).
  * Бамп идёт в одной транзакции с записью, ContentVersion — там же.
  *
- * Темы, сообщения и корзина (этапы 3C/4B) в БД; опросы тоже, а вложения —
- * метаданные в БД, бинарники файлами. Вокруг мутаций сохраняется мьютекс темы
- * Files::withLock('topics/{id}.json').
- *
  * v6 (perf): списки двухшаговые — сначала id страницы по покрывающему индексу
  * (idx_topics_section_sort / idx_topics_feed_sort), затем записи страницы одним
  * IN-запросом (findMany). find() остаётся точечным и всегда свежим.
@@ -43,12 +39,20 @@ use App\Core\Queue;
  * v6.1 (perf): уборка корзины тем по TTL целиком переехала в cron (группа
  * «Обслуживание»). Вероятностный вызов из delete() убран: удаление темы — это
  * пользовательский запрос, ему не нужны обход корзины и файловые rmdir.
- * Гарантия срока жизни строки не изменилась: TTL соблюдает плановая уборка.
  *
  * v6.2 (perf, F6): время горячести (now/cutoff) в forSection передаётся binds —
  * текст SQL стабилен по секундам и не вымывает LRU кэш prepared statements.
- * Тумблер enabled (0/1) остаётся interpolated: два варианта текста, а bound-строка
- * в сравнении с целым в SQLite не сработала бы (разные affinity).
+ *
+ * v7: мьютекс темы остался ТОЛЬКО у delete() — единственной операции с
+ * файловыми частями (каскад вложений → блобы). Остальные мутации — чистые
+ * транзакции: BEGIN IMMEDIATE и так сериализует писателей, а файловый замок
+ * поверх них лишь плодил сайдкар на каждую тему и давал in_tx-нарушение, когда
+ * вызывающий уже держал транзакцию (Installer::seed → Post::create).
+ * refreshAfterDelete читает сообщения ВНУТРИ своей транзакции — иначе снимок
+ * мог бы разойтись с параллельным удалением.
+ * Stats получает строку, прочитанную ПОСЛЕ коммита: без мьютекса порядок
+ * применения агрегата может отличаться от порядка коммитов, а свежее чтение
+ * монотонно.
  */
 final class Topic
 {
@@ -62,9 +66,9 @@ final class Topic
     private static ?array $live = null;
 
     /**
-     * Мьютекс темы (только .lock-сайдкар, данных в файле нет). Держится вокруг
-     * операций с файловыми частями (бинарники вложений), чтобы они не разошлись
-     * с записью в БД.
+     * Мьютекс темы (только .lock-сайдкар, данных в файле нет). Нужен лишь
+     * delete(): под ним идёт файловая часть каскада вложений, и она не должна
+     * разойтись с записью в БД. Прочие мутации — чистые транзакции.
      */
     private static function lockPath(int $id): string
     {
@@ -103,9 +107,9 @@ final class Topic
     {
         Db::run(
             'UPDATE topics SET section_id = ?, title = ?, last_post_at = ?, last_post_user_id = ?,
-                    posts_count = ?, last_post_id = ?, is_pinned = ?, is_closed = ?, is_news = ?, hot_until = ?,
-                    recent_posts = ?, last_post_author_id = ?, last_post_created_at = ?, last_post_page = ?
-              WHERE id = ?',
+             posts_count = ?, last_post_id = ?, is_pinned = ?, is_closed = ?, is_news = ?, hot_until = ?,
+             recent_posts = ?, last_post_author_id = ?, last_post_created_at = ?, last_post_page = ?
+             WHERE id = ?',
             [
                 (int)$t['section_id'], (string)$t['title'], (int)$t['last_post_at'], (int)$t['last_post_user_id'],
                 (int)$t['posts_count'], (int)$t['last_post_id'], !empty($t['is_pinned']) ? 1 : 0,
@@ -156,7 +160,7 @@ final class Topic
         foreach (Db::rows(
             'SELECT id, section_id, last_post_id, last_post_at, is_pinned, is_news, hot_until,
                     last_post_author_id, last_post_created_at, last_post_page
-               FROM topics'
+             FROM topics'
         ) as $r) {
             $id = (int)$r['id'];
             $rows[$id] = [
@@ -233,11 +237,11 @@ final class Topic
         $ids = [];
         foreach (Db::rows(
             'SELECT id FROM topics WHERE section_id = ?
-              ORDER BY (CASE WHEN is_pinned = 1 THEN 2
-                             WHEN ' . $enabled . ' = 1 AND hot_until > ? AND last_post_at > ? THEN 1
-                             ELSE 0 END) DESC,
-                       last_post_at DESC, id DESC
-              LIMIT ' . $limit . ' OFFSET ' . $offset,
+             ORDER BY (CASE WHEN is_pinned = 1 THEN 2
+                            WHEN ' . $enabled . ' = 1 AND hot_until > ? AND last_post_at > ? THEN 1
+                            ELSE 0 END) DESC,
+                      last_post_at DESC, id DESC
+             LIMIT ' . $limit . ' OFFSET ' . $offset,
             [$sectionId, $now, $cutoff]
         ) as $row) {
             $ids[] = (int)$row['id'];
@@ -249,7 +253,6 @@ final class Topic
     public static function create(int $sectionId, int $authorId, string $title): array
     {
         $now = time();
-
         $topic = Db::tx(static function () use ($sectionId, $authorId, $title, $now): array {
             Db::run(
                 'INSERT INTO topics(section_id, author_id, title, created_at, last_post_at, last_post_user_id)
@@ -269,128 +272,119 @@ final class Topic
 
     public static function onNewPost(int $topicId, int $userId, int $postId): void
     {
-        Files::withLock(self::lockPath($topicId), static function () use ($topicId, $userId, $postId): void {
-            $topic = Db::tx(static function () use ($topicId, $userId, $postId): ?array {
-                $row = Db::row('SELECT * FROM topics WHERE id = ?', [$topicId]);
-                if ($row === null) return null;
+        $topic = Db::tx(static function () use ($topicId, $userId, $postId): ?array {
+            $row = Db::row('SELECT * FROM topics WHERE id = ?', [$topicId]);
+            if ($row === null) return null;
+            $data = self::hydrate($row);
 
-                $data = self::hydrate($row);
-                $now  = time();
-                $data['posts_count']          = (int)$data['posts_count'] + 1;
-                $data['last_post_at']         = $now;
-                $data['last_post_user_id']    = $userId;
-                $data['last_post_id']         = max((int)$data['last_post_id'], $postId);
-                $data['last_post_author_id']  = $userId;
-                $data['last_post_created_at'] = $now;
-                $data['last_post_page']       = intdiv(max(0, (int)$data['posts_count'] - 1), Paginator::PER_PAGE) + 1;
-                HotTopics::track($data, $now);
+            $now  = time();
+            $data['posts_count']          = (int)$data['posts_count'] + 1;
+            $data['last_post_at']         = $now;
+            $data['last_post_user_id']    = $userId;
+            $data['last_post_id']         = max((int)$data['last_post_id'], $postId);
+            $data['last_post_author_id']  = $userId;
+            $data['last_post_created_at'] = $now;
+            $data['last_post_page']       = intdiv(max(0, (int)$data['posts_count'] - 1), Paginator::PER_PAGE) + 1;
 
-                self::save($data);
-                self::bump($topicId, (int)$data['section_id']);
-                return $data;
-            });
-
-            if ($topic === null) return;
-            self::forgetLive();
-            Stats::onNewPost($topic);
+            HotTopics::track($data, $now);
+            self::save($data);
+            self::bump($topicId, (int)$data['section_id']);
+            return $data;
         });
+
+        if ($topic === null) return;
+        self::forgetLive();
+        // Агрегату отдаём строку ПОСЛЕ коммита: без мьютекса темы два параллельных
+        // ответа могут применить Stats в порядке, отличном от порядка коммитов.
+        // Свежее чтение монотонно, снапшот своей транзакции — нет.
+        Stats::onNewPost(self::find($topicId) ?? $topic);
     }
 
     public static function toggleFlag(int $id, string $flag): ?array
     {
         if (!in_array($flag, ['is_pinned', 'is_closed', 'is_news'], true)) return null;
 
-        return Files::withLock(self::lockPath($id), static function () use ($id, $flag): ?array {
-            $topic = Db::tx(static function () use ($id, $flag): ?array {
-                $row = Db::row('SELECT * FROM topics WHERE id = ?', [$id]);
-                if ($row === null) return null;
-
-                $data = self::hydrate($row);
-                $data[$flag] = empty($data[$flag]);
-                self::save($data);
-                self::bump($id, (int)$data['section_id']);
-                return $data;
-            });
-
-            if ($topic === null) return null;
-            self::forgetLive();
-            return $topic;
+        $topic = Db::tx(static function () use ($id, $flag): ?array {
+            $row = Db::row('SELECT * FROM topics WHERE id = ?', [$id]);
+            if ($row === null) return null;
+            $data = self::hydrate($row);
+            $data[$flag] = empty($data[$flag]);
+            self::save($data);
+            self::bump($id, (int)$data['section_id']);
+            return $data;
         });
+
+        if ($topic === null) return null;
+        self::forgetLive();
+        return $topic;
     }
 
     public static function moveTo(int $id, int $sectionId): ?array
     {
-        return Files::withLock(self::lockPath($id), static function () use ($id, $sectionId): ?array {
-            $moved = Db::tx(static function () use ($id, $sectionId): ?array {
-                $row = Db::row('SELECT * FROM topics WHERE id = ?', [$id]);
-                if ($row === null) return null;
-
-                $data = self::hydrate($row);
-                $from = (int)$data['section_id'];
-                $data['section_id'] = $sectionId;
-                self::save($data);
-                self::bump($id, $sectionId, $from);
-                return ['topic' => $data, 'from' => $from];
-            });
-
-            if ($moved === null) return null;
-            self::forgetLive();
-            Stats::onTopicMoved($moved['topic'], $moved['from']);
-            return $moved['topic'];
+        $moved = Db::tx(static function () use ($id, $sectionId): ?array {
+            $row = Db::row('SELECT * FROM topics WHERE id = ?', [$id]);
+            if ($row === null) return null;
+            $data = self::hydrate($row);
+            $from = (int)$data['section_id'];
+            $data['section_id'] = $sectionId;
+            self::save($data);
+            self::bump($id, $sectionId, $from);
+            return ['topic' => $data, 'from' => $from];
         });
+
+        if ($moved === null) return null;
+        self::forgetLive();
+        Stats::onTopicMoved($moved['topic'], $moved['from']);
+        return $moved['topic'];
     }
 
     public static function rename(int $id, string $title): ?array
     {
-        return Files::withLock(self::lockPath($id), static function () use ($id, $title): ?array {
-            $topic = Db::tx(static function () use ($id, $title): ?array {
-                $row = Db::row('SELECT * FROM topics WHERE id = ?', [$id]);
-                if ($row === null) return null;
-
-                $data = self::hydrate($row);
-                $data['title'] = $title;
-                self::save($data);
-                self::bump($id, (int)$data['section_id']);
-                return $data;
-            });
-
-            if ($topic === null) return null;
-            self::forgetLive();
-            Stats::onTopicChanged($topic);
-            return $topic;
+        $topic = Db::tx(static function () use ($id, $title): ?array {
+            $row = Db::row('SELECT * FROM topics WHERE id = ?', [$id]);
+            if ($row === null) return null;
+            $data = self::hydrate($row);
+            $data['title'] = $title;
+            self::save($data);
+            self::bump($id, (int)$data['section_id']);
+            return $data;
         });
+
+        if ($topic === null) return null;
+        self::forgetLive();
+        Stats::onTopicChanged($topic);
+        return $topic;
     }
 
     public static function refreshAfterDelete(int $topicId): void
     {
-        Files::withLock(self::lockPath($topicId), static function () use ($topicId): void {
-            // Сообщения в таблице posts (этап 3C-2), уже отсортированы по id.
+        $topic = Db::tx(static function () use ($topicId): ?array {
+            // Чтение сообщений — ВНУТРИ транзакции: BEGIN IMMEDIATE сериализует
+            // её с параллельным удалением, иначе снимок разошёлся бы с записью.
             $rows = Post::rows($topicId);
             $last = $rows !== [] ? $rows[count($rows) - 1] : null;
 
-            $topic = Db::tx(static function () use ($topicId, $rows, $last): ?array {
-                $row = Db::row('SELECT * FROM topics WHERE id = ?', [$topicId]);
-                if ($row === null) return null;
+            $row = Db::row('SELECT * FROM topics WHERE id = ?', [$topicId]);
+            if ($row === null) return null;
+            $data = self::hydrate($row);
 
-                $data = self::hydrate($row);
-                $data['posts_count']          = count($rows);
-                $data['last_post_at']         = $last ? (int)$last['created_at'] : (int)$data['created_at'];
-                $data['last_post_user_id']    = $last ? (int)$last['author_id'] : (int)$data['author_id'];
-                $data['last_post_id']         = $last ? (int)$last['id'] : 0;
-                $data['last_post_author_id']  = $last ? (int)$last['author_id'] : 0;
-                $data['last_post_created_at'] = $last ? (int)$last['created_at'] : 0;
-                $data['last_post_page']       = $last ? intdiv(max(0, count($rows) - 1), Paginator::PER_PAGE) + 1 : 0;
-                HotTopics::rebuild($data, $rows, time());
+            $data['posts_count']          = count($rows);
+            $data['last_post_at']         = $last ? (int)$last['created_at'] : (int)$data['created_at'];
+            $data['last_post_user_id']    = $last ? (int)$last['author_id'] : (int)$data['author_id'];
+            $data['last_post_id']         = $last ? (int)$last['id'] : 0;
+            $data['last_post_author_id']  = $last ? (int)$last['author_id'] : 0;
+            $data['last_post_created_at'] = $last ? (int)$last['created_at'] : 0;
+            $data['last_post_page']       = $last ? intdiv(max(0, count($rows) - 1), Paginator::PER_PAGE) + 1 : 0;
 
-                self::save($data);
-                self::bump($topicId, (int)$data['section_id']);
-                return $data;
-            });
-
-            if ($topic === null) return;
-            self::forgetLive();
-            Stats::onTopicChanged($topic);
+            HotTopics::rebuild($data, $rows, time());
+            self::save($data);
+            self::bump($topicId, (int)$data['section_id']);
+            return $data;
         });
+
+        if ($topic === null) return;
+        self::forgetLive();
+        Stats::onTopicChanged(self::find($topicId) ?? $topic);
     }
 
     public static function delete(int $id, int $actorId = 0, string $actorName = ''): bool
@@ -436,6 +430,7 @@ final class Topic
                 Db::run('DELETE FROM views WHERE topic_id = ?', [$id]);
                 self::bump($id, (int)$topic['section_id']);
             });
+
             self::forgetLive();
 
             Queue::enqueue('topic.purge', [
@@ -454,7 +449,6 @@ final class Topic
 
             // Retention корзины обеспечивает плановая уборка (Cron → gcTrash):
             // пользовательский запрос удаления не обходит корзину и файловую ФС.
-
             return true;
         });
     }
@@ -475,6 +469,7 @@ final class Topic
             // Legacy-каталог корзины (до переезда в БД) — убираем, если остался.
             if (Files::deleteDir($trash)) $deleted = true;
         }
+
         if ($deleted) {
             ModerationLog::recordAs(
                 $payload,
@@ -530,7 +525,6 @@ final class Topic
     {
         $topic = self::find($topicId);
         if (!$topic) return;
-
         Db::tx(static function () use ($topicId, $topic): void {
             self::bump($topicId, (int)$topic['section_id']);
         });

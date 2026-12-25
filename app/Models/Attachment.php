@@ -18,7 +18,9 @@ use App\Core\Files;
  *                 изображений: по нему повторная загрузка пропускает и GD,
  *                 и запись, а пробник обходится без передачи байтов.
  * Удаление строки отпускает ссылку; файл уходит только когда ссылок не
- * осталось. Корзина: последней ссылки — перенос файла, иначе копия.
+ * осталось. Корзина вложений — в БД: мягкое удаление помечает строку
+ * deleted_at, она продолжает держать блоб, поэтому файл не переносится и
+ * не копируется.
  *
  * Пробник (probe): клиент присылает только SHA-256 исходного файла. Без
  * доказательства владения переиспользуются только СВОИ вложения и уже
@@ -30,8 +32,9 @@ use App\Core\Files;
  *  - обычная публикация: bind() привязывает свои свободные черновики;
  *  - отложенная: reserve()/syncScheduled() закрепляют за записью планировщика,
  *    при выпуске bind(..., $scheduledId), при отмене deleteForScheduled();
- *  - мягкое удаление: moveToTrash() → trash/post_{t}_{p}/ (бинарники + манифест),
- *    восстановление restoreFromTrash(), окончательная уборка Files::gcTrash.
+ *  - мягкое удаление: moveToTrash() помечает строки deleted_at (файлы не
+ *    двигаются), restoreFromTrash() снимает отметку, окончательная уборка —
+ *    Post::gcTrash по TTL (строки + освобождение блобов).
  *
  * Инвалидация кэша страницы темы: versions('attachments:topic:{id}').
  * ContentVersion не бампится (вложения не влияют на ленту).
@@ -137,6 +140,7 @@ final class Attachment
             'hash'         => (string)$r['hash'],
             'thumb_hash'   => (string)$r['thumb_hash'],
             'src_key'      => (string)$r['src_key'],
+            'deleted_at'   => (int)($r['deleted_at'] ?? 0),
         ];
     }
 
@@ -231,7 +235,7 @@ final class Attachment
     public static function forUser(int $userId): array
     {
         return self::hydrateAll(Db::rows(
-            'SELECT * FROM attachments WHERE user_id = ? AND post_id = 0 AND scheduled_id = 0 ORDER BY id',
+            'SELECT * FROM attachments WHERE user_id = ? AND post_id = 0 AND scheduled_id = 0 AND deleted_at = 0 ORDER BY id',
             [$userId]
         ));
     }
@@ -251,7 +255,7 @@ final class Attachment
         }
 
         $rows = self::hydrateAll(Db::rows(
-            'SELECT * FROM attachments WHERE topic_id = ? AND post_id = ? ORDER BY id',
+            'SELECT * FROM attachments WHERE topic_id = ? AND post_id = ? AND deleted_at = 0 ORDER BY id',
             [$topicId, $postId]
         ));
 
@@ -263,7 +267,7 @@ final class Attachment
         if ($topicId <= 0 || !empty(self::$topicLoaded[$topicId])) return;
 
         $rows = Db::rows(
-            'SELECT * FROM attachments WHERE topic_id = ? AND post_id > 0
+            'SELECT * FROM attachments WHERE topic_id = ? AND post_id > 0 AND deleted_at = 0
               ORDER BY post_id, id LIMIT ' . self::TOPIC_PREFETCH_LIMIT,
             [$topicId]
         );
@@ -309,7 +313,7 @@ final class Attachment
 
         $grouped = [];
         foreach (Db::rows(
-            'SELECT * FROM attachments WHERE ' . implode(' OR ', $where) . ' ORDER BY id',
+            'SELECT * FROM attachments WHERE (' . implode(' OR ', $where) . ') AND deleted_at = 0 ORDER BY id',
             $params
         ) as $r) {
             $grouped[(int)$r['topic_id']][(int)$r['post_id']][] = self::hydrate($r);
@@ -324,7 +328,7 @@ final class Attachment
     public static function forScheduled(int $scheduledId): array
     {
         return self::hydrateAll(Db::rows(
-            'SELECT * FROM attachments WHERE scheduled_id = ? AND post_id = 0 ORDER BY id',
+            'SELECT * FROM attachments WHERE scheduled_id = ? AND post_id = 0 AND deleted_at = 0 ORDER BY id',
             [$scheduledId]
         ));
     }
@@ -555,7 +559,7 @@ final class Attachment
 
         // Такое содержимое уже есть — ссылаемся: ни GD, ни записи на диск.
         $reuse = self::reusable(Db::rows(
-            'SELECT * FROM attachments WHERE src_key = ? AND ext = ? ORDER BY id LIMIT 5',
+            'SELECT * FROM attachments WHERE src_key = ? AND ext = ? AND deleted_at = 0 ORDER BY id LIMIT 5',
             [$srcKey, $ext]
         ));
         if ($reuse !== null) {
@@ -659,7 +663,7 @@ final class Attachment
 
         $src = self::reusable(Db::rows(
             'SELECT * FROM attachments
-              WHERE src_key = ? AND ext = ? AND (user_id = ? OR post_id > 0)
+              WHERE src_key = ? AND ext = ? AND (user_id = ? OR post_id > 0) AND deleted_at = 0
               ORDER BY id LIMIT 5',
             [$srcKey, $ext, $userId]
         ));
@@ -823,85 +827,46 @@ final class Attachment
     }
 
     /**
-     * Мягкое удаление сообщения: бинарники уезжают в каталог корзины, строки
-     * удаляются. Общий блоб не переносится, а КОПИРУЕТСЯ — живые ссылки обязаны
-     * остаться рабочими. Манифест — обычные строки вложений: путь блоба
-     * выводится из хэша, поэтому формат манифеста не расширялся.
+     * Мягкое удаление вложений сообщения: строки остаются и держат ссылки на
+     * блобы (Blobs::refs считает и корзинные), только помечаются deleted_at.
+     * Ни каталога корзины, ни манифеста, ни копии/переноса файла — блоб жив,
+     * пока жива хотя бы одна ссылка, включая корзинную. Жёсткое удаление строк
+     * и файлов — Post::gcTrash по TTL.
      */
-    public static function moveToTrash(int $topicId, int $postId, string $trashRel): int
+    public static function moveToTrash(int $topicId, int $postId): int
     {
-        $items = self::forPost($topicId, $postId);
-        if ($items === []) return 0;
+        $n = (int)(Db::scalar(
+            'SELECT COUNT(*) FROM attachments WHERE topic_id = ? AND post_id = ? AND deleted_at = 0',
+            [$topicId, $postId]
+        ) ?? 0);
+        if ($n === 0) return 0;
 
-        Files::ensureDir(STORAGE_PATH . '/' . $trashRel . '/attachments');
-
-        foreach ($items as $a) {
-            $id  = (int)$a['id'];
-            $ext = (string)$a['ext'];
-
-            // Ссылка снимается до решения о судьбе файла — иначе счётчик
-            // ссылок учёл бы саму удаляемую строку.
-            Db::run('DELETE FROM attachments WHERE id = ?', [$id]);
-
-            Blobs::toTrash((string)$a['hash'], $trashRel . '/attachments/' . $id . '.' . $ext);
-            if ((string)$a['thumb_hash'] !== '') {
-                Blobs::toTrash((string)$a['thumb_hash'], $trashRel . '/attachments/' . $id . '_thumb.' . $ext);
-            }
-        }
-
-        Files::put($trashRel . '/attachments.json', json_encode($items, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        Db::run(
+            'UPDATE attachments SET deleted_at = ? WHERE topic_id = ? AND post_id = ? AND deleted_at = 0',
+            [time(), $topicId, $postId]
+        );
         self::bumpTopic($topicId);
         self::forget($topicId);
-        return count($items);
+        return $n;
     }
 
     /**
-     * Восстановление вложений из корзины: строки воссоздаются с прежними id
-     * (ссылки в тексте и снапшоты ревизий остаются валидными). Если такое
-     * содержимое уже снова живое — ссылка идёт на существующий файл, копия
-     * корзины удаляется.
-     * Каждый файл — под своим замком блоба и в своей транзакции (порядок
-     * «замок → транзакция», иначе взаимная блокировка с параллельной загрузкой).
+     * Восстановление вложений из корзины: отметка deleted_at снимается. Строки
+     * (и их id) всё это время оставались в таблице — ссылки в тексте и снапшоты
+     * ревизий не прерывались, блоб жив. Никаких файловых операций.
      */
-    public static function restoreFromTrash(string $trashRel, int $topicId, int $postId): int
+    public static function restoreFromTrash(int $topicId, int $postId): int
     {
-        $raw = Files::get($trashRel . '/attachments.json');
-        if ($raw === null) return 0;
-        $items = json_decode($raw, true);
-        if (!is_array($items)) return 0;
+        $n = (int)(Db::scalar(
+            'SELECT COUNT(*) FROM attachments WHERE topic_id = ? AND post_id = ? AND deleted_at > 0',
+            [$topicId, $postId]
+        ) ?? 0);
+        if ($n === 0) return 0;
 
-        $n = 0;
-        foreach ($items as $a) {
-            if (!is_array($a) || !isset($a['id'], $a['hash'])) continue;
-            $id  = (int)$a['id'];
-            $ext = (string)($a['ext'] ?? '');
-            $hash      = (string)$a['hash'];
-            $thumbHash = (string)($a['thumb_hash'] ?? '');
-
-            Blobs::attachFrom($hash, $trashRel . '/attachments/' . $id . '.' . $ext);
-
-            // Строка возвращается сразу: она держит ссылку и на миниатюру,
-            // поэтому параллельная уборка не успеет счесть блоб сиротой.
-            Db::run(
-                'INSERT OR REPLACE INTO attachments(id, user_id, topic_id, post_id, scheduled_id, name, ext,
-                        size, is_image, width, height, thumb, created_at, hash, thumb_hash, src_key)
-                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [
-                    $id, (int)($a['user_id'] ?? 0), $topicId, $postId, 0,
-                    (string)($a['name'] ?? ''), $ext, (int)($a['size'] ?? 0),
-                    !empty($a['is_image']) ? 1 : 0, (int)($a['width'] ?? 0), (int)($a['height'] ?? 0),
-                    !empty($a['thumb']) ? 1 : 0, (int)($a['created_at'] ?? time()),
-                    $hash, $thumbHash, (string)($a['src_key'] ?? ''),
-                ]
-            );
-
-            if ($thumbHash !== '') {
-                Blobs::attachFrom($thumbHash, $trashRel . '/attachments/' . $id . '_thumb.' . $ext);
-            }
-            $n++;
-        }
-
-        if ($n > 0) self::bumpTopic($topicId);
+        Db::run(
+            'UPDATE attachments SET deleted_at = 0 WHERE topic_id = ? AND post_id = ? AND deleted_at > 0',
+            [$topicId, $postId]
+        );
         self::forget($topicId);
         return $n;
     }
@@ -932,7 +897,7 @@ final class Attachment
         $last = $cursor;
 
         while (true) {
-            $rows = Db::rows('SELECT * FROM attachments WHERE id > ? ORDER BY id LIMIT 50', [$last]);
+            $rows = Db::rows('SELECT * FROM attachments WHERE id > ? AND deleted_at = 0 ORDER BY id LIMIT 50', [$last]);
             if ($rows === []) break;
 
             foreach ($rows as $row) {

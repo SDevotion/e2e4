@@ -4,8 +4,8 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Core\ContentVersion;
+use App\Core\Blobs;
 use App\Core\Db;
-use App\Core\Files;
 use App\Core\Paginator;
 use App\Core\RenderCache;
 
@@ -22,11 +22,12 @@ use App\Core\RenderCache;
  * поэтому id удалённого сообщения не переиспользуется.
  *
  * Мягкое удаление обратимо: тело и снапшот метаданных — строка trash_posts
- * (этап 4B-1), TTL 7 дней считается по deleted_at. Бинарники вложений и их
- * манифест остаются файлами в trash/post_{t}_{p}/ — их убирает Files::gcTrash;
- * если каталог уже вычищен, восстановление невозможно (данные не воскресают
- * наполовину). Восстановление возвращает строку с тем же id, поэтому page()
- * ставит сообщение на своё место.
+ * (этап 4B-1), TTL 7 дней считается по deleted_at. Вложения помечаются
+ * deleted_at в своих строках и продолжают держать блобы (Blobs::refs считает
+ * и корзинные ссылки), поэтому восстановление в пределах TTL всегда полно —
+ * файловых проверок больше нет. Окончательная уборка (gcTrash) снимает строку
+ * корзины вместе с помеченными вложениями и отпускает блобы. Восстановление
+ * возвращает строку с тем же id, поэтому page() ставит сообщение на своё место.
  *
  * Инвалидация кэшей: любая запись бампает versions('topic:{id}') и
  * ContentVersion в одной транзакции с изменением строки.
@@ -35,11 +36,18 @@ use App\Core\RenderCache;
  * строка рендер-кэша (LEFT JOIN render_cache). Превью ленты прогревается
  * пакетно (primeExcerpts).
  *
- * v6.1 (perf): уборка корзины сообщений больше не обходит всю таблицу с
- * is_dir() на каждую строку. Просроченные записи берутся по индексу deleted_at,
- * реконсиляция с файловой частью идёт курсором по PRIMARY KEY; обе фазы под
- * общим бюджетом времени, курсор — в meta (как в Attachment::gc). Строка и её
- * каталог бинарников по-прежнему удаляются вместе.
+ * v6.1 (perf): уборка корзины сообщений инкрементальная. Просроченные записи
+ * берутся по индексу deleted_at, реконсиляция (запись без живой темы) идёт
+ * курсором по PRIMARY KEY; обе фазы под общим бюджетом времени, курсор — в
+ * meta. gcTrash возвращает число убранных записей — метрика purged планировщика.
+ *
+ * v7: мьютекс темы снят со ВСЕХ операций сообщения — файловых частей больше
+ * нет (корзина вложений в БД). create/updateBody/delete/deleteMany/restore —
+ * чистые транзакции: счётчик post_seq атомарен под BEGIN IMMEDIATE, а
+ * параллельные delete/restore сериализуются линейной точкой (DELETE … +
+ * SELECT changes()): ровно один вызов получает 1 и двигает счётчики. Файловый
+ * замок поверх них плодил сайдкар на каждую тему и давал in_tx под чужой
+ * транзакцией (Installer::seed → Post::create).
  */
 final class Post
 {
@@ -90,11 +98,6 @@ final class Post
         return [$s['title_min_length'], $s['title_max_length']];
     }
 
-    /** Мьютекс темы: сериализует файловые части операции (корзина, вложения). */
-    private static function lockPath(int $topicId): string { return 'topics/' . $topicId . '.json'; }
-
-    private static function trashDir(int $topicId, int $postId): string { return 'trash/post_' . $topicId . '_' . $postId; }
-
     /** Сброс per-request мемоизации темы (метаданные + тела). */
     private static function forget(int $topicId): void
     {
@@ -122,10 +125,8 @@ final class Post
     {
         if ($topicId <= 0 || $postId <= 0) return null;
         if (isset(self::$bodyMap[$topicId][$postId])) return self::$bodyMap[$topicId][$postId];
-
         $body = Db::scalar('SELECT body FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]);
         if ($body === null) return null;
-
         return self::$bodyMap[$topicId][$postId] = (string)$body;
     }
 
@@ -133,7 +134,6 @@ final class Post
     public static function rows(int $topicId): array
     {
         if (isset(self::$sorted[$topicId])) return self::$sorted[$topicId];
-
         $rows = [];
         foreach (Db::rows('SELECT ' . self::COLS . ' FROM posts WHERE topic_id = ? ORDER BY id', [$topicId]) as $r) {
             $rows[] = self::meta($r);
@@ -153,18 +153,16 @@ final class Post
         foreach (Db::rows(
             'SELECT p.topic_id, p.id, p.author_id, p.created_at, p.updated_at, p.updated_by, p.body,
                     rc.body_hash, rc.html, rc.excerpt, rc.excerpt_limit
-               FROM posts p
-               LEFT JOIN render_cache rc ON rc.topic_id = p.topic_id AND rc.post_id = p.id
-              WHERE p.topic_id = ?
-              ORDER BY p.id LIMIT ' . $limit . ' OFFSET ' . $offset,
+             FROM posts p
+             LEFT JOIN render_cache rc ON rc.topic_id = p.topic_id AND rc.post_id = p.id
+             WHERE p.topic_id = ?
+             ORDER BY p.id LIMIT ' . $limit . ' OFFSET ' . $offset,
             [$topicId]
         ) as $r) {
             $postId = (int)$r['id'];
             $body   = (string)$r['body'];
-
             self::$bodyMap[$topicId][$postId] = $body;
             RenderCache::prime($topicId, $postId, self::cacheEntry($r));
-
             $row = self::meta($r);
             $row['html'] = RenderCache::render($topicId, $postId, $body);
             $items[] = $row;
@@ -185,16 +183,13 @@ final class Post
         $where  = [];
         $params = [];
         $seen   = [];
-
         foreach ($pairs as $pair) {
             $topicId = (int)($pair[0] ?? 0);
             $postId  = (int)($pair[1] ?? 0);
             if ($topicId <= 0 || $postId <= 0) continue;
-
             $key = $topicId . ':' . $postId;
             if (isset($seen[$key])) continue;
             $seen[$key] = true;
-
             $where[]  = '(p.topic_id = ? AND p.id = ?)';
             $params[] = $topicId;
             $params[] = $postId;
@@ -203,14 +198,13 @@ final class Post
 
         foreach (Db::rows(
             'SELECT p.topic_id, p.id, p.body, rc.body_hash, rc.html, rc.excerpt, rc.excerpt_limit
-               FROM posts p
-               LEFT JOIN render_cache rc ON rc.topic_id = p.topic_id AND rc.post_id = p.id
-              WHERE ' . implode(' OR ', $where),
+             FROM posts p
+             LEFT JOIN render_cache rc ON rc.topic_id = p.topic_id AND rc.post_id = p.id
+             WHERE ' . implode(' OR ', $where),
             $params
         ) as $r) {
             $topicId = (int)$r['topic_id'];
             $postId  = (int)$r['id'];
-
             if (!isset(self::$bodyMap[$topicId][$postId])) {
                 self::$bodyMap[$topicId][$postId] = (string)$r['body'];
             }
@@ -222,7 +216,6 @@ final class Post
     private static function cacheEntry(array $r): ?array
     {
         if (($r['body_hash'] ?? null) === null) return null;
-
         return [
             (string)$r['body_hash'],
             $r['html'] === null ? null : (string)$r['html'],
@@ -246,39 +239,33 @@ final class Post
 
     public static function create(int $topicId, int $authorId, string $body): array
     {
-        return Files::withLock(self::lockPath($topicId), static function () use ($topicId, $authorId, $body): array {
-            $post = Db::tx(static function () use ($topicId, $authorId, $body): array {
-                if (Topic::find($topicId) === null) {
-                    throw new \RuntimeException('Тема не найдена: ' . $topicId);
-                }
-
-                // Счётчик темы: атомарно под BEGIN IMMEDIATE, без переиспользования id.
-                Db::run('UPDATE topics SET post_seq = post_seq + 1 WHERE id = ?', [$topicId]);
-                $id  = (int)Db::scalar('SELECT post_seq FROM topics WHERE id = ?', [$topicId]);
-                $now = time();
-
-                Db::run(
-                    'INSERT INTO posts(topic_id, id, author_id, created_at, body) VALUES(?, ?, ?, ?, ?)',
-                    [$topicId, $id, $authorId, $now, $body]
-                );
-                Db::bumpVersion('topic:' . $topicId);
-                ContentVersion::bump();
-
-                return ['id' => $id, 'topic_id' => $topicId, 'author_id' => $authorId, 'created_at' => $now];
-            });
-
-            self::forget($topicId);
-            User::adjustCounters($authorId, 0, 1);
-            Reads::mark($authorId, $topicId, (int)$post['id']);
-            return $post;
+        $post = Db::tx(static function () use ($topicId, $authorId, $body): array {
+            if (Topic::find($topicId) === null) {
+                throw new \RuntimeException('Тема не найдена: ' . $topicId);
+            }
+            // Счётчик темы: атомарно под BEGIN IMMEDIATE, без переиспользования id.
+            Db::run('UPDATE topics SET post_seq = post_seq + 1 WHERE id = ?', [$topicId]);
+            $id  = (int)Db::scalar('SELECT post_seq FROM topics WHERE id = ?', [$topicId]);
+            $now = time();
+            Db::run(
+                'INSERT INTO posts(topic_id, id, author_id, created_at, body) VALUES(?, ?, ?, ?, ?)',
+                [$topicId, $id, $authorId, $now, $body]
+            );
+            Db::bumpVersion('topic:' . $topicId);
+            ContentVersion::bump();
+            return ['id' => $id, 'topic_id' => $topicId, 'author_id' => $authorId, 'created_at' => $now];
         });
+
+        self::forget($topicId);
+        User::adjustCounters($authorId, 0, 1);
+        Reads::mark($authorId, $topicId, (int)$post['id']);
+        return $post;
     }
 
     public static function find(int $topicId, int $postId): ?array
     {
         $r = Db::row('SELECT ' . self::COLS . ', body FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]);
         if ($r === null) return null;
-
         $row = self::meta($r);
         $row['body'] = (string)$r['body'];
         self::$bodyMap[$topicId][$postId] = $row['body'];
@@ -310,7 +297,6 @@ final class Post
         // Тело могло уже прийти со страницей/прогревом — повторно не читаем.
         $r = Db::row('SELECT ' . self::COLS . ' FROM posts WHERE topic_id = ? ORDER BY id LIMIT 1', [$topicId]);
         if ($r === null) return null;
-
         $row = self::meta($r);
         $row['body'] = self::bodyGet($topicId, (int)$row['id']) ?? '';
         $row['html'] = RenderCache::render($topicId, (int)$row['id'], $row['body']);
@@ -326,59 +312,58 @@ final class Post
 
     public static function updateBody(int $topicId, int $postId, int $editorId, string $body): ?array
     {
-        return Files::withLock(self::lockPath($topicId), static function () use ($topicId, $postId, $editorId, $body): ?array {
-            $post = Db::tx(static function () use ($topicId, $postId, $editorId, $body): ?array {
-                $r = Db::row('SELECT ' . self::COLS . ' FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]);
-                if ($r === null) return null;
-
-                $now = time();
-                Db::run(
-                    'UPDATE posts SET body = ?, updated_at = ?, updated_by = ? WHERE topic_id = ? AND id = ?',
-                    [$body, $now, $editorId, $topicId, $postId]
-                );
-                Db::bumpVersion('topic:' . $topicId);
-                ContentVersion::bump();
-
-                $row = self::meta($r);
-                $row['updated_at'] = $now;
-                $row['updated_by'] = $editorId;
-                return $row;
-            });
-
-            if ($post === null) return null;
-            self::forget($topicId);
-            // Превью в списке раздела/ленты берётся из тела — обновляем ревизии.
-            Topic::touchIndex($topicId);
-            return $post;
+        $post = Db::tx(static function () use ($topicId, $postId, $editorId, $body): ?array {
+            $r = Db::row('SELECT ' . self::COLS . ' FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]);
+            if ($r === null) return null;
+            $now = time();
+            Db::run(
+                'UPDATE posts SET body = ?, updated_at = ?, updated_by = ? WHERE topic_id = ? AND id = ?',
+                [$body, $now, $editorId, $topicId, $postId]
+            );
+            Db::bumpVersion('topic:' . $topicId);
+            ContentVersion::bump();
+            $row = self::meta($r);
+            $row['updated_at'] = $now;
+            $row['updated_by'] = $editorId;
+            return $row;
         });
+
+        if ($post === null) return null;
+        self::forget($topicId);
+        // Превью в списке раздела/ленты берётся из тела — обновляем ревизии.
+        Topic::touchIndex($topicId);
+        return $post;
     }
 
     /**
      * Мягкое удаление: тело и метаданные уезжают в корзину (строка trash_posts),
-     * живая строка убирается. Окончательно вычищается по TTL (7 дней) при
-     * листинге корзины; бинарники вложений — Files::gcTrash.
+     * живая строка убирается, вложения помечаются deleted_at. Окончательно
+     * вычищается по TTL (7 дней) уборкой gcTrash (листинг корзины и cron).
      * Восстановление — self::restore().
      */
     public static function delete(int $topicId, int $postId, ?array &$forgottenReports = null): bool
     {
-        return Files::withLock(self::lockPath($topicId), static function () use ($topicId, $postId, &$forgottenReports): bool {
-            $r = Db::row('SELECT ' . self::COLS . ' FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]);
-            if ($r === null) return false;
-            $row = self::meta($r);
+        $r = Db::row('SELECT ' . self::COLS . ' FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]);
+        if ($r === null) return false;
+        $row = self::meta($r);
 
+        // Мьютекс темы снят: файловых частей больше нет. Линейная точка —
+        // DELETE posts + changes(): ровно один параллельный вызов получит 1.
+        // moveToTrash идёт первым, пока пост жив (тело читается из posts).
+        $won = Db::tx(static function () use ($topicId, $postId, $row): bool {
             self::moveToTrash($topicId, $postId, $row);
-
-            Db::tx(static function () use ($topicId, $postId): void {
-                Db::run('DELETE FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]);
-                Db::bumpVersion('topic:' . $topicId);
-                ContentVersion::bump();
-            });
-            self::forget($topicId);
-
-            $forgottenReports = Report::forgetForPost($topicId, $postId);
-            User::adjustCounters((int)$row['author_id'], 0, -1);
+            Db::run('DELETE FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]);
+            if ((int)(Db::scalar('SELECT changes()') ?? 0) === 0) return false;
+            Db::bumpVersion('topic:' . $topicId);
+            ContentVersion::bump();
             return true;
         });
+        if (!$won) return false;
+
+        self::forget($topicId);
+        $forgottenReports = Report::forgetForPost($topicId, $postId);
+        User::adjustCounters((int)$row['author_id'], 0, -1);
+        return true;
     }
 
     public static function deleteMany(int $topicId, array $postIds, int $authorId, ?array &$forgottenReports = null): int
@@ -386,97 +371,93 @@ final class Post
         $ids = array_values(array_unique(array_map('intval', $postIds)));
         if ($ids === []) return 0;
 
-        return Files::withLock(self::lockPath($topicId), static function () use ($topicId, $ids, $authorId, &$forgottenReports): int {
-            $in = implode(',', array_fill(0, count($ids), '?'));
-            $rows = Db::rows(
-                'SELECT ' . self::COLS . " FROM posts WHERE topic_id = ? AND author_id = ? AND id IN ({$in}) ORDER BY id",
-                array_merge([$topicId, $authorId], $ids)
-            );
-            if ($rows === []) return 0;
+        $in = implode(',', array_fill(0, count($ids), '?'));
+        $rows = Db::rows(
+            'SELECT ' . self::COLS . " FROM posts WHERE topic_id = ? AND author_id = ? AND id IN ({$in}) ORDER BY id",
+            array_merge([$topicId, $authorId], $ids)
+        );
+        if ($rows === []) return 0;
 
-            $existing = [];
-            foreach ($rows as $r) {
-                $row = self::meta($r);
-                $existing[(int)$row['id']] = $row;
-                self::moveToTrash($topicId, (int)$row['id'], $row);
+        $existing = [];
+        foreach ($rows as $r) {
+            $row = self::meta($r);
+            $existing[(int)$row['id']] = $row;
+        }
+
+        $deleted = Db::tx(static function () use ($topicId, $existing): int {
+            $n = 0;
+            foreach ($existing as $id => $row) {
+                self::moveToTrash($topicId, $id, $row);
+                Db::run('DELETE FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $id]);
+                if ((int)(Db::scalar('SELECT changes()') ?? 0) > 0) $n++;
             }
-
-            Db::tx(static function () use ($topicId, $existing): void {
-                foreach (array_keys($existing) as $id) {
-                    Db::run('DELETE FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $id]);
-                }
+            if ($n > 0) {
                 Db::bumpVersion('topic:' . $topicId);
                 ContentVersion::bump();
-            });
-            self::forget($topicId);
-
-            $forgottenReports = Report::forgetForPostBatch($topicId, array_keys($existing));
-            User::adjustCounters($authorId, 0, -count($existing));
-            return count($existing);
+            }
+            return $n;
         });
+        if ($deleted === 0) return 0;
+
+        self::forget($topicId);
+        $forgottenReports = Report::forgetForPostBatch($topicId, array_keys($existing));
+        User::adjustCounters($authorId, 0, -$deleted);
+        return $deleted;
     }
 
     /**
-     * Восстановление сообщения из корзины: возвращает тело и метаданные в
-     * таблицу с тем же id, счётчики автора. null — если тема удалена, сообщение
-     * уже живо, записи корзины нет, срок истёк или бинарники вложений вычищены.
+     * Восстановление сообщения из корзины: тело и метаданные возвращаются с тем
+     * же id, вложения — снятием отметки deleted_at. null — если тема удалена,
+     * сообщение уже живо, записи корзины нет или срок истёк. Файловых проверок
+     * больше нет: блоб жив, пока жива корзинная ссылка.
      */
     public static function restore(int $topicId, int $postId): ?array
     {
-        return Files::withLock(self::lockPath($topicId), static function () use ($topicId, $postId): ?array {
-            if (Topic::find($topicId) === null) return null;
-            if (Db::scalar('SELECT id FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]) !== null) {
-                return null; // уже живо
-            }
+        if (Topic::find($topicId) === null) return null;
+        if (Db::scalar('SELECT id FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]) !== null) {
+            return null; // уже живо
+        }
+        $t = Db::row('SELECT * FROM trash_posts WHERE topic_id = ? AND post_id = ?', [$topicId, $postId]);
+        if ($t === null) return null;
 
-            $t = Db::row('SELECT * FROM trash_posts WHERE topic_id = ? AND post_id = ?', [$topicId, $postId]);
-            if ($t === null) return null;
+        if ((int)$t['deleted_at'] < time() - self::TRASH_TTL) {
+            self::dropTrashRow($topicId, $postId);
+            return null;
+        }
 
-            $rel = self::trashDir($topicId, $postId);
-            if ((int)$t['deleted_at'] < time() - self::TRASH_TTL) {
-                self::dropTrashRow($topicId, $postId, $rel);
-                return null;
-            }
-            // Вложения были, а каталог уже вычищен планировщиком — воскресить
-            // сообщение без его файлов нельзя (как и в файловой схеме).
-            if ((int)$t['att_count'] > 0 && !is_dir(STORAGE_PATH . '/' . $rel . '/attachments')) {
-                return null;
-            }
+        $row = json_decode((string)$t['row'], true);
+        if (!is_array($row) || (int)($row['id'] ?? 0) !== $postId) return null;
+        $body = (string)$t['body'];
 
-            $row = json_decode((string)$t['row'], true);
-            if (!is_array($row) || (int)($row['id'] ?? 0) !== $postId) return null;
-            $body = (string)$t['body'];
-
-            Db::tx(static function () use ($topicId, $postId, $row, $body): void {
-                Db::run(
-                    'INSERT OR IGNORE INTO posts(topic_id, id, author_id, created_at, updated_at, updated_by, body)
-                     VALUES(?, ?, ?, ?, ?, ?, ?)',
-                    [
-                        $topicId, $postId, (int)($row['author_id'] ?? 0), (int)($row['created_at'] ?? time()),
-                        (int)($row['updated_at'] ?? 0), (int)($row['updated_by'] ?? 0), $body,
-                    ]
-                );
-                // Счётчик не должен отстать от восстановленного id.
-                Db::run('UPDATE topics SET post_seq = MAX(post_seq, ?) WHERE id = ?', [$postId, $topicId]);
-                Db::run('DELETE FROM trash_posts WHERE topic_id = ? AND post_id = ?', [$topicId, $postId]);
-                Db::bumpVersion('topic:' . $topicId);
-                ContentVersion::bump();
-            });
-
-            // Вложения возвращаются из корзины до удаления её каталога.
-            Attachment::restoreFromTrash($rel, $topicId, $postId);
-            Files::deleteDir($rel);
-            self::forget($topicId);
-            User::adjustCounters((int)$row['author_id'], 0, 1);
-            return $row;
+        // Линейная точка — снятие записи корзины: ровно один вызов восстановит.
+        $ok = Db::tx(static function () use ($topicId, $postId, $row, $body): bool {
+            Db::run('DELETE FROM trash_posts WHERE topic_id = ? AND post_id = ?', [$topicId, $postId]);
+            if ((int)(Db::scalar('SELECT changes()') ?? 0) === 0) return false;
+            Db::run(
+                'INSERT OR IGNORE INTO posts(topic_id, id, author_id, created_at, updated_at, updated_by, body)
+                 VALUES(?, ?, ?, ?, ?, ?, ?)',
+                [
+                    $topicId, $postId, (int)($row['author_id'] ?? 0), (int)($row['created_at'] ?? time()),
+                    (int)($row['updated_at'] ?? 0), (int)($row['updated_by'] ?? 0), $body,
+                ]
+            );
+            Db::run('UPDATE topics SET post_seq = MAX(post_seq, ?) WHERE id = ?', [$postId, $topicId]);
+            Attachment::restoreFromTrash($topicId, $postId);
+            Db::bumpVersion('topic:' . $topicId);
+            ContentVersion::bump();
+            return true;
         });
+        if (!$ok) return null;
+
+        self::forget($topicId);
+        User::adjustCounters((int)$row['author_id'], 0, 1);
+        return $row;
     }
 
     /** @return array<int, array> записи корзины сообщений, свежие сверху */
     public static function trashed(): array
     {
         self::gcTrash();
-
         $out = [];
         foreach (Db::rows('SELECT * FROM trash_posts ORDER BY deleted_at DESC, topic_id ASC, post_id ASC') as $r) {
             $row = json_decode((string)$r['row'], true);
@@ -496,39 +477,33 @@ final class Post
     }
 
     /**
-     * Уборка корзины: TTL (7 дней от deleted_at) и реконсиляция с файловой
-     * частью (каталог бинарников уже вычищен Files::gcTrash → строка тоже уходит).
-     * Вызывается при листинге корзины (страница модерации).
-     *
-     * Инкрементально, с бюджетом времени:
-     *  1) просроченные записи — по индексу deleted_at, пачками;
-     *  2) реконсиляция — курсором по PRIMARY KEY (topic_id, post_id), курсор в meta.
-     * Полный обход таблицы с is_dir() на каждую строку больше не выполняется:
-     * на большой корзине листинг не должен ждать файловую систему.
+     * Уборка корзины: TTL (7 дней от deleted_at). Просроченная запись снимается
+     * вместе с помеченными вложениями: строки attachments удаляются жёстко,
+     * Blobs::release убирает файл, когда ссылок не осталось. Реконсиляция —
+     * запись корзины без живой темы тоже уходит. Возвращает число убранных.
+     * Вызывается при листинге корзины и планировщиком; $budget — потолок
+     * времени прохода (null — self::GC_BUDGET).
      */
-    private static function gcTrash(): void
+    public static function gcTrash(?float $budget = null): int
     {
         $cutoff   = time() - self::TRASH_TTL;
-        $deadline = microtime(true) + self::GC_BUDGET;
+        $deadline = microtime(true) + ($budget ?? self::GC_BUDGET);
+        $purged   = 0;
 
-        // 1) Просроченные: индекс по deleted_at, строка и каталог удаляются вместе.
         while (microtime(true) < $deadline) {
             $expired = Db::rows(
                 'SELECT topic_id, post_id FROM trash_posts WHERE deleted_at < ?
-                  ORDER BY deleted_at LIMIT ' . self::GC_BATCH,
+                 ORDER BY deleted_at LIMIT ' . self::GC_BATCH,
                 [$cutoff]
             );
             if ($expired === []) break;
-
             foreach ($expired as $r) {
-                $topicId = (int)$r['topic_id'];
-                $postId  = (int)$r['post_id'];
-                self::dropTrashRow($topicId, $postId, self::trashDir($topicId, $postId));
+                self::dropTrashRow((int)$r['topic_id'], (int)$r['post_id']);
+                $purged++;
                 if (microtime(true) >= $deadline) break 2;
             }
         }
 
-        // 2) Реконсиляция с файловой частью: курсор по PK, возобновляемо.
         $parts     = explode(':', (string)(Db::metaGet(self::GC_CURSOR) ?? '0:0'));
         $lastTopic = (int)($parts[0] ?? 0);
         $lastPost  = (int)($parts[1] ?? 0);
@@ -536,22 +511,20 @@ final class Post
 
         while (microtime(true) < $deadline) {
             $rows = Db::rows(
-                'SELECT topic_id, post_id, att_count FROM trash_posts
-                  WHERE topic_id > ? OR (topic_id = ? AND post_id > ?)
-                  ORDER BY topic_id, post_id LIMIT ' . self::GC_BATCH,
+                'SELECT topic_id, post_id FROM trash_posts
+                 WHERE topic_id > ? OR (topic_id = ? AND post_id > ?)
+                 ORDER BY topic_id, post_id LIMIT ' . self::GC_BATCH,
                 [$lastTopic, $lastTopic, $lastPost]
             );
             if ($rows === []) break;
-
             foreach ($rows as $r) {
                 $topicId   = (int)$r['topic_id'];
                 $postId    = (int)$r['post_id'];
                 $lastTopic = $topicId;
                 $lastPost  = $postId;
-
-                $rel = self::trashDir($topicId, $postId);
-                if ((int)$r['att_count'] > 0 && !is_dir(STORAGE_PATH . '/' . $rel . '/attachments')) {
-                    self::dropTrashRow($topicId, $postId, $rel);
+                if (Topic::find($topicId) === null) {
+                    self::dropTrashRow($topicId, $postId);
+                    $purged++;
                 }
                 if (microtime(true) >= $deadline) { $done = false; break 2; }
             }
@@ -563,21 +536,30 @@ final class Post
         } else {
             Db::metaSet(self::GC_CURSOR, $lastTopic . ':' . $lastPost);
         }
+
+        return $purged;
     }
 
-    /** Снять запись корзины и её файловый каталог (бинарники вложений). */
-    private static function dropTrashRow(int $topicId, int $postId, string $rel): void
+    /** Снять запись корзины и жёстко удалить её помеченные вложения (файлы — через release). */
+    private static function dropTrashRow(int $topicId, int $postId): void
     {
         Db::run('DELETE FROM trash_posts WHERE topic_id = ? AND post_id = ?', [$topicId, $postId]);
-        Files::deleteDir($rel);
+
+        $rows = Db::rows(
+            'SELECT hash, thumb_hash FROM attachments WHERE topic_id = ? AND post_id = ? AND deleted_at > 0',
+            [$topicId, $postId]
+        );
+        Db::run('DELETE FROM attachments WHERE topic_id = ? AND post_id = ? AND deleted_at > 0', [$topicId, $postId]);
+        foreach ($rows as $r) {
+            Blobs::release((string)$r['hash']);
+            if ((string)$r['thumb_hash'] !== '') Blobs::release((string)$r['thumb_hash']);
+        }
     }
 
-    /** Перенос тела в корзину + снапшот метаданных для восстановления и UI. */
+    /** Перенос тела в корзину + снапшот метаданных; вложения помечаются deleted_at. */
     private static function moveToTrash(int $topicId, int $postId, array $row): void
     {
-        $rel  = self::trashDir($topicId, $postId);
         $body = self::bodyGet($topicId, $postId) ?? '';
-
         [$actorId, $actorName] = ModerationLog::actor();
         $topic  = Topic::find($topicId);
         $author = User::find((int)$row['author_id']);
@@ -585,7 +567,7 @@ final class Post
 
         Db::run(
             'INSERT OR REPLACE INTO trash_posts(topic_id, post_id, row, body, topic_title, author_name,
-                    excerpt, deleted_at, actor_id, actor_name, att_count)
+             excerpt, deleted_at, actor_id, actor_name, att_count)
              VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             [
                 $topicId, $postId,
@@ -598,9 +580,7 @@ final class Post
             ]
         );
 
-        // Вложения уезжают в корзину вместе с сообщением (бинарники + манифест).
-        // Окончательная уборка gcTrash удалит каталог вместе с файлами.
-        Attachment::moveToTrash($topicId, $postId, $rel);
+        Attachment::moveToTrash($topicId, $postId);
     }
 
     public static function count(int $topicId): int
