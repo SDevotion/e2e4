@@ -16,6 +16,7 @@ use App\Core\Db;
  *  - regparams    — «Регистрация»: параметры имени/пароля/активации;
  *  - posts        — «Сообщения»: размер и окно редактирования;
  *  - polls        — «Опросы»: включение, лимиты и длительности;
+ *  - reactions    — «Реакции»: включение, лимиты и форматы картинок, личные реакции;
  *  - attachments  — «Вложения»: лимиты, форматы, изображения, пробник по хэшу;
  *  - backup       — «Резервное копирование».
  *
@@ -115,6 +116,32 @@ final class Settings
     public const POLL_MAX_DURATION         = 525600;
     public const POLL_MAX_DURATIONS        = 12;
     public const POLL_DEFAULT_DURATIONS    = [0, 60, 360, 720, 1440, 10080];
+
+    /**
+     * Реакции (админка → Форум → Реакции). Реакции — маленькие иконки,
+     * поэтому лимиты скромнее вложений: файл в КБ, картинка в пикселях.
+     * Превышение размеров — отказ загрузки (без ресайза: анимация GIF/WebP
+     * сохраняется). Анимированные WebP и GIF разрешены самим форматом.
+     * personal_limit — сколько личных реакций может создать пользователь
+     * с правом reaction.personal; 0 — создание недоступно.
+     */
+    public const REACT_FORMATS = [
+        'png'  => 'PNG',
+        'jpg'  => 'JPG',
+        'jpeg' => 'JPEG',
+        'webp' => 'WebP (включая анимированный)',
+        'gif'  => 'GIF (анимированный)',
+    ];
+    public const REACT_DEFAULT_MAX_KB   = 256;
+    public const REACT_MIN_KB           = 1;
+    public const REACT_MAX_KB           = 2048;
+    public const REACT_DIM_MIN          = 16;
+    public const REACT_DIM_MAX          = 512;
+    public const REACT_DEFAULT_WIDTH    = 128;
+    public const REACT_DEFAULT_HEIGHT   = 128;
+    public const REACT_PERSONAL_MIN     = 0;
+    public const REACT_PERSONAL_MAX     = 100;
+    public const REACT_DEFAULT_PERSONAL = 10;
 
     public const ATT_DEFAULT_MAX_FILE_MB  = 5;
     public const ATT_DEFAULT_MAX_TOTAL_MB = 25;
@@ -490,6 +517,58 @@ final class Settings
         $minutes = array_keys($out);
         sort($minutes);
         return $minutes;
+    }
+
+    /**
+     * Реакции (админка → Форум → Реакции).
+     * enabled — общий тумблер; allow_self — можно ли реагировать на свои
+     * сообщения; max_file_kb — размер загружаемого файла; max_width/max_height —
+     * предел размеров картинки (превышение — отказ, без ресайза); formats —
+     * разрешённые форматы (анимация WebP/GIF разрешена самим форматом);
+     * personal_limit — число личных реакций на пользователя (0 — создание
+     * недоступно даже с правом reaction.personal).
+     *
+     * @return array{enabled: bool, allow_self: bool, max_file_kb: int, max_width: int, max_height: int, formats: array<int, string>, personal_limit: int}
+     */
+    public static function reactions(): array
+    {
+        $data = self::read('reactions');
+        $formats = self::normalizeReactionFormats($data['formats'] ?? array_keys(self::REACT_FORMATS));
+        if ($formats === []) $formats = array_keys(self::REACT_FORMATS);
+        return [
+            'enabled'        => array_key_exists('enabled', $data) ? !empty($data['enabled']) : true,
+            'allow_self'     => !empty($data['allow_self']),
+            'max_file_kb'    => self::clamp((int)($data['max_file_kb'] ?? self::REACT_DEFAULT_MAX_KB), self::REACT_MIN_KB, self::REACT_MAX_KB),
+            'max_width'      => self::clamp((int)($data['max_width'] ?? self::REACT_DEFAULT_WIDTH), self::REACT_DIM_MIN, self::REACT_DIM_MAX),
+            'max_height'     => self::clamp((int)($data['max_height'] ?? self::REACT_DEFAULT_HEIGHT), self::REACT_DIM_MIN, self::REACT_DIM_MAX),
+            'formats'        => $formats,
+            'personal_limit' => self::clamp((int)($data['personal_limit'] ?? self::REACT_DEFAULT_PERSONAL), self::REACT_PERSONAL_MIN, self::REACT_PERSONAL_MAX),
+        ];
+    }
+
+    public static function saveReactions(array $fields): void
+    {
+        self::write('reactions', $fields);
+        ContentVersion::bump();
+    }
+
+    /**
+     * Только известные форматы реакций, в порядке реестра, без повторов.
+     * Пустой результат — ошибка формы (контроллер), геттер откатывается
+     * к полному набору, как normalizeExtensions у вложений.
+     *
+     * @param array<int, mixed>|string $value
+     * @return array<int, string>
+     */
+    public static function normalizeReactionFormats(array|string $value): array
+    {
+        $parts = is_array($value) ? $value : (preg_split('/[\s,;]+/', $value) ?: []);
+        $parts = array_map(static fn ($v): string => strtolower(trim((string)$v)), $parts);
+        $out = [];
+        foreach (self::REACT_FORMATS as $key => $label) {
+            if (in_array($key, $parts, true)) $out[] = $key;
+        }
+        return $out;
     }
 
     /**
