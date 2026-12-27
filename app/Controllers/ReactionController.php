@@ -1,0 +1,261 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Controllers;
+
+use App\Core\Auth;
+use App\Core\Controller;
+use App\Core\Db;
+use App\Core\Files;
+use App\Core\Request;
+use App\Core\Session;
+use App\Models\Reaction;
+use App\Models\Settings;
+use App\Models\Topic;
+
+/**
+ * Реакции: тумблер под сообщением (JSON для fetch, flash+редирект без JS),
+ * раздача картинок из закрытого storage и страницы личных реакций.
+ *
+ * Приватная личная реакция отдаётся только автору; скрытая (is_visible=0)
+ * продолжает отдаваться — стоящие отметки не должны превращаться в битые img.
+ * Доступность реакции для постановки проверяет только сервер.
+ */
+final class ReactionController extends Controller
+{
+    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
+
+    // ---------- Тумблер ----------
+
+    public function toggle(string $topicId, string $postId): void
+    {
+        $topicId = (int)$topicId;
+        $postId  = (int)$postId;
+        $returnTo = $this->returnTo($topicId, $postId);
+
+        $this->requirePermission('reaction.use');
+        $s = Settings::reactions();
+        if (!$s['enabled']) $this->fail(['Реакции отключены администратором.'], $returnTo);
+        $this->throttle('reaction.toggle', 120, 300, $returnTo, (string)Auth::id());
+
+        $authorId = Db::scalar('SELECT author_id FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]);
+        if ($authorId === null) $this->fail(['Сообщение не найдено.'], $returnTo);
+
+        $reactionId = (int)Request::input('reaction_id', '0');
+        $r = Reaction::find($reactionId);
+        if ($r === null) $this->fail(['Реакция не найдена.'], $returnTo);
+
+        $userId = Auth::id();
+        $isRemoval = Reaction::markExists($topicId, $postId, $userId, $reactionId);
+
+        // Снять свою отметку можно всегда (даже в закрытой теме / на скрытой
+        // реакции). Постановка — только по правилам доступности.
+        if (!$isRemoval) {
+            $topic = Topic::find($topicId);
+            if ($topic === null) $this->fail(['Тема не найдена.'], $returnTo);
+            if (!empty($topic['is_closed'])) $this->fail(['Тема закрыта — новые реакции недоступны.'], $returnTo);
+            if ((int)$authorId === $userId && empty($s['allow_self'])) {
+                $this->fail(['Реагировать на свои сообщения запрещено настройками форума.'], $returnTo);
+            }
+            if (!Reaction::usableBy($r, $userId)) $this->fail(['Эта реакция сейчас недоступна.'], $returnTo);
+        }
+
+        $added = Reaction::toggle($topicId, $postId, $userId, $reactionId);
+        if ($added === null) $this->fail(['Сообщение или реакция больше не существует.'], $returnTo);
+
+        if (Request::wantsJson()) {
+            $this->json(['ok' => true, 'items' => Reaction::itemsFresh($topicId, $postId)]);
+        }
+        redirect($returnTo);
+    }
+
+    private function returnTo(int $topicId, int $postId): string
+    {
+        $return = Request::input('return_to', '/topic/' . $topicId);
+        if (preg_match('~^/topic/\d+(\?page=\d+)?(#post-\d+)?$~', $return) !== 1) {
+            $return = topic_url($topicId, 1, 'post-' . $postId);
+        }
+        return $return;
+    }
+
+    private function fail(array $errors, string $returnTo): never
+    {
+        if (Request::wantsJson()) $this->formFail($errors);
+        foreach ($errors as $error) Session::flash('error', $error);
+        redirect($returnTo);
+    }
+
+    // ---------- Раздача файла ----------
+
+    public function file(string $id): void
+    {
+        if (!Settings::reactions()['enabled']) $this->abort(404, 'Реакция не найдена.');
+        $r = Reaction::find((int)$id);
+        if ($r === null) $this->abort(404, 'Реакция не найдена.');
+        // Приватная — только автору. Сессию гостя без нужды не поднимаем.
+        if ($r['owner_id'] > 0 && !$r['is_public'] && Auth::id() !== $r['owner_id']) {
+            $this->abort(404, 'Реакция не найдена.');
+        }
+
+        $raw = Files::get(Reaction::rel($r['id'], $r['ext']));
+        if ($raw === null) $this->abort(404, 'Файл реакции отсутствует.');
+
+        $len  = strlen($raw);
+        $etag = '"r-' . $r['id'] . '-' . $r['updated_at'] . '-' . $len . '"';
+        $inm  = trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''));
+        if ($inm !== '' && $inm === $etag) {
+            http_response_code(304);
+            if (!headers_sent()) {
+                header('ETag: ' . $etag);
+                header('Cache-Control: private, max-age=86400');
+            }
+            return;
+        }
+        if (!headers_sent()) {
+            header('Content-Type: ' . Reaction::mime($r));
+            header('X-Content-Type-Options: nosniff');
+            header('Content-Disposition: inline');
+            header('ETag: ' . $etag);
+            header('Content-Length: ' . $len);
+            header('Cache-Control: private, max-age=86400');
+        }
+        echo $raw;
+    }
+
+    // ---------- Личные реакции ----------
+
+    private function requirePersonal(): array
+    {
+        $this->requirePermission('reaction.personal');
+        $s = Settings::reactions();
+        if (!$s['enabled']) {
+            Session::flash('error', 'Реакции отключены администратором.');
+            redirect('/');
+        }
+        return $s;
+    }
+
+    public function mine(): void
+    {
+        $s = $this->requirePersonal();
+        $rows = Reaction::personalFor(Auth::id());
+        $usage = [];
+        foreach ($rows as $r) $usage[$r['id']] = Reaction::usageCount($r['id']);
+
+        $this->view('reactions/index', [
+            'title' => 'Мои реакции', 'reactions' => $rows, 'usage' => $usage,
+            'limit' => $s['personal_limit'], 'settings' => $s,
+        ]);
+    }
+
+    public function create(): void
+    {
+        $s = $this->requirePersonal();
+        if (count(Reaction::personalFor(Auth::id())) >= $s['personal_limit']) {
+            Session::flash('error', 'Достигнут лимит личных реакций: ' . $s['personal_limit'] . '.');
+            redirect('/reactions');
+        }
+        $this->view('reactions/form', ['title' => 'Новая реакция', 'reaction' => null, 'settings' => $s]);
+    }
+
+    public function store(): void
+    {
+        $s = $this->requirePersonal();
+        $this->throttle('reaction.create', 10, 300, '/reactions/new', (string)Auth::id());
+
+        [$title, $errors] = $this->titleInput();
+        $isPublic = Request::input('is_public') === '1';
+
+        if (count(Reaction::personalFor(Auth::id())) >= $s['personal_limit']) {
+            $errors[] = 'Достигнут лимит личных реакций: ' . $s['personal_limit'] . '.';
+        }
+        $upload = null;
+        $file = $_FILES['file'] ?? null;
+        if (!is_array($file) || (int)($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+            $errors[] = 'Выберите изображение реакции.';
+        } else {
+            $upload = Reaction::validateUpload($file, $s);
+            if (empty($upload['ok'])) $errors[] = (string)$upload['error'];
+        }
+
+        if ($errors) {
+            foreach ($errors as $error) Session::flash('error', $error);
+            Session::flashOld(['form' => 'reaction', 'title' => $title, 'is_public' => $isPublic ? '1' : '0']);
+            redirect('/reactions/new');
+        }
+
+        $result = Reaction::create($title, Auth::id(), $isPublic, 0, $upload);
+        if (empty($result['ok'])) {
+            Session::flash('error', (string)$result['error']);
+            redirect('/reactions/new');
+        }
+        Session::flash('success', 'Реакция создана.');
+        redirect('/reactions');
+    }
+
+    public function edit(string $id): void
+    {
+        $s = $this->requirePersonal();
+        $r = $this->ownReaction((int)$id);
+        $this->view('reactions/form', ['title' => 'Редактирование реакции', 'reaction' => $r, 'settings' => $s]);
+    }
+
+    public function update(string $id): void
+    {
+        $s = $this->requirePersonal();
+        $r = $this->ownReaction((int)$id);
+
+        [$title, $errors] = $this->titleInput();
+        $fields = ['title' => $title, 'is_public' => Request::input('is_public') === '1'];
+
+        $upload = null;
+        $file = $_FILES['file'] ?? null;
+        if (is_array($file) && (int)($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+            $upload = Reaction::validateUpload($file, $s);
+            if (empty($upload['ok'])) $errors[] = (string)$upload['error'];
+        }
+
+        if ($errors) {
+            foreach ($errors as $error) Session::flash('error', $error);
+            Session::flashOld(['form' => 'reaction', 'title' => $title, 'is_public' => $fields['is_public'] ? '1' : '0']);
+            redirect('/reactions/' . $r['id'] . '/edit');
+        }
+
+        $result = Reaction::update($r['id'], $fields, $upload);
+        if (empty($result['ok'])) {
+            Session::flash('error', (string)$result['error']);
+            redirect('/reactions/' . $r['id'] . '/edit');
+        }
+        Session::flash('success', 'Реакция обновлена.');
+        redirect('/reactions');
+    }
+
+    public function delete(string $id): void
+    {
+        $this->requirePersonal();
+        $r = $this->ownReaction((int)$id);
+        $result = Reaction::delete($r['id']);
+        Session::flash('success', 'Реакция удалена' . ($result['removed'] > 0 ? ' (снято отметок: ' . $result['removed'] . ')' : '') . '.');
+        redirect('/reactions');
+    }
+
+    private function ownReaction(int $id): array
+    {
+        $r = Reaction::find($id);
+        if ($r === null || $r['owner_id'] <= 0) $this->abort(404, 'Реакция не найдена.');
+        if ($r['owner_id'] !== Auth::id()) $this->abort(403, 'Это чужая личная реакция.');
+        return $r;
+    }
+
+    /** @return array{0:string,1:string[]} */
+    private function titleInput(): array
+    {
+        $title = trim(Request::text('title'));
+        $errors = [];
+        if (Request::invalidText() !== []) $errors[] = self::ENCODING_ERROR;
+        if (mb_strlen($title) < Reaction::TITLE_MIN || mb_strlen($title) > Reaction::TITLE_MAX) {
+            $errors[] = 'Название: от ' . Reaction::TITLE_MIN . ' до ' . Reaction::TITLE_MAX . ' символов.';
+        }
+        return [$title, $errors];
+    }
+}
