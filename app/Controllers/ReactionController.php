@@ -17,9 +17,10 @@ use App\Models\Topic;
  * Реакции: тумблер под сообщением (JSON для fetch, flash+редирект без JS),
  * раздача картинок из закрытого storage и страницы личных реакций.
  *
- * Приватная личная реакция отдаётся только автору; скрытая (is_visible=0)
- * продолжает отдаваться — стоящие отметки не должны превращаться в битые img.
- * Доступность реакции для постановки проверяет только сервер.
+ * Иконка реакции (в т.ч. приватной) видна всем; приватность ограничивает
+ * ИСПОЛЬЗОВАНИЕ (поставить может только автор), а не показ картинки.
+ * Скрытая (is_visible=0) продолжает отдаваться — стоящие отметки не должны
+ * превращаться в битые img. Доступность для постановки проверяет только сервер.
  */
 final class ReactionController extends Controller
 {
@@ -57,7 +58,11 @@ final class ReactionController extends Controller
             if ((int)$authorId === $userId && empty($s['allow_self'])) {
                 $this->fail(['Реагировать на свои сообщения запрещено настройками форума.'], $returnTo);
             }
-            if (!Reaction::usableBy($r, $userId)) $this->fail(['Эта реакция сейчас недоступна.'], $returnTo);
+            if (!Reaction::usableBy($r, $userId)) {
+                $this->fail([($r['owner_id'] > 0 && !$r['is_public'])
+                    ? 'Это приватная реакция — использовать её может только автор.'
+                    : 'Эта реакция сейчас недоступна.'], $returnTo);
+            }
         }
 
         $added = Reaction::toggle($topicId, $postId, $userId, $reactionId);
@@ -92,10 +97,8 @@ final class ReactionController extends Controller
         if (!Settings::reactions()['enabled']) $this->abort(404, 'Реакция не найдена.');
         $r = Reaction::find((int)$id);
         if ($r === null) $this->abort(404, 'Реакция не найдена.');
-        // Приватная — только автору. Сессию гостя без нужды не поднимаем.
-        if ($r['owner_id'] > 0 && !$r['is_public'] && Auth::id() !== $r['owner_id']) {
-            $this->abort(404, 'Реакция не найдена.');
-        }
+        // Иконка видна всем (в т.ч. приватная): приватность ограничивает
+        // использование (usableBy), а не показ картинки.
 
         $raw = Files::get(Reaction::rel($r['id'], $r['ext']));
         if ($raw === null) $this->abort(404, 'Файл реакции отсутствует.');
