@@ -45,29 +45,33 @@ $loginUrl = url('/login');
         <?php endforeach; ?>
     </span>
     <?php if ($showPicker): ?>
-        <details class="reaction-picker" data-reaction-picker data-dropdown>
-            <summary class="reaction-chip" title="Добавить реакцию"><i class="fa-regular fa-face-smile" aria-hidden="true"></i>+</summary>
-            <div class="reaction-picker__pop">
-                <?php foreach ($panel['picker'] as $r): ?>
-                    <?php $locked = !empty($r['locked']); $itemTitle = e($r['title']) . ($locked ? ' — приватная, только автор' : ''); ?>
-                    <?php if ($isGuest): ?>
-                        <a class="reaction-picker__item<?= $locked ? ' is-locked' : '' ?>" href="<?= e($loginUrl) ?>" data-auth-open="login" title="<?= $itemTitle ?>">
-                            <img src="<?= e($r['url']) ?>" alt="<?= e($r['title']) ?>" width="24" height="24" loading="lazy">
-                            <?php if ($locked): ?><i class="fa-solid fa-lock reaction-picker__lock" aria-hidden="true"></i><?php endif; ?>
-                        </a>
-                    <?php else: ?>
-                        <form method="post" action="<?= e($action) ?>" data-reaction-form>
-                            <?= csrf_field() ?>
-                            <input type="hidden" name="reaction_id" value="<?= (int)$r['id'] ?>">
-                            <input type="hidden" name="return_to" value="<?= e($return) ?>">
-                            <button type="submit" class="reaction-picker__item<?= $locked ? ' is-locked' : '' ?>" title="<?= $itemTitle ?>">
+        <?php if ($isGuest): ?>
+            <a class="reaction-chip" href="<?= e($loginUrl) ?>" data-auth-open="login" title="Добавить реакцию"><i class="fa-regular fa-face-smile" aria-hidden="true"></i>+</a>
+        <?php else: ?>
+            <details class="reaction-picker" data-reaction-picker data-dropdown>
+                <summary class="reaction-chip" title="Добавить реакцию"><i class="fa-regular fa-face-smile" aria-hidden="true"></i>+</summary>
+                <div class="reaction-picker__pop">
+                    <?php foreach ($panel['picker'] as $r): ?>
+                        <?php $locked = !empty($r['locked']); $itemTitle = e($r['title']) . ($locked ? ' — приватная, только автор' : ''); ?>
+                        <?php if ($isGuest): ?>
+                            <a class="reaction-picker__item<?= $locked ? ' is-locked' : '' ?>" href="<?= e($loginUrl) ?>" data-auth-open="login" title="<?= $itemTitle ?>">
                                 <img src="<?= e($r['url']) ?>" alt="<?= e($r['title']) ?>" width="24" height="24" loading="lazy">
                                 <?php if ($locked): ?><i class="fa-solid fa-lock reaction-picker__lock" aria-hidden="true"></i><?php endif; ?>
-                            </button>
-                        </form>
-                    <?php endif; ?>
-                <?php endforeach; ?>
-            </div>
-        </details>
+                            </a>
+                        <?php else: ?>
+                            <form method="post" action="<?= e($action) ?>" data-reaction-form>
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="reaction_id" value="<?= (int)$r['id'] ?>">
+                                <input type="hidden" name="return_to" value="<?= e($return) ?>">
+                                <button type="submit" class="reaction-picker__item<?= $locked ? ' is-locked' : '' ?>" title="<?= $itemTitle ?>">
+                                    <img src="<?= e($r['url']) ?>" alt="<?= e($r['title']) ?>" width="24" height="24" loading="lazy">
+                                    <?php if ($locked): ?><i class="fa-solid fa-lock reaction-picker__lock" aria-hidden="true"></i><?php endif; ?>
+                                </button>
+                            </form>
+                        <?php endif; ?>
+                    <?php endforeach; ?>
+                </div>
+            </details>
+        <?php endif; ?>        
     <?php endif; ?>
 </div>
