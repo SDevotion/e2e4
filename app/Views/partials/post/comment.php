@@ -43,4 +43,5 @@ $author   = $users[$authorId] ?? null;
     <?php endif; ?>
 
     <?= \App\Core\View::partial('partials/post/attachments', ['post' => $post, 'topicId' => (int)$topic['id']]) ?>
+    <?= \App\Core\View::partial('partials/post/reactions', ['topic' => $topic, 'post' => $post]) ?>
 </article>

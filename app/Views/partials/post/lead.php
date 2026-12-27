@@ -97,6 +97,7 @@ $hasFlags  = !empty($topic['is_pinned']) || !empty($topic['is_news']) || $isHot 
             </p>
         <?php endif; ?>
         <?= \App\Core\View::partial('partials/post/attachments', ['post' => $post, 'topicId' => (int)$topic['id'], 'postBody' => $post['body'] ?? null]) ?>
+        <?= \App\Core\View::partial('partials/post/reactions', ['topic' => $topic, 'post' => $post]) ?>
     <?php endif; ?>
 
     <?php if ($poll !== null): ?>
