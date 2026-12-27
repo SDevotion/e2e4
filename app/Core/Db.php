@@ -53,7 +53,13 @@ namespace App\Core;
  * ключи ON DELETE CASCADE — только у новых таблиц (у существующих их нет
  * намеренно, см. миграцию 6): отметки и личные реакции снимаются сами при
  * удалении сообщения/темы/пользователя/реакции, модели Post/Topic/User
- * не меняются. Файлы-сироты дочистает Reaction::gcFiles().
+ * не меняются. Файлы-сироты дочистает Reaction::gcFiles() (cron-группа «dedup»).
+ * v27: отметки реакций снапшотятся в строку корзины сообщения
+ * (trash_posts.reactions). Мягкое удаление снимает их FK-каскадом вместе со
+ * строкой posts, поэтому восстановление возвращает не только тело и вложения,
+ * но и реакции — те, чьи автор и реакция ещё живы. Post — единственная модель
+ * из Post/Topic/User, которую реакции трогают: без снапшота обратимость
+ * корзины была бы неполной.
  *
  * v6 (perf): подготовленные запросы кэшируются на процесс, курсоры закрываются
  * сразу после выборки, ведутся счётчики запросов/времени SQL (stats()).
@@ -72,7 +78,7 @@ namespace App\Core;
  */
 final class Db
 {
-    public const SCHEMA_VERSION = 26;
+    public const SCHEMA_VERSION = 27;
 
     private const DB_FILE         = 'database.sqlite';
     private const BUSY_TIMEOUT_MS = 10000;
@@ -567,8 +573,8 @@ final class Db
             // горячие → свежие» считается выражением CASE, поэтому индекс по нему
             // невозможен: вместо этого индекс покрывает ВСЕ колонки, которые нужны для
             // фильтра и сортировки — SQLite сканирует узкие индексные записи и
-            // сортирует их, а полные строки (title, recent_posts) читает только
-            // для 15 тем страницы вторым запросом.
+            // сортирует их, а полные строки (title, recent_posts) читает только для
+            // 15 тем страницы вторым запросом.
             'CREATE INDEX IF NOT EXISTS idx_topics_feed_sort
                 ON topics(last_post_id, is_pinned, hot_until, last_post_at DESC, id DESC)',
             'CREATE INDEX IF NOT EXISTS idx_topics_section_sort
@@ -622,7 +628,7 @@ final class Db
             // намеренно, миграция 6): отметки снимаются каскадом при удалении
             // сообщения/темы/пользователя/реакции, модели Post/Topic/User не
             // меняются. Файлы личных реакций удалённого аккаунта дочистает
-            // Reaction::gcFiles() (страницы раздела «Реакции» в админке).
+            // Reaction::gcFiles() (cron-группа «dedup», а не веб-запрос).
             'CREATE TABLE IF NOT EXISTS reactions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -649,6 +655,15 @@ final class Db
             )',
             'CREATE INDEX IF NOT EXISTS idx_pr_reaction ON post_reactions(reaction_id, topic_id)',
             'CREATE INDEX IF NOT EXISTS idx_pr_user ON post_reactions(user_id, topic_id)',
+        ],
+        27 => [
+            // Отметки реакций переживают мягкое удаление сообщения: DELETE FROM
+            // posts снимает их FK-каскадом, поэтому снапшот кладётся в строку
+            // корзины рядом с телом и метаданными (как att_count для вложений).
+            // Восстановление возвращает отметки, чьи автор и реакция ещё живы;
+            // остальные пропускаются. Окончательная уборка корзины снимает
+            // снапшот вместе со строкой — отдельный TTL не нужен.
+            'ALTER TABLE trash_posts ADD COLUMN reactions TEXT NOT NULL DEFAULT \'[]\'',
         ],
     ];
 

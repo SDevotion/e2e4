@@ -221,7 +221,8 @@ final class Files
 
     /**
      * Файл блокируется из пула (256), а не сайдкаром? Пул — для массовых leaf:
-     * бинарники вложений (attachments/files/) и .md/.html. Их блокировки всегда
+     * бинарники вложений (attachments/files/), картинки реакций (reactions/)
+     * и .md/.html. Их блокировки всегда
      * внутренние (захватываются под блокировкой сущности либо автономно и не
      * держатся при захвате других) → коллизии пула не создают циклов ожидания.
      * Внешние мьютексы сущностей (topics/{id}.json, scheduled/{id}.json) остаются
@@ -236,7 +237,10 @@ final class Files
         $root = STORAGE_PATH . '/';
         if (!str_starts_with($file, $root)) return false;
         $rel = substr($file, strlen($root));
-        return str_starts_with($rel, 'attachments/files/');
+        // Картинки реакций — такие же массовые leaf, как блобы вложений:
+        // сайдкар на каждый файл плодил бы неубираемые .lock (StorageGC их не
+        // знает) и давал бы им ранг сущности вместо leaf. Пул решает и то, и другое.
+        return str_starts_with($rel, 'attachments/files/') || str_starts_with($rel, 'reactions/');
     }
 
     private static function lockPathFor(string $file): string

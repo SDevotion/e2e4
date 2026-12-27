@@ -45,8 +45,12 @@ final class Installer
      * 19: лог модерации в SQLite (этап 5B-2) — журнал перенесён в moderation_log.
      * 20: право topic.news («Новостная тема») — syncRolePermissions дописывает
      * его в наборы прав всех ролей (admin — включено, остальные — выключено).
+     * 21: права реакций (reaction.use / reaction.personal) — syncRolePermissions
+     * дописывает их в наборы прав всех ролей (admin — включено, остальные —
+     * выключено). До bump'а Gate отдавал те же значения fallback'ом, но ключи
+     * не были записаны в роли; теперь они персистентны и видны в редакторе.
      */
-    private const BOOT_VERSION = 20;
+    private const BOOT_VERSION = 21;
 
     public static function run(): void
     {

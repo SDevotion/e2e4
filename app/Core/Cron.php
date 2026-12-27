@@ -6,6 +6,7 @@ namespace App\Core;
 use App\Models\Attachment;
 use App\Models\ModerationLog;
 use App\Models\Post;
+use App\Models\Reaction;
 use App\Models\Reads;
 use App\Models\ScheduledTopic;
 use App\Models\Topic;
@@ -59,6 +60,11 @@ use App\Models\User;
  * файлов, уборка блобов-сирот и сверка реестра с диском — работа с диском, её
  * не стоит смешивать с уборкой корзин и бэкапом. Счётчики группы стандартные
  * (processed/purged/failed), поэтому диспетчер показывает её без правок шаблона.
+ *
+ * Здесь же дочистаются файлы-сироты реакций (Reaction::gcFiles): личные
+ * реакции удалённого аккаунта уходят FK-каскадом, а картинки на диске остаются.
+ * Уборка — работа cron, а не веб-запроса: страницы раздела «Реакции» только
+ * читают, побочного удаления файлов на GET больше нет.
  */
 final class Cron
 {
@@ -75,7 +81,7 @@ final class Cron
     public const JOBS = [
         'queue'       => ['label' => 'Очередь и отложенные публикации', 'interval' => self::TICK_SECONDS],
         'maintenance' => ['label' => 'Обслуживание хранилища', 'interval' => self::MAINTENANCE_SECONDS],
-        'dedup'       => ['label' => 'Дедупликация вложений', 'interval' => self::DEDUP_SECONDS],
+        'dedup'       => ['label' => 'Дедупликация вложений и реакции', 'interval' => self::DEDUP_SECONDS],
     ];
 
     /** Выполнить все созревшие группы (CLI/тесты). Веб-запросы это не вызывают. */
@@ -299,6 +305,10 @@ final class Cron
      * Расхождение реестра с диском — не «уборка», а сигнал: пишем в лог
      * модерации, чтобы администратор увидел потерю файлов.
      *
+     * Файлы-сироты реакций убираются здесь же (Reaction::gcFiles): каталог
+     * мал, скан дешёвый, проверка только по живости id. Сбой уборки реакций
+     * не отменяет уборку вложений — каждая в своём try/catch.
+     *
      * @return array{processed: int, purged: int, failed: int}
      */
     private static function runDedup(): array
@@ -330,6 +340,13 @@ final class Cron
         } catch (\Throwable $e) {
             $result['failed']++;
             error_log('[Cron] dedup stats: ' . $e->getMessage());
+        }
+
+        try {
+            $result['purged'] += Reaction::gcFiles();
+        } catch (\Throwable $e) {
+            $result['failed']++;
+            error_log('[Cron] reaction files gc: ' . $e->getMessage());
         }
 
         return $result;

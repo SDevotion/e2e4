@@ -22,7 +22,7 @@ use App\Models\Settings;
 final class Backup
 {
     /** Категории, чьи данные уже (полностью или частично) переехали в SQLite. */
-    private const DB_CATEGORIES = ['settings', 'users', 'content', 'service', 'revisions', 'attachments', 'trash', 'moderation', 'reports'];
+    private const DB_CATEGORIES = ['settings', 'users', 'content', 'service', 'revisions', 'attachments', 'reactions', 'trash', 'moderation', 'reports'];
 
     public static function maybeRun(bool $force = false): void
     {
@@ -212,9 +212,10 @@ final class Backup
         if (str_starts_with($rel, 'topics/') || str_starts_with($rel, 'posts/') || str_starts_with($rel, 'polls/')
             || str_starts_with($rel, 'scheduled/')) return 'content';
         if (str_starts_with($rel, 'attachments/')) return 'attachments';
-        // Картинки реакций бэкапятся категорией «Вложения»; таблицы reactions
-        // и post_reactions попадают в снапшот БД автоматически.
-        if (str_starts_with($rel, 'reactions/')) return 'attachments';
+        // Иконки реакций — своя категория: раньше они молча ехали в «Вложениях»,
+        // и отключение вложений оставляло таблицы reactions/post_reactions в
+        // снапшоте БД без картинок. Теперь состав виден и управляется отдельно.
+        if (str_starts_with($rel, 'reactions/')) return 'reactions';
         // users/, roles.json, categories.json, sections.json, reads/, views/,
         // stats.json, reports*, moderation* переехали в БД — маппинг оставлен для
         // legacy-остатков (.bak) старых установок; данные — в снапшоте БД.
