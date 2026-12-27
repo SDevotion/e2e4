@@ -1,3 +1,8 @@
+<?php \App\Models\Reaction::primeForPairs(array_map(
+    static fn (array $it): array => [(int)$it['topic_id'], (int)$it['post_id']],
+    $items ?? []
+)); ?>
+
 <div class="page-head">
     <div>
         <h1 class="page-title">Непрочитанные темы</h1>
