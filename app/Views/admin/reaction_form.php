@@ -5,7 +5,7 @@
  * @var array $settings
  */
 $r = $reaction;
-$inputCls = 'w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white';
+$inputCls  = 'w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white';
 $back = $r['owner_id'] > 0 ? '/admin/reactions/personal' : '/admin/reactions';
 $ownerName = $r['owner_id'] > 0 ? (\App\Models\User::find($r['owner_id'])['username'] ?? '—') : '';
 ?>
@@ -29,7 +29,7 @@ $ownerName = $r['owner_id'] > 0 ? (\App\Models\User::find($r['owner_id'])['usern
         </div>
         <div class="flex flex-col p-4 border-b border-zinc-200 gap-2">
             <label class="flex items-center gap-2 text-xs/5 text-black/75">
-                <input class="cursor-pointer accent-yellow-500" type="checkbox" name="is_visible" value="1" <?= !empty($r['is_visible']) ? 'checked' : '' ?>>
+                <input class="cursor-pointer accent-yellow-500" type="checkbox" name="is_visible" value="1" <?= old('is_visible', !empty($r['is_visible']) ? '1' : '0') === '1' ? 'checked' : '' ?>>
                 Показывать в списке доступных
             </label>
         </div>

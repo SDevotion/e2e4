@@ -36,7 +36,7 @@
                     <td class="whitespace-nowrap">
                         <a class="btn btn--ghost btn--sm" href="<?= url('/admin/reactions/' . $r['id'] . '/edit') ?>"><i class="fa-solid fa-pen"></i></a>
                         <form method="post" action="<?= url('/admin/reactions/' . $r['id'] . '/delete') ?>" class="inline"
-                              onsubmit="return confirm('Удалить личную реакцию «<?= e($r['title']) ?>»? Все её отметки будут сняты.')">
+                              <?= confirm_attr('Удалить личную реакцию «' . $r['title'] . '»? Все её отметки будут сняты.') ?>>
                             <?= csrf_field() ?>
                             <input type="hidden" name="return" value="personal">
                             <button class="btn btn--danger btn--sm" type="submit"><i class="fa-solid fa-trash"></i></button>

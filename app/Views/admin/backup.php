@@ -48,7 +48,7 @@ $fmtSize = static function (int $bytes): string {
                     <input type="checkbox" name="include_<?= e($key) ?>" value="1" <?= $inc($key) ? 'checked' : '' ?>> <?= e($meta['label']) ?>
                 </label>
             <?php endforeach; ?>
-            <small class="text-xs/5 text-black/50">Кэш, очередь, cron, лимиты, блокировки и реквизиты администратора не копируются никогда. Отключение пользователей/настроек сделает копию неполной для восстановления.</small>
+            <small class="text-xs/5 text-black/50">Кэш, очередь, cron, лимиты, блокировки и реквизиты администратора не копируются никогда. Отключение пользователей/настроек сделает копию неполной для восстановления. Снапшот БД неделим: отключив «Вложения» или «Реакции», вы получите строки о файлах без самих файлов.</small>
         </div>
         <div class="flex items-center gap-2 p-4">
             <button class="flex items-center gap-2 rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500 hover:no-underline" type="submit">Сохранить</button>

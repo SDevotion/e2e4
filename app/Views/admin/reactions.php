@@ -133,7 +133,7 @@ $inputCls  = 'w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text
                     <td class="whitespace-nowrap">
                         <a class="btn btn--ghost btn--sm" href="<?= url('/admin/reactions/' . $r['id'] . '/edit') ?>"><i class="fa-solid fa-pen"></i></a>
                         <form method="post" action="<?= url('/admin/reactions/' . $r['id'] . '/delete') ?>" class="inline"
-                              onsubmit="return confirm('Удалить реакцию «<?= e($r['title']) ?>»? Все её отметки на сообщениях будут сняты.')">
+                              <?= confirm_attr('Удалить реакцию «' . $r['title'] . '»? Все её отметки на сообщениях будут сняты.') ?>>
                             <?= csrf_field() ?>
                             <button class="btn btn--danger btn--sm" type="submit"><i class="fa-solid fa-trash"></i></button>
                         </form>
