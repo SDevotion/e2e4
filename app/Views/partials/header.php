@@ -47,6 +47,9 @@ $crumbs = $crumbs ?? [];
                     </summary>
                     <div class="absolute right-0 mt-2 z-60 min-w-50 bg-white border border-zinc-200 rounded-xl shadow-sm shadow-zinc-200/60 overflow-hidden">
                         <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/profile') ?>"><i class="fa-solid fa-user"></i>Мой профиль</a>
+                        <?php if (can('reaction.personal') && \App\Models\Settings::reactions()['enabled']): ?>
+                            <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/reactions') ?>"><i class="fa-regular fa-face-smile"></i>Мои реакции</a>
+                        <?php endif; ?>
                         <?php if (can('admin.access')): ?>
                             <a class="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-black/75 text-xs/5 font-normal hover:bg-zinc-100 not-last:border-b not-last:border-zinc-200" href="<?= url('/admin') ?>"><i class="fa-solid fa-gear"></i>Панель администрации</a>
                         <?php endif; ?>
