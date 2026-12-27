@@ -9,6 +9,7 @@
  */
 $isAdmin    = str_starts_with(\App\Core\Request::path(), '/admin');
 $needEditor = str_contains($content, 'data-easymde');
+$needReactions = str_contains($content, 'data-reactions');
 $hasFa      = is_file(BASE_PATH . '/public/assets/vendor/fontawesome/css/all.min.css');
 $hasRoboto  = is_file(BASE_PATH . '/public/assets/vendor/roboto/files/roboto-latin-wght-normal.woff2');
 $siteName   = $isAdmin ? 'Админка' : 'Форум';
@@ -34,6 +35,9 @@ $siteName   = $isAdmin ? 'Админка' : 'Форум';
     <?php endif; ?>
     <link rel="stylesheet" href="<?= asset_url('/assets/css/style.css') ?>">
     <link rel="stylesheet" href="<?= asset_url('/assets/css/layout.css') ?>">
+    <?php if ($needReactions): ?>
+        <link rel="stylesheet" href="<?= asset_url('/assets/css/reactions.css') ?>">
+    <?php endif; ?>
 </head>
 <body class="bg-zinc-100">
 
@@ -105,6 +109,9 @@ $siteName   = $isAdmin ? 'Админка' : 'Форум';
 <?php endif; ?>
 <script defer src="<?= asset_url('/assets/js/app.js') ?>"></script>
 <script defer src="<?= asset_url('/assets/js/ui.js') ?>"></script>
+<?php if ($needReactions): ?>
+    <script defer src="<?= asset_url('/assets/js/reactions.js') ?>"></script>
+<?php endif; ?>
 <script defer src="<?= asset_url('/assets/js/tailwind.min.js') ?>"></script>
 </body>
 </html>
