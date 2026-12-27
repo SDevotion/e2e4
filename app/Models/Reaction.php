@@ -8,6 +8,7 @@ use App\Core\ContentVersion;
 use App\Core\Db;
 use App\Core\Files;
 use App\Core\Gate;
+use App\Core\Paginator;
 
 /**
  * Реакции: каталог (owner_id NULL — глобальные админа, иначе личные реакции
@@ -18,12 +19,19 @@ use App\Core\Gate;
  * Каскады удаления — на внешних ключах таблиц (users/posts/reactions,
  * ON DELETE CASCADE): отметки и личные реакции снимаются сами, модели
  * Post/Topic/User не меняются. Файлы личных реакций удалённого аккаунта
- * (строки ушли по FK) дочистает gcFiles() на страницах раздела «Реакции».
+ * (строки ушли по FK) дочистает gcFiles() в cron-группе «dedup».
  *
  * Файловые операции — только ВНЕ транзакций (порядок блокировок движка).
+ * Картинки блокируются из пула 256 (Files::isPooledLock знает reactions/):
+ * это массовые leaf, сайдкар .lock рядом с каждым файлом не создаётся.
  * Toggle бампает versions('topic:id') в той же транзакции — гостевой
  * micro-cache страницы темы инвалидируется мгновенно; изменения настроек
  * доходят до гостей в пределах TTL (как у «Опросов»).
+ *
+ * Правила постановки (guard тумблера) и лимит личных реакций проверяются
+ * ВНУТРИ транзакции записи, а не снаружи: между внешней проверкой и записью
+ * отметку может снять параллельный запрос (тогда проверенное «снятие» стало бы
+ * непроверенной постановкой), а два параллельных создания оба прошли бы лимит.
  *
  * is_visible влияет только на список доступных: стоящие отметки остаются,
  * снять свою можно всегда. Удаление реакции снимает отметки каскадом и
@@ -120,7 +128,34 @@ final class Reaction
             Db::rows('SELECT * FROM reactions WHERE owner_id = ? ORDER BY id DESC', [$userId]));
     }
 
-    /** Все личные реакции с именем автора — вкладка админки. */
+    /**
+     * Страница личных реакций всех пользователей (вкладка админки): COUNT +
+     * LIMIT/OFFSET в SQL, а не нарезка полного каталога в памяти. Форма
+     * результата совпадает с Paginator::paginate (items/total/page/pages),
+     * поэтому ссылки страниц строятся тем же paginate_links().
+     *
+     * @return array{items: array<int, array>, total: int, page: int, pages: int}
+     */
+    public static function personalPage(int $page): array
+    {
+        $total  = (int)(Db::scalar('SELECT COUNT(*) FROM reactions WHERE owner_id IS NOT NULL') ?? 0);
+        $pages  = max(1, (int)ceil($total / Paginator::PER_PAGE));
+        $page   = min(max(1, $page), $pages);
+        $limit  = Paginator::PER_PAGE;
+        $offset = ($page - 1) * $limit;
+
+        $items = array_map([self::class, 'hydrate'], Db::rows(
+            'SELECT r.*, u.username FROM reactions r LEFT JOIN users u ON u.id = r.owner_id
+              WHERE r.owner_id IS NOT NULL ORDER BY r.id DESC LIMIT ' . $limit . ' OFFSET ' . $offset
+        ));
+
+        return ['items' => $items, 'total' => $total, 'page' => $page, 'pages' => $pages];
+    }
+
+    /**
+     * Все личные реакции с именем автора — целиком (экспорт/ревизия).
+     * Для постраничного вывода — personalPage(): не грузит весь каталог.
+     */
     public static function personalAll(): array
     {
         return array_map([self::class, 'hydrate'], Db::rows(
@@ -132,6 +167,37 @@ final class Reaction
     public static function usageCount(int $reactionId): int
     {
         return (int)(Db::scalar('SELECT COUNT(*) FROM post_reactions WHERE reaction_id = ?', [$reactionId]) ?? 0);
+    }
+
+    /**
+     * Счётчики использований одним GROUP BY (без N+1): карта reaction_id =>
+     * число отметок. Реакции без отметок в карту не попадают — вызывающий
+     * подставляет 0. Тот же приём, что primeForPosts для агрегатов страницы.
+     *
+     * $ids ограничивает подсчёт списком реакций (страница «Мои реакции»:
+     * не более personal_limit = 100 id, поэтому пачки не нужны). Без $ids
+     * считается весь каталог. Пустой список — пустая карта, без запроса.
+     *
+     * @param int[]|null $ids
+     * @return array<int, int>
+     */
+    public static function usageCounts(?array $ids = null): array
+    {
+        $sql = 'SELECT reaction_id, COUNT(*) AS cnt FROM post_reactions';
+        $params = [];
+        if ($ids !== null) {
+            $ids = array_values(array_unique(array_map('intval', $ids)));
+            if ($ids === []) return [];
+            $sql .= ' WHERE reaction_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')';
+            $params = $ids;
+        }
+        $sql .= ' GROUP BY reaction_id';
+
+        $out = [];
+        foreach (Db::rows($sql, $params) as $r) {
+            $out[(int)$r['reaction_id']] = (int)$r['cnt'];
+        }
+        return $out;
     }
 
     // ---------- Валидация загрузки ----------
@@ -198,21 +264,34 @@ final class Reaction
      * Строка пишется первой, файл — после коммита; сбой записи файла
      * откатывает строку (порядок блокировок движка).
      *
+     * Лимит личных реакций проверяется под тем же BEGIN IMMEDIATE, что и
+     * вставка: внешняя проверка пропустила бы два параллельных создания.
+     * Глобальный каталог (ownerId = 0) лимитом личных не ограничен.
+     *
      * @param array $upload результат validateUpload()
      * @return array{ok: bool, error?: string, id?: int}
      */
     public static function create(string $title, int $ownerId, bool $isPublic, int $position, array $upload): array
     {
         $now = time();
-        $id = (int)Db::tx(static function () use ($title, $ownerId, $isPublic, $position, $upload, $now): int {
+        $res = Db::tx(static function () use ($title, $ownerId, $isPublic, $position, $upload, $now): array {
+            if ($ownerId > 0) {
+                $limit = Settings::reactions()['personal_limit'];
+                $have  = (int)(Db::scalar('SELECT COUNT(*) FROM reactions WHERE owner_id = ?', [$ownerId]) ?? 0);
+                if ($have >= $limit) {
+                    return ['error' => 'Достигнут лимит личных реакций: ' . $limit . '.'];
+                }
+            }
             Db::run(
                 'INSERT INTO reactions(owner_id, title, ext, size, width, height, is_public, is_visible, position, created_at, updated_at)
                  VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)',
                 [$ownerId > 0 ? $ownerId : null, $title, $upload['ext'], $upload['size'],
                  $upload['width'], $upload['height'], $isPublic ? 1 : 0, $position, $now, $now]
             );
-            return (int)Db::pdo()->lastInsertId();
+            return ['id' => (int)Db::pdo()->lastInsertId()];
         });
+        if (isset($res['error'])) return ['ok' => false, 'error' => (string)$res['error']];
+        $id = (int)$res['id'];
 
         try {
             Files::put(self::rel($id, $upload['ext']), $upload['raw']);
@@ -230,7 +309,10 @@ final class Reaction
      * Правка полей (title/is_public/is_visible/position) и опциональная замена
      * файла. Новый файл пишется ДО обновления строки; старый (при смене
      * расширения) удаляется после коммита. Темы, где реакция стоит, бампятся:
-     * у чипов меняются подпись/картинка.
+     * у чипов меняются подпись/картинка. Если транзакция не удалась, только
+     * что записанный файл нового расширения убирается — иначе он остался бы
+     * сиротой с живым id, который gcFiles не трогает. При том же расширении
+     * байты уже перезаписаны: откатить их нельзя, строка остаётся прежней.
      */
     public static function update(int $id, array $fields, ?array $upload = null): array
     {
@@ -264,18 +346,29 @@ final class Reaction
         }
 
         $topics = self::topicsUsing($id);
-        Db::tx(static function () use ($id, $set, $topics): void {
-            $parts = [];
-            $params = [];
-            foreach ($set as $col => $value) {
-                $parts[] = $col . ' = ?';
-                $params[] = $value;
+        try {
+            Db::tx(static function () use ($id, $set, $topics): void {
+                $parts = [];
+                $params = [];
+                foreach ($set as $col => $value) {
+                    $parts[] = $col . ' = ?';
+                    $params[] = $value;
+                }
+                $params[] = $id;
+                Db::run('UPDATE reactions SET ' . implode(', ', $parts) . ' WHERE id = ?', $params);
+                foreach ($topics as $t) Db::bumpVersion('topic:' . $t);
+                ContentVersion::bump();
+            });
+        } catch (\Throwable $e) {
+            // Строка не обновилась. Файл другого расширения стал бы сиротой
+            // с живым id (gcFiles такое не ловит) — убираем его. При том же
+            // расширении живой файл уже перезаписан: откатить байты нельзя.
+            if ($newRel !== $oldRel) {
+                try { Files::deleteFile($newRel); } catch (\Throwable $ignore) {}
             }
-            $params[] = $id;
-            Db::run('UPDATE reactions SET ' . implode(', ', $parts) . ' WHERE id = ?', $params);
-            foreach ($topics as $t) Db::bumpVersion('topic:' . $t);
-            ContentVersion::bump();
-        });
+            error_log('[Reaction] правка не сохранена: ' . $e->getMessage());
+            return ['ok' => false, 'error' => 'Не удалось сохранить изменения реакции. Попробуйте ещё раз.'];
+        }
 
         if ($newRel !== $oldRel) Files::deleteFile($oldRel);
         return ['ok' => true];
@@ -330,12 +423,25 @@ final class Reaction
 
     /**
      * Атомарный тумблер: true — поставлена, false — снята, null — родитель
-     * исчез (сообщение/реакция удалены параллельно, INSERT OR IGNORE пропущен
-     * по FK). Версия темы бампается в той же транзакции.
+     * исчез (сообщение/реакция/пользователь удалены параллельно), строка —
+     * отказ правил постановки. Версия темы бампается в той же транзакции.
+     *
+     * Про FK и OR IGNORE: INSERT OR IGNORE гасит только UNIQUE/NOT NULL/CHECK/
+     * PK, а нарушение внешнего ключа приходит исключением (проверено на
+     * SQLite). Поэтому исчезновение родителя ловится явно и превращается в
+     * null — иначе договорённость «null — родителя нет» не выполнялась бы.
+     *
+     * $guard вызывается ВНУТРИ транзакции и только при постановке: возвращает
+     * строку-ошибку (ставить нельзя) или null. Снятие своей отметки правил
+     * постановки не требует и guard не вызывает. Проверять доступность снаружи
+     * нельзя: под BEGIN IMMEDIATE чтение существования и запись неразрывны, а
+     * снаружи между ними отметку может снять другой запрос.
+     *
+     * @param (callable(): ?string)|null $guard
      */
-    public static function toggle(int $topicId, int $postId, int $userId, int $reactionId): ?bool
+    public static function toggle(int $topicId, int $postId, int $userId, int $reactionId, ?callable $guard = null): bool|string|null
     {
-        return Db::tx(static function () use ($topicId, $postId, $userId, $reactionId): ?bool {
+        return Db::tx(static function () use ($topicId, $postId, $userId, $reactionId, $guard): bool|string|null {
             $exists = Db::scalar(
                 'SELECT 1 FROM post_reactions WHERE topic_id = ? AND post_id = ? AND user_id = ? AND reaction_id = ?',
                 [$topicId, $postId, $userId, $reactionId]
@@ -347,10 +453,21 @@ final class Reaction
                 );
                 $added = false;
             } else {
-                $n = Db::run(
-                    'INSERT OR IGNORE INTO post_reactions(topic_id, post_id, user_id, reaction_id, created_at) VALUES(?, ?, ?, ?, ?)',
-                    [$topicId, $postId, $userId, $reactionId, time()]
-                );
+                if ($guard !== null) {
+                    $error = $guard();
+                    if (is_string($error) && $error !== '') return $error;
+                }
+                try {
+                    $n = Db::run(
+                        'INSERT OR IGNORE INTO post_reactions(topic_id, post_id, user_id, reaction_id, created_at) VALUES(?, ?, ?, ?, ?)',
+                        [$topicId, $postId, $userId, $reactionId, time()]
+                    );
+                } catch (\PDOException $e) {
+                    // Родитель исчез между чтением и вставкой (FK). Нарушение
+                    // целостности — не ошибка запроса: отметки просто нет.
+                    if ((string)$e->getCode() === '23000') return null;
+                    throw $e;
+                }
                 if ($n === 0) return null;
                 $added = true;
             }
@@ -509,20 +626,27 @@ final class Reaction
      * Данные партиала под сообщением. Счётчики видны всем. Пикер — при праве
      * reaction.use, открытой теме и разрешении на свои сообщения; гостю пикер
      * тоже показывается, но клик по пункту открывает окно входа (data-auth-open).
+     *
+     * can_use — есть ли право reaction.use вообще (сервер первой строкой
+     * тумблера его требует); can_add — можно ли ставить в этой теме/на этот
+     * пост. Партиал рисует интерактивные чипы только при can_use, иначе
+     * неинтерактивные span: не предлагать действие, которое сервер отклонит.
      */
     public static function panelForPost(int $topicId, int $postId, int $authorId, bool $closed): array
     {
         $s = Settings::reactions();
-        if (!$s['enabled']) return ['enabled' => false, 'items' => [], 'picker' => [], 'can_add' => false, 'guest' => false];
+        if (!$s['enabled']) return ['enabled' => false, 'items' => [], 'picker' => [], 'can_add' => false, 'can_use' => false, 'guest' => false];
         $userId = Auth::id();
         $guest = $userId === 0;
-        $canAdd = !$guest && Gate::allows(Auth::user(), 'reaction.use') && !$closed
+        $canUse = !$guest && Gate::allows(Auth::user(), 'reaction.use');
+        $canAdd = $canUse && !$closed
             && (!empty($s['allow_self']) || $userId !== $authorId);
         return [
             'enabled' => true,
             'items'   => self::itemViews($topicId, $postId),
             'picker'  => ($canAdd || $guest) ? self::availableFor($userId) : [],
             'can_add' => $canAdd,
+            'can_use' => $canUse,
             'guest'   => $guest,
         ];
     }
@@ -539,10 +663,11 @@ final class Reaction
     /**
      * Файлы без строки в reactions: остаются после удаления аккаунта
      * (личные реакции уходят FK-каскадом, файлы не знает SQLite). Вызывается
-     * на страницах раздела «Реакции» в админке — каталог мал, скан дешёвый.
-     * Проверяется только id: файл живого id не трогаем (гонка записи при
-     * создании/замене), старые расширения доубирает update()/delete().
-     * Замки (.lock) не трогаем — их убирает уборка хранилища движка.
+     * cron-группой «dedup», а не веб-запросом. Проверяется только id: файл
+     * живого id не трогаем (гонка записи при создании/замене), старые
+     * расширения доубирает update()/delete(). Запрос живости id идёт пачками
+     * по 500 — на большом каталоге не упереться в лимит переменных SQLite.
+     * Сайдкаров .lock рядом с картинками нет: замки реакций — из пула.
      */
     public static function gcFiles(): int
     {
@@ -555,11 +680,12 @@ final class Reaction
             }
         }
         if ($byId === []) return 0;
-        $ids = array_keys($byId);
-        $in = implode(',', array_fill(0, count($ids), '?'));
         $alive = [];
-        foreach (Db::rows('SELECT id FROM reactions WHERE id IN (' . $in . ')', $ids) as $r) {
-            $alive[(int)$r['id']] = true;
+        foreach (array_chunk(array_keys($byId), 500) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+            foreach (Db::rows('SELECT id FROM reactions WHERE id IN (' . $in . ')', $chunk) as $r) {
+                $alive[(int)$r['id']] = true;
+            }
         }
         $removed = 0;
         foreach ($byId as $id => $rels) {

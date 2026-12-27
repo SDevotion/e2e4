@@ -29,6 +29,13 @@ use App\Core\RenderCache;
  * корзины вместе с помеченными вложениями и отпускает блобы. Восстановление
  * возвращает строку с тем же id, поэтому page() ставит сообщение на своё место.
  *
+ * Отметки реакций (post_reactions, миграция 26) живут на внешних ключах:
+ * DELETE FROM posts снимает их каскадом. Чтобы корзина оставалась обратимой и
+ * для них, moveToTrash кладёт снапшот отметок в строку корзины
+ * (trash_posts.reactions, миграция 27), а restore возвращает те, чьи автор и
+ * реакция ещё живы. Это единственное место, где модель сообщения знает о
+ * реакциях: каскад сам по себе обратимости не даёт.
+ *
  * Инвалидация кэшей: любая запись бампает versions('topic:{id}') и
  * ContentVersion в одной транзакции с изменением строки.
  *
@@ -337,9 +344,10 @@ final class Post
 
     /**
      * Мягкое удаление: тело и метаданные уезжают в корзину (строка trash_posts),
-     * живая строка убирается, вложения помечаются deleted_at. Окончательно
-     * вычищается по TTL (7 дней) уборкой gcTrash (листинг корзины и cron).
-     * Восстановление — self::restore().
+     * живая строка убирается, вложения помечаются deleted_at, отметки реакций
+     * снапшотятся в строку корзины (иначе FK-каскад унёс бы их безвозвратно).
+     * Окончательно вычищается по TTL (7 дней) уборкой gcTrash (листинг корзины
+     * и cron). Восстановление — self::restore().
      */
     public static function delete(int $topicId, int $postId, ?array &$forgottenReports = null): bool
     {
@@ -407,9 +415,11 @@ final class Post
 
     /**
      * Восстановление сообщения из корзины: тело и метаданные возвращаются с тем
-     * же id, вложения — снятием отметки deleted_at. null — если тема удалена,
-     * сообщение уже живо, записи корзины нет или срок истёк. Файловых проверок
-     * больше нет: блоб жив, пока жива корзинная ссылка.
+     * же id, вложения — снятием отметки deleted_at, отметки реакций — из
+     * снапшота строки корзины (пропуская тех, чьи автор или реакция удалены за
+     * время хранения). null — если тема удалена, сообщение уже живо, записи
+     * корзины нет или срок истёк. Файловых проверок больше нет: блоб жив, пока
+     * жива корзинная ссылка.
      */
     public static function restore(int $topicId, int $postId): ?array
     {
@@ -428,9 +438,11 @@ final class Post
         $row = json_decode((string)$t['row'], true);
         if (!is_array($row) || (int)($row['id'] ?? 0) !== $postId) return null;
         $body = (string)$t['body'];
+        $marks = json_decode((string)($t['reactions'] ?? '[]'), true);
+        if (!is_array($marks)) $marks = [];
 
         // Линейная точка — снятие записи корзины: ровно один вызов восстановит.
-        $ok = Db::tx(static function () use ($topicId, $postId, $row, $body): bool {
+        $ok = Db::tx(static function () use ($topicId, $postId, $row, $body, $marks): bool {
             Db::run('DELETE FROM trash_posts WHERE topic_id = ? AND post_id = ?', [$topicId, $postId]);
             if ((int)(Db::scalar('SELECT changes()') ?? 0) === 0) return false;
             Db::run(
@@ -443,6 +455,7 @@ final class Post
             );
             Db::run('UPDATE topics SET post_seq = MAX(post_seq, ?) WHERE id = ?', [$postId, $topicId]);
             Attachment::restoreFromTrash($topicId, $postId);
+            self::restoreMarks($topicId, $postId, $marks);
             Db::bumpVersion('topic:' . $topicId);
             ContentVersion::bump();
             return true;
@@ -556,7 +569,11 @@ final class Post
         }
     }
 
-    /** Перенос тела в корзину + снапшот метаданных; вложения помечаются deleted_at. */
+    /**
+     * Перенос тела в корзину + снапшот метаданных; вложения помечаются
+     * deleted_at, отметки реакций снапшотятся в строку корзины. Вызывается ДО
+     * DELETE FROM posts — пока отметки ещё живы и читаются из post_reactions.
+     */
     private static function moveToTrash(int $topicId, int $postId, array $row): void
     {
         $body = self::bodyGet($topicId, $postId) ?? '';
@@ -564,11 +581,20 @@ final class Post
         $topic  = Topic::find($topicId);
         $author = User::find((int)$row['author_id']);
         $attCount = count(Attachment::forPost($topicId, $postId));
+        $marks = array_map(static fn (array $m): array => [
+            'user_id'     => (int)$m['user_id'],
+            'reaction_id' => (int)$m['reaction_id'],
+            'created_at'  => (int)$m['created_at'],
+        ], Db::rows(
+            'SELECT user_id, reaction_id, created_at FROM post_reactions
+              WHERE topic_id = ? AND post_id = ? ORDER BY user_id, reaction_id',
+            [$topicId, $postId]
+        ));
 
         Db::run(
             'INSERT OR REPLACE INTO trash_posts(topic_id, post_id, row, body, topic_title, author_name,
-             excerpt, deleted_at, actor_id, actor_name, att_count)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+             excerpt, deleted_at, actor_id, actor_name, att_count, reactions)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             [
                 $topicId, $postId,
                 json_encode($row, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
@@ -577,10 +603,76 @@ final class Post
                 (string)($author['username'] ?? ''),
                 mb_substr($body, 0, 200),
                 time(), $actorId, $actorName, $attCount,
+                json_encode($marks, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
             ]
         );
 
         Attachment::moveToTrash($topicId, $postId);
+    }
+
+    /**
+     * Возврат отметок реакций из снапшота корзины. Отметки, чьи автор или
+     * реакция удалены за время хранения, пропускаются: FK не даст их вставить,
+     * а INSERT OR IGNORE чужие FK-нарушения НЕ гасит (он про UNIQUE/NOT NULL/
+     * CHECK/PK) — поэтому живость проверяется запросом заранее.
+     *
+     * @param array<int, mixed> $marks снапшот trash_posts.reactions
+     * @return int число возвращённых отметок
+     */
+    private static function restoreMarks(int $topicId, int $postId, array $marks): int
+    {
+        $users = [];
+        $reactions = [];
+        foreach ($marks as $m) {
+            if (!is_array($m)) continue;
+            $u = (int)($m['user_id'] ?? 0);
+            $r = (int)($m['reaction_id'] ?? 0);
+            if ($u > 0 && $r > 0) {
+                $users[$u] = true;
+                $reactions[$r] = true;
+            }
+        }
+        if ($users === [] || $reactions === []) return 0;
+
+        $aliveUsers     = self::aliveIds('users', array_keys($users));
+        $aliveReactions = self::aliveIds('reactions', array_keys($reactions));
+
+        $n = 0;
+        foreach ($marks as $m) {
+            if (!is_array($m)) continue;
+            $u = (int)($m['user_id'] ?? 0);
+            $r = (int)($m['reaction_id'] ?? 0);
+            if (!isset($aliveUsers[$u], $aliveReactions[$r])) continue;
+            $n += Db::run(
+                'INSERT OR IGNORE INTO post_reactions(topic_id, post_id, user_id, reaction_id, created_at)
+                 VALUES(?, ?, ?, ?, ?)',
+                [$topicId, $postId, $u, $r, (int)($m['created_at'] ?? time())]
+            );
+        }
+        return $n;
+    }
+
+    /**
+     * Живые id из списка. Имя таблицы — только из белого списка: идентификатор
+     * нельзя связать параметром, а список вызовов закрыт (users/reactions).
+     * Запрос идёт пачками по 500 — не упереться в лимит переменных SQLite.
+     *
+     * @param int[] $ids
+     * @return array<int, bool>
+     */
+    private static function aliveIds(string $table, array $ids): array
+    {
+        if (!in_array($table, ['users', 'reactions'], true)) return [];
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+        if ($ids === []) return [];
+        $out = [];
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+            foreach (Db::rows('SELECT id FROM ' . $table . ' WHERE id IN (' . $in . ')', $chunk) as $r) {
+                $out[(int)$r['id']] = true;
+            }
+        }
+        return $out;
     }
 
     public static function count(int $topicId): int

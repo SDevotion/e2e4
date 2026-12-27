@@ -163,6 +163,7 @@ final class Settings
     public const BACKUP_CATEGORIES = [
         'content'    => ['label' => 'Темы, сообщения, опросы', 'default' => true],
         'attachments' => ['label' => 'Вложения (файлы сообщений)', 'default' => true],
+        'reactions'  => ['label' => 'Реакции (иконки)', 'default' => true],
         'users'      => ['label' => 'Пользователи и роли', 'default' => true],
         'settings'   => ['label' => 'Настройки форума', 'default' => true],
         'revisions'  => ['label' => 'Ревизии правок и снапшоты опросов', 'default' => true],
