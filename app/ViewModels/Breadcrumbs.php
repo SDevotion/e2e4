@@ -39,6 +39,8 @@ final class Breadcrumbs
         '/moderation/log'       => [['Модерация', '/moderation'], ['Лог', null]],
         '/moderation/scheduled' => [['Модерация', '/moderation'], ['Отложенные публикации', null]],
         '/moderation/trash'     => [['Модерация', '/moderation'], ['Корзина', null]],
+        '/reactions'            => [['Мои реакции', null]],
+        '/reactions/new'        => [['Мои реакции', '/reactions'], ['Новая реакция', null]],
         '/admin/users'          => [['Пользователи', null]],
         '/admin/registration'   => [['Регистрация', null]],
         '/admin/registration/domains' => [['Регистрация', '/admin/registration'], ['Запрещённые домены', null]],
@@ -46,6 +48,9 @@ final class Breadcrumbs
         '/admin/content'        => [['Темы', null]],
         '/admin/posts'          => [['Сообщения', null]],
         '/admin/attachments'    => [['Вложения', null]],
+        '/admin/polls'          => [['Опросы', null]],
+        '/admin/reactions'      => [['Реакции', null]],
+        '/admin/reactions/personal' => [['Реакции', '/admin/reactions'], ['Личные реакции', null]],
         '/admin/mail'           => [['Почтовый сервер', null]],
         '/admin/cron'           => [['Диспетчер задач', null]],
         '/admin/backup'         => [['Резервное копирование', null]],
@@ -62,6 +67,7 @@ final class Breadcrumbs
         'roles'      => 'Роли и права',
         'categories' => 'Категории',
         'sections'   => 'Разделы',
+        'reactions'  => 'Реакции',
     ];
 
     /** @return array<int, array{title: string, url: string|null}> */
@@ -132,6 +138,11 @@ final class Breadcrumbs
             return [$root, self::crumb('Отложенные публикации', '/scheduled'), self::crumb('Редактирование', null)];
         }
 
+        // /reactions/{id}/edit — правка личной реакции продолжает цепочку списка
+        if (preg_match('#^/reactions/\d+/edit$#', $path) === 1) {
+            return [$root, self::crumb('Мои реакции', '/reactions'), self::crumb('Редактирование', null)];
+        }
+
         // /user/{id} и /report/user/{id}
         if (preg_match('#^/(?:report/)?user/(\d+)$#', $path, $m) === 1) {
             $user = User::find((int)$m[1]);
@@ -148,8 +159,8 @@ final class Breadcrumbs
             return [$root, self::crumb('Активация аккаунта', null)];
         }
 
-        // /admin/{roles|categories|sections}/{id}/edit
-        if (preg_match('#^/admin/(roles|categories|sections)/\d+/edit$#', $path, $m) === 1) {
+        // /admin/{roles|categories|sections|reactions}/{id}/edit
+        if (preg_match('#^/admin/(roles|categories|sections|reactions)/\d+/edit$#', $path, $m) === 1) {
             return [$root, self::crumb(self::ADMIN_LISTS[$m[1]], '/admin/' . $m[1]), self::crumb('Редактирование', null)];
         }
 
