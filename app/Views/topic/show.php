@@ -75,7 +75,7 @@ $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.news') ||
         <?php endif; ?>
         <?php if ($canDeleteTopic): ?>
             <form method="post" action="<?= url('/topic/' . $topic['id'] . '/delete') ?>" class="inline"
-                  onsubmit="return confirm('Удалить тему целиком вместе с сообщениями (<?= (int)$topic['posts_count'] ?> шт.)? Действие необратимо.')">
+                  <?= confirm_attr('Удалить тему целиком вместе с сообщениями (' . (int)$topic['posts_count'] . ' шт.)? Действие необратимо.') ?>>
                 <?= csrf_field() ?>
                 <button class="btn btn--danger" type="submit"><i class="fa-solid fa-trash"></i> Удалить тему</button>
             </form>
