@@ -38,6 +38,8 @@ $categories = [
              'description' => 'Загрузка файлов: лимиты и форматы, миниатюры и размеры изображений.'],
             ['url' => '/admin/polls', 'title' => 'Опросы', 'icon' => 'fa-square-poll-vertical', 'can' => 'admin.content',
              'description' => 'Включение опросов, число вариантов, длина вопроса и ответов, сроки голосования.'],
+            ['url' => '/admin/reactions', 'title' => 'Реакции', 'icon' => 'fa-face-smile', 'can' => 'admin.content',
+             'description' => 'Включение реакций, лимиты и форматы картинок, каталог и личные реакции пользователей.'],
         ],
     ],
     'users' => [
