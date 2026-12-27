@@ -3,6 +3,13 @@
 // /auth/csrf и повторяем один раз. Ошибка сервера (например «приватная реакция»)
 // показывается подсказкой без перезагрузки; сетевой сбой — отдаём форму браузеру.
 // Закрытие пикера по клику вне и по Esc — ui.js (атрибут data-dropdown).
+//
+// Запросы одного блока строго последовательны (очередь): двойной клик даёт два
+// тумблера в порядке кликов, и ответы рисуются в том же порядке. Без очереди
+// быстрый клик по двум чипам мог отрисовать состояние, обратное серверному.
+// Тело запроса собирается из текущих значений, а не из DOM-формы: после
+// перерисовки чипов прежняя форма отсоединена, и повтор после 419 отправил бы
+// устаревший токен из её скрытого поля.
 document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('[data-reactions]').forEach((box) => {
         const chips    = box.querySelector('[data-reaction-chips]');
@@ -12,6 +19,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const picker   = box.querySelector('details[data-reaction-picker]');
         if (!chips || !action || !window.fetch) return;
         let token = (box.querySelector('input[name="_token"]') || {}).value || '';
+        let queue = Promise.resolve();
+        let pending = 0;
 
         // Клик по пункту пикера закрывает его (в т.ч. гостевые ссылки входа).
         if (picker) {
@@ -25,6 +34,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!el) {
                 el = document.createElement('span');
                 el.setAttribute('data-reaction-hint', '');
+                // Подсказка об отказе должна быть озвучена скринридером.
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
                 el.className = 'reaction-hint';
                 box.appendChild(el);
             }
@@ -72,11 +84,31 @@ document.addEventListener('DOMContentLoaded', () => {
             } catch (e) { return false; }
         };
 
-        box.addEventListener('submit', async (event) => {
-            const form = event.target.closest('form[data-reaction-form]');
-            if (!form) return;
-            event.preventDefault();
-            const send = () => fetch(action, {method: 'POST', body: new FormData(form), credentials: 'same-origin', headers: {'X-Requested-With': 'XMLHttpRequest'}});
+        // Поля формы-тумблера те же, что в партиале: _token, reaction_id, return_to.
+        const payload = (reactionId) => {
+            const fd = new FormData();
+            fd.append('_token', token);
+            fd.append('reaction_id', String(reactionId));
+            fd.append('return_to', returnTo);
+            return fd;
+        };
+
+        // Резервный путь: обычный POST формы (flash + редирект). Форма собирается
+        // заново — исходная к этому моменту может быть уже отсоединена render().
+        const nativeSubmit = (reactionId) => {
+            const f = document.createElement('form');
+            f.method = 'post'; f.action = action;
+            const add = (name, value) => {
+                const i = document.createElement('input');
+                i.type = 'hidden'; i.name = name; i.value = value; f.appendChild(i);
+            };
+            add('_token', token); add('reaction_id', String(reactionId)); add('return_to', returnTo);
+            document.body.appendChild(f);
+            f.submit();
+        };
+
+        const handle = async (reactionId) => {
+            const send = () => fetch(action, {method: 'POST', body: payload(reactionId), credentials: 'same-origin', headers: {'X-Requested-With': 'XMLHttpRequest'}});
             try {
                 let response = await send();
                 if (response.status === 419 && await refreshToken()) response = await send();
@@ -88,9 +120,24 @@ document.addEventListener('DOMContentLoaded', () => {
                     hint(String(data.errors[0] || 'Не удалось выполнить действие.'));
                     if (picker) picker.open = false;
                 } else {
-                    form.submit();
+                    nativeSubmit(reactionId);
                 }
-            } catch (e) { form.submit(); }
+            } catch (e) { nativeSubmit(reactionId); }
+        };
+
+        box.addEventListener('submit', (event) => {
+            const form = event.target.closest('form[data-reaction-form]');
+            if (!form) return;
+            event.preventDefault();
+            const input = form.querySelector('input[name="reaction_id"]');
+            const reactionId = input ? input.value : '0';
+            pending++;
+            chips.setAttribute('aria-busy', 'true');
+            // .catch не даёт очереди встать, если обработчик всё же бросит.
+            queue = queue.then(() => handle(reactionId)).catch(() => {}).then(() => {
+                pending--;
+                if (pending === 0) chips.removeAttribute('aria-busy');
+            });
         });
     });
 });
