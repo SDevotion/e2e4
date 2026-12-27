@@ -212,6 +212,9 @@ final class Backup
         if (str_starts_with($rel, 'topics/') || str_starts_with($rel, 'posts/') || str_starts_with($rel, 'polls/')
             || str_starts_with($rel, 'scheduled/')) return 'content';
         if (str_starts_with($rel, 'attachments/')) return 'attachments';
+        // Картинки реакций бэкапятся категорией «Вложения»; таблицы reactions
+        // и post_reactions попадают в снапшот БД автоматически.
+        if (str_starts_with($rel, 'reactions/')) return 'attachments';
         // users/, roles.json, categories.json, sections.json, reads/, views/,
         // stats.json, reports*, moderation* переехали в БД — маппинг оставлен для
         // legacy-остатков (.bak) старых установок; данные — в снапшоте БД.

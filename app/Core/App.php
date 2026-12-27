@@ -75,6 +75,20 @@ final class App
             return;
         }
 
+        // Лёгкая раздача картинок реакций: свои ETag/Cache-Control, без
+        // HTML-обёртки и буферизации (как у вложений). Приватность проверяет
+        // контроллер; cron загрузками не триггерим.
+        if ($method === 'GET' && preg_match('#^/reaction/\d+/file$#', $path) === 1) {
+            try {
+                $router->invoke($method, $route);
+            } catch (\Throwable $e) {
+                error_log('[forum] reaction: ' . $e->getMessage());
+                if (!headers_sent()) http_response_code(500);
+            }
+            Session::close();
+            return;
+        }
+
         Profiler::start();
         Installer::run();
         self::tuneDb();

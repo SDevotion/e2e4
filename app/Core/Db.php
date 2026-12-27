@@ -46,6 +46,14 @@ namespace App\Core;
  * attachments.deleted_at, они продолжают держать блобы (Blobs::refs считает
  * и корзинные ссылки); каталог корзины и манифест больше не создаются.
  * TTL-уборка строк и освобождение блобов — Post::gcTrash.
+ * v26: реакции — каталог reactions (owner_id NULL — глобальные админа,
+ * иначе личные реакции пользователя) и отметки post_reactions. Картинки —
+ * per-id файлы storage/reactions/{id}.{ext}: в attachment_blobs их класть
+ * нельзя, Blobs::sweep удалил бы блобы без ссылок в attachments. Внешние
+ * ключи ON DELETE CASCADE — только у новых таблиц (у существующих их нет
+ * намеренно, см. миграцию 6): отметки и личные реакции снимаются сами при
+ * удалении сообщения/темы/пользователя/реакции, модели Post/Topic/User
+ * не меняются. Файлы-сироты дочистает Reaction::gcFiles().
  *
  * v6 (perf): подготовленные запросы кэшируются на процесс, курсоры закрываются
  * сразу после выборки, ведутся счётчики запросов/времени SQL (stats()).
@@ -64,7 +72,7 @@ namespace App\Core;
  */
 final class Db
 {
-    public const SCHEMA_VERSION = 25;
+    public const SCHEMA_VERSION = 26;
 
     private const DB_FILE         = 'database.sqlite';
     private const BUSY_TIMEOUT_MS = 10000;
@@ -604,6 +612,43 @@ final class Db
             // каталог корзины и манифест больше не создаются. TTL — Post::gcTrash.
             'ALTER TABLE attachments ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0',
             'CREATE INDEX IF NOT EXISTS idx_attachments_deleted ON attachments(deleted_at)',
+        ],
+        26 => [
+            // Реакции: каталог и отметки. owner_id NULL — глобальный каталог
+            // (админка), иначе личная реакция пользователя. Картинки — per-id
+            // файлы storage/reactions/{id}.{ext}: в attachment_blobs их класть
+            // нельзя — Blobs::sweep удалил бы блобы без ссылок в attachments.
+            // Внешние ключи — только у новых таблиц (у существующих их нет
+            // намеренно, миграция 6): отметки снимаются каскадом при удалении
+            // сообщения/темы/пользователя/реакции, модели Post/Topic/User не
+            // меняются. Файлы личных реакций удалённого аккаунта дочистает
+            // Reaction::gcFiles() (страницы раздела «Реакции» в админке).
+            'CREATE TABLE IF NOT EXISTS reactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                ext TEXT NOT NULL,
+                size INTEGER NOT NULL DEFAULT 0,
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                is_public INTEGER NOT NULL DEFAULT 1,
+                is_visible INTEGER NOT NULL DEFAULT 1,
+                position INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )',
+            'CREATE INDEX IF NOT EXISTS idx_reactions_owner ON reactions(owner_id, position, id)',
+            'CREATE TABLE IF NOT EXISTS post_reactions (
+                topic_id INTEGER NOT NULL,
+                post_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                reaction_id INTEGER NOT NULL REFERENCES reactions(id) ON DELETE CASCADE,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (topic_id, post_id, user_id, reaction_id),
+                FOREIGN KEY (topic_id, post_id) REFERENCES posts(topic_id, id) ON DELETE CASCADE
+            )',
+            'CREATE INDEX IF NOT EXISTS idx_pr_reaction ON post_reactions(reaction_id, topic_id)',
+            'CREATE INDEX IF NOT EXISTS idx_pr_user ON post_reactions(user_id, topic_id)',
         ],
     ];
 
