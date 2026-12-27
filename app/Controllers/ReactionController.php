@@ -7,11 +7,11 @@ use App\Core\Auth;
 use App\Core\Controller;
 use App\Core\Db;
 use App\Core\Files;
+use App\Core\Gate;
 use App\Core\Request;
 use App\Core\Session;
 use App\Models\Reaction;
 use App\Models\Settings;
-use App\Models\Topic;
 
 /**
  * Реакции: тумблер под сообщением (JSON для fetch, flash+редирект без JS),
@@ -39,34 +39,38 @@ final class ReactionController extends Controller
         if (!$s['enabled']) $this->fail(['Реакции отключены администратором.'], $returnTo);
         $this->throttle('reaction.toggle', 120, 300, $returnTo, (string)Auth::id());
 
-        $authorId = Db::scalar('SELECT author_id FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]);
-        if ($authorId === null) $this->fail(['Сообщение не найдено.'], $returnTo);
-
         $reactionId = (int)Request::input('reaction_id', '0');
-        $r = Reaction::find($reactionId);
-        if ($r === null) $this->fail(['Реакция не найдена.'], $returnTo);
-
+        if ($reactionId <= 0) $this->fail(['Реакция не найдена.'], $returnTo);
         $userId = Auth::id();
-        $isRemoval = Reaction::markExists($topicId, $postId, $userId, $reactionId);
 
-        // Снять свою отметку можно всегда (даже в закрытой теме / на скрытой
-        // реакции). Постановка — только по правилам доступности.
-        if (!$isRemoval) {
-            $topic = Topic::find($topicId);
-            if ($topic === null) $this->fail(['Тема не найдена.'], $returnTo);
-            if (!empty($topic['is_closed'])) $this->fail(['Тема закрыта — новые реакции недоступны.'], $returnTo);
+        // Правила постановки проверяются ВНУТРИ транзакции тумблера: снаружи
+        // между проверкой и записью отметку может снять параллельный запрос, и
+        // проверенное «снятие» стало бы непроверенной постановкой. Чтения здесь
+        // точечные (Db::scalar / Reaction::find) — мимо per-request мемо тем и
+        // сообщений, то есть видят текущее состояние БД. Снятие своей отметки
+        // guard не вызывает: оно разрешено всегда.
+        $guard = static function () use ($topicId, $postId, $userId, $reactionId, $s): ?string {
+            $authorId = Db::scalar('SELECT author_id FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]);
+            if ($authorId === null) return 'Сообщение не найдено.';
+            $closed = Db::scalar('SELECT is_closed FROM topics WHERE id = ?', [$topicId]);
+            if ($closed === null) return 'Тема не найдена.';
+            if ((int)$closed === 1) return 'Тема закрыта — новые реакции недоступны.';
             if ((int)$authorId === $userId && empty($s['allow_self'])) {
-                $this->fail(['Реагировать на свои сообщения запрещено настройками форума.'], $returnTo);
+                return 'Реагировать на свои сообщения запрещено настройками форума.';
             }
+            $r = Reaction::find($reactionId);
+            if ($r === null) return 'Реакция не найдена.';
             if (!Reaction::usableBy($r, $userId)) {
-                $this->fail([($r['owner_id'] > 0 && !$r['is_public'])
+                return ($r['owner_id'] > 0 && !$r['is_public'])
                     ? 'Это приватная реакция — использовать её может только автор.'
-                    : 'Эта реакция сейчас недоступна.'], $returnTo);
+                    : 'Эта реакция сейчас недоступна.';
             }
-        }
+            return null;
+        };
 
-        $added = Reaction::toggle($topicId, $postId, $userId, $reactionId);
-        if ($added === null) $this->fail(['Сообщение или реакция больше не существует.'], $returnTo);
+        $result = Reaction::toggle($topicId, $postId, $userId, $reactionId, $guard);
+        if (is_string($result)) $this->fail([$result], $returnTo);
+        if ($result === null) $this->fail(['Сообщение или реакция больше не существует.'], $returnTo);
 
         if (Request::wantsJson()) {
             $this->json(['ok' => true, 'items' => Reaction::itemsFresh($topicId, $postId)]);
@@ -94,7 +98,12 @@ final class ReactionController extends Controller
 
     public function file(string $id): void
     {
-        if (!Settings::reactions()['enabled']) $this->abort(404, 'Реакция не найдена.');
+        // Выключенные реакции закрывают картинки для всех, кроме администратора
+        // раздела: ему нужно видеть иконки, чтобы решить, что включать обратно.
+        // Сессия на этом пути жива — App закрывает её ПОСЛЕ вызова контроллера.
+        if (!Settings::reactions()['enabled'] && !Gate::allows(Auth::user(), 'admin.content')) {
+            $this->abort(404, 'Реакция не найдена.');
+        }
         $r = Reaction::find((int)$id);
         if ($r === null) $this->abort(404, 'Реакция не найдена.');
         // Иконка видна всем (в т.ч. приватная): приватность ограничивает
@@ -104,7 +113,9 @@ final class ReactionController extends Controller
         if ($raw === null) $this->abort(404, 'Файл реакции отсутствует.');
 
         $len  = strlen($raw);
-        $etag = '"r-' . $r['id'] . '-' . $r['updated_at'] . '-' . $len . '"';
+        // Хэш содержимого в ETag: замена файла в ту же секунду с тем же размером
+        // иначе дала бы прежний ETag, и браузер оставил бы старые байты по 304.
+        $etag = '"r-' . $r['id'] . '-' . $r['updated_at'] . '-' . $len . '-' . substr(sha1($raw), 0, 16) . '"';
         $inm  = trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''));
         if ($inm !== '' && $inm === $etag) {
             http_response_code(304);
@@ -142,8 +153,8 @@ final class ReactionController extends Controller
     {
         $s = $this->requirePersonal();
         $rows = Reaction::personalFor(Auth::id());
-        $usage = [];
-        foreach ($rows as $r) $usage[$r['id']] = Reaction::usageCount($r['id']);
+        // Счётчики только своих реакций — одним GROUP BY по списку id.
+        $usage = Reaction::usageCounts(array_column($rows, 'id'));
 
         $this->view('reactions/index', [
             'title' => 'Мои реакции', 'reactions' => $rows, 'usage' => $usage,
