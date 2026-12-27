@@ -79,6 +79,11 @@ $hasFlags      = $isUnread || !empty($item['is_pinned']) || !empty($item['is_new
             'topicId'  => (int)$item['topic_id'],
             'returnTo' => (string)$item['url'],
         ]) ?>
+        <?= \App\Core\View::partial('partials/post/reactions', [
+            'topic'    => ['id' => (int)$item['topic_id'], 'is_closed' => !empty($item['is_closed'])],
+            'post'     => ['id' => (int)$item['post_id'], 'author_id' => (int)$item['author_id']],
+            'returnTo' => '/topic/' . (int)$item['topic_id'],
+        ]) ?>
     <?php endif; ?>
 
     <?php if (!empty($item['poll'])): ?>
