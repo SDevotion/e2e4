@@ -1,10 +1,12 @@
 <?php
 /**
  * Реакции под сообщением и в карточке ленты: чипы со счётчиками и пикер.
- * Авторизованный — формы-тумблеры (reactions.js перехватывает submit и обновляет
- * чипы из JSON; без JS — обычный POST). Гость — клик открывает окно входа
- * (data-auth-open, как везде на форуме). Приватная чужая реакция видна, но
- * помечена замком: использовать её может только автор.
+ * Авторизованный с правом reaction.use — формы-тумблеры (reactions.js
+ * перехватывает submit и обновляет чипы из JSON; без JS — обычный POST).
+ * Без права reaction.use — неинтерактивные span: сервер тумблер отклонит,
+ * предлагать его не нужно. Гость — клик открывает окно входа (data-auth-open,
+ * как везде на форуме). Приватная чужая реакция видна, но помечена замком:
+ * использовать её может только автор.
  *
  * @var array       $topic
  * @var array       $post
@@ -14,6 +16,7 @@ $topicId = (int)$topic['id'];
 $postId  = (int)$post['id'];
 $panel = \App\Models\Reaction::panelForPost($topicId, $postId, (int)$post['author_id'], !empty($topic['is_closed']));
 $isGuest = !empty($panel['guest']);
+$canUse  = !empty($panel['can_use']);
 $showPicker = ($panel['can_add'] || $isGuest) && $panel['picker'] !== [];
 if (!$panel['enabled'] || ($panel['items'] === [] && !$showPicker)) return;
 $page   = max(1, (int)($_GET['page'] ?? 1));
@@ -30,7 +33,7 @@ $loginUrl = url('/login');
                     <img src="<?= e($item['url']) ?>" alt="<?= e($item['title']) ?>" width="20" height="20" loading="lazy">
                     <span><?= (int)$item['count'] ?></span>
                 </a>
-            <?php else: ?>
+            <?php elseif ($canUse): ?>
                 <form method="post" action="<?= e($action) ?>" class="inline" data-reaction-form>
                     <?= csrf_field() ?>
                     <input type="hidden" name="reaction_id" value="<?= (int)$item['id'] ?>">
@@ -41,6 +44,11 @@ $loginUrl = url('/login');
                         <span><?= (int)$item['count'] ?></span>
                     </button>
                 </form>
+            <?php else: ?>
+                <span class="reaction-chip<?= $item['mine'] ? ' is-mine' : '' ?>" title="<?= e($item['title']) ?>">
+                    <img src="<?= e($item['url']) ?>" alt="<?= e($item['title']) ?>" width="20" height="20" loading="lazy">
+                    <span><?= (int)$item['count'] ?></span>
+                </span>
             <?php endif; ?>
         <?php endforeach; ?>
     </span>
@@ -72,6 +80,6 @@ $loginUrl = url('/login');
                     <?php endforeach; ?>
                 </div>
             </details>
-        <?php endif; ?>        
+        <?php endif; ?>
     <?php endif; ?>
 </div>
