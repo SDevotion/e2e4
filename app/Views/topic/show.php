@@ -18,6 +18,12 @@ $replies     = max(0, (int)$topic['posts_count'] - 1);
 $canDeleteTopic = can_for('topic.delete', (int)$topic['author_id']);
 $canReportTopic = auth_check() && can('report.create') && auth_id() !== (int)$topic['author_id'];
 $hasToolbar     = can('topic.pin') || can('topic.close') || can('topic.news') || can('topic.move') || $canDeleteTopic || $canReportTopic;
+
+// Реакции страницы — одним батчем (агрегаты + метаданные), без N+1.
+\App\Models\Reaction::primeForPosts((int)$topic['id'], array_map(
+    static fn (array $p): int => (int)$p['id'],
+    array_merge($leadPost !== null ? [$leadPost] : [], $posts)
+));
 ?>
 
 <?php if (!empty($landing)): ?>
