@@ -95,6 +95,18 @@ $router->get('/topic/{id}/poll/edit',    'PollController@edit');
 $router->post('/topic/{id}/poll/edit',   'PollController@update');
 $router->post('/topic/{id}/poll/delete', 'PollController@delete');
 
+// ---- Реакции ----
+// Тумблер под сообщением (fetch+JSON, без JS — форма с редиректом), раздача
+// картинок из закрытого storage и страницы личных реакций пользователя.
+$router->post('/topic/{topicId}/post/{postId}/react', 'ReactionController@toggle');
+$router->get('/reaction/{id}/file',                   'ReactionController@file');
+$router->get('/reactions',             'ReactionController@mine');
+$router->get('/reactions/new',         'ReactionController@create');
+$router->post('/reactions/new',        'ReactionController@store');
+$router->get('/reactions/{id}/edit',   'ReactionController@edit');
+$router->post('/reactions/{id}/edit',  'ReactionController@update');
+$router->post('/reactions/{id}/delete','ReactionController@delete');
+
 // ---- Вложения ----
 // Загрузка черновика из модалки (fetch, JSON), удаление, раздача файлов.
 // Раздача — только через PHP: storage закрыт .htaccess, право attachment.view.
@@ -156,6 +168,16 @@ $router->post('/admin/attachments', 'Admin/AttachmentController@update');
 // ---- Админка: опросы (включение, лимиты, длительности) ----
 $router->get('/admin/polls',  'Admin/PollController@index');
 $router->post('/admin/polls', 'Admin/PollController@update');
+
+// ---- Админка: реакции (включение, лимиты, каталог, личные) ----
+$router->get('/admin/reactions',                  'Admin/ReactionController@index');
+$router->post('/admin/reactions',                 'Admin/ReactionController@update');
+$router->post('/admin/reactions/new',             'Admin/ReactionController@store');
+$router->get('/admin/reactions/personal',         'Admin/ReactionController@personal');
+$router->get('/admin/reactions/{id}/edit',        'Admin/ReactionController@edit');
+$router->post('/admin/reactions/{id}/edit',       'Admin/ReactionController@updateRow');
+$router->post('/admin/reactions/{id}/visibility', 'Admin/ReactionController@visibility');
+$router->post('/admin/reactions/{id}/delete',     'Admin/ReactionController@delete');
 
 // ---- Админка: почтовый сервер ----
 $router->get('/admin/mail',       'Admin/MailController@index');
