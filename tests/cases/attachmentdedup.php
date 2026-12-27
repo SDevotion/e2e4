@@ -311,7 +311,7 @@ test('дедуп: группа планировщика dedup зарегистр
 
     $before = Cron::status();
     assertTrue(isset($before['dedup']));
-    assertSame('Дедупликация вложений', $before['dedup']['label']);
+    assertSame('Дедупликация вложений и реакции', $before['dedup']['label'], 'группа чистит и блобы, и файлы реакций');
     assertFalse($before['dedup']['busy']);
 
     $run = Cron::forceRun('dedup');

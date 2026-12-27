@@ -10,14 +10,16 @@ use App\Models\Post;
 use App\Models\Topic;
 
 /**
- * Инвариант «чистого хранилища». В storage допустимы ровно пять категорий:
+ * Инвариант «чистого хранилища». В storage допустимы ровно шесть категорий:
  *  1) файл БД и его WAL-сайдкары;
  *  2) блобы вложений (attachments/files/); каталог trash/ — только legacy-хвост
  *     старых установок (новая корзина вложений живёт в БД и бинарников не создаёт);
  *  3) замки фиксированного набора (locks/) и остаточные сайдкары мьютексов
  *     сущностей (topics|scheduled/{id}.json.lock);
  *  4) транзиентные *.tmp;
- *  5) .htaccess защиты каталога.
+ *  5) .htaccess защиты каталога;
+ *  6) картинки реакций (reactions/{id}.{ext}) — массовые leaf, замки из пула,
+ *     сайдкаров .lock рядом с ними нет.
  * Всё прочее — дефект: либо сирота (убирает GC), либо незамеченный источник
  * истины. Тест ловит и возврат файлового курсора, и «файл на каждую страницу».
  *
@@ -32,6 +34,7 @@ function storageAllowed(string $rel): bool
     if (str_starts_with($rel, 'database.sqlite-')) return true;
     if (str_ends_with($rel, '.tmp')) return true;
     if (str_starts_with($rel, 'attachments/files/')) return true;
+    if (preg_match('#^reactions/\d+\.(png|jpg|jpeg|webp|gif)$#', $rel) === 1) return true;
     if (str_starts_with($rel, 'trash/')) return true;
     if (preg_match('#^locks/[a-z0-9_]+\.lock$#', $rel) === 1) return true;
     if (preg_match('#^(topics|scheduled)/\d+\.json\.lock$#', $rel) === 1) return true;
@@ -40,6 +43,7 @@ function storageAllowed(string $rel): bool
 
 test('storage: после типовых операций в каталоге только разрешённые категории', function () {
     Files::put('attachments/files/aa/probe.bin', 'blob');
+    Files::put('reactions/1.png', 'reaction-icon');
     Files::put('trash/post_1_2/attachments/1.txt', 'trash-copy');
     Files::withLock('topics/1.json', static fn (): int => 1);
     Files::withLock('scheduled/1.json', static fn (): int => 1);
@@ -68,6 +72,8 @@ test('storage: после типовых операций в каталоге т
     }
     sort($bad);
     assertSame([], $bad, 'недопустимые файлы в storage: ' . implode(', ', $bad));
+    assertSame([], glob(STORAGE_PATH . '/reactions/*.lock') ?: [], 'замки реакций из пула — сайдкаров нет');
+    assertTrue(is_file(STORAGE_PATH . '/reactions/1.png'), 'картинка реакции на месте (StorageGC её не трогает)');
     assertSame([], Lock::violations(), 'последовательные захваты не нарушают порядок');
 });
 
@@ -131,4 +137,18 @@ test('storage: чистые БД-операции не плодят сайдка
     // Удаление теперь чистая БД-операция (корзина вложений в БД): мьютекс не берётся.
     Post::delete((int)$topic['id'], (int)$post['id']);
     assertSame([], glob(STORAGE_PATH . '/topics/*.lock') ?: [], 'удаление не создаёт сайдкар темы');
+});
+
+test('storage: классификатор реакций узкий — только картинки, без сайдкаров и мусора', function () {
+    assertTrue(storageAllowed('reactions/1.png'));
+    assertTrue(storageAllowed('reactions/42.webp'));
+    assertFalse(storageAllowed('reactions/1.png.lock'), 'сайдкар замка рядом с картинкой — дефект (замки из пула)');
+    assertFalse(storageAllowed('reactions/evil.txt'), 'посторонний файл в reactions/ — дефект');
+    assertFalse(storageAllowed('reactions/sub/1.png'), 'вложенный каталог — дефект');
+
+    Files::put('reactions/7.jpg', 'icon');
+    assertTrue(Files::isPooledLock(STORAGE_PATH . '/reactions/7.jpg'), 'замок реакции — из пула');
+    assertSame([], glob(STORAGE_PATH . '/reactions/*.lock') ?: [], 'put не создаёт сайдкар');
+    assertTrue(is_file(STORAGE_PATH . '/reactions/7.jpg'), 'картинка записана');
+    assertSame([], Lock::violations(), 'порядок захвата не нарушен');
 });

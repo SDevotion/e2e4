@@ -25,6 +25,20 @@ function bkCategory(string $rel): ?string
     return $m->invoke(null, $rel);
 }
 function bkArchives(): array { return glob(BASE_PATH . '/backups/storage_*.tar.gz') ?: []; }
+/** Имена записей готового архива (пути внутри storage). */
+function bkNames(string $file): array
+{
+    $phar = new PharData($file);
+    $iter = new RecursiveIteratorIterator($phar);
+    $names = [];
+    foreach ($iter as $f) $names[] = $iter->getSubPathname();
+    return $names;
+}
+function bkHas(array $names, string $prefix): bool
+{
+    foreach ($names as $n) if (str_starts_with($n, $prefix)) return true;
+    return false;
+}
 
 test('бэкап: настройки по умолчанию (включён, 7 копий, 24 ч)', function () {
     $s = Settings::backup();
@@ -34,6 +48,7 @@ test('бэкап: настройки по умолчанию (включён, 7 
     assertTrue($s['include']['content']);
     assertTrue($s['include']['users']);
     assertTrue($s['include']['trash']);
+    assertTrue($s['include']['reactions'], 'иконки реакций бэкапятся по умолчанию');
     assertFalse($s['include']['service']);
 });
 
@@ -62,6 +77,11 @@ test('бэкап: categoryOf относит данные к категориям
     assertSame('settings', bkCategory('settings/mail.json'));
     assertSame('revisions', bkCategory('revisions/post_1_1/x.md'));
     assertSame('trash', bkCategory('trash/post_1_1/body.md'));
+    // Иконки реакций — своя категория, а не «Вложения».
+    assertSame('reactions', bkCategory('reactions/1.png'));
+    assertSame('reactions', bkCategory('reactions/42.webp'));
+    assertSame('attachments', bkCategory('attachments/files/aa/probe.bin'));
+    assertSame(null, bkCategory('reactions/1.png.lock'));
     assertSame('moderation', bkCategory('moderation.jsonl'));
     assertSame('reports', bkCategory('reports.jsonl'));
     assertSame('service', bkCategory('reads/user_1.json'));
@@ -146,7 +166,8 @@ test('бэкап: все базовые категории выключены �
         Settings::saveBackup([
             'enabled' => true, 'keep' => 7, 'period_hours' => 24,
             'include' => ['content' => false, 'settings' => false, 'users' => false, 'revisions' => false,
-                          'attachments' => false, 'trash' => false, 'moderation' => false, 'reports' => false, 'service' => false],
+                          'attachments' => false, 'reactions' => false, 'trash' => false, 'moderation' => false,
+                          'reports' => false, 'service' => false],
         ]);
         $r = Backup::runNow();
         assertTrue($r['ok'], 'runNow успешен: ' . ($r['error'] ?? ''));
@@ -187,8 +208,9 @@ test('бэкап: вложения включены одни — снапшот 
         seedForum();
         Settings::saveBackup([
             'enabled' => true, 'keep' => 7, 'period_hours' => 24,
-            'include' => ['attachments' => true, 'content' => false, 'settings' => false, 'users' => false,
-                          'revisions' => false, 'trash' => false, 'moderation' => false, 'reports' => false, 'service' => false],
+            'include' => ['attachments' => true, 'reactions' => false, 'content' => false, 'settings' => false,
+                          'users' => false, 'revisions' => false, 'trash' => false, 'moderation' => false,
+                          'reports' => false, 'service' => false],
         ]);
         $r = Backup::runNow();
         assertTrue($r['ok'], 'runNow успешен: ' . ($r['error'] ?? ''));
@@ -196,6 +218,45 @@ test('бэкап: вложения включены одни — снапшот 
         $names = [];
         foreach (new RecursiveIteratorIterator($phar) as $f) $names[] = $phar->getSubPathname();
         assertTrue(in_array('database.sqlite', $names, true), 'метаданные вложений в БД — снапшот обязателен');
+    } finally {
+        if (!$existed) rrmdir(BASE_PATH . '/backups');
+    }
+});
+
+test('бэкап: иконки реакций включаются и исключаются своей категорией', function () {
+    if (!class_exists('PharData')) { echo "    (пропуск: PharData недоступен)\n"; return; }
+    $existed = is_dir(BASE_PATH . '/backups');
+    try {
+        seedForum();
+        Files::put('reactions/1.png', 'icon');
+        Files::put('attachments/files/aa/probe.bin', 'blob');
+
+        // Включены только реакции: иконки в копии, вложений нет.
+        Settings::saveBackup([
+            'enabled' => true, 'keep' => 7, 'period_hours' => 24,
+            'include' => ['reactions' => true, 'attachments' => false, 'content' => false, 'settings' => false,
+                          'users' => false, 'revisions' => false, 'trash' => false, 'moderation' => false,
+                          'reports' => false, 'service' => false],
+        ]);
+        $r = Backup::runNow();
+        assertTrue($r['ok'], 'runNow успешен: ' . ($r['error'] ?? ''));
+        $names = bkNames($r['file']);
+        assertTrue(in_array('reactions/1.png', $names, true), 'иконка реакции в копии');
+        assertFalse(bkHas($names, 'attachments/'), 'вложения исключены своей категорией');
+        assertTrue(in_array('database.sqlite', $names, true), 'таблицы реакций в БД — снапшот обязателен');
+
+        // Наоборот: вложения включены, реакции выключены.
+        Settings::saveBackup([
+            'enabled' => true, 'keep' => 7, 'period_hours' => 24,
+            'include' => ['reactions' => false, 'attachments' => true, 'content' => false, 'settings' => false,
+                          'users' => false, 'revisions' => false, 'trash' => false, 'moderation' => false,
+                          'reports' => false, 'service' => false],
+        ]);
+        $r2 = Backup::runNow();
+        assertTrue($r2['ok'], 'runNow успешен: ' . ($r2['error'] ?? ''));
+        $names2 = bkNames($r2['file']);
+        assertFalse(bkHas($names2, 'reactions/'), 'иконки исключены своей категорией');
+        assertTrue(bkHas($names2, 'attachments/'), 'вложения на месте');
     } finally {
         if (!$existed) rrmdir(BASE_PATH . '/backups');
     }

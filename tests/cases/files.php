@@ -77,6 +77,7 @@ test('files: rename переносит каталог в корзину, deleteD
 test('files: правило пула — массовые leaf в пуле, мьютексы сайдкаром', function () {
     foreach ([
         'attachments/files/1.jpg' => true,
+        'reactions/1.png' => true,
         'posts/topic_1/1.md' => true,
         'topics/1.json' => false,
         'trash/post_1_2/attachments/1.jpg' => false,
