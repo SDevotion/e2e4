@@ -29,6 +29,9 @@ use App\Core\Gate;
  * снять свою можно всегда. Удаление реакции снимает отметки каскадом и
  * бампает затронутые темы.
  *
+ * Приватная личная реакция: иконка видна всем, но использовать (поставить)
+ * её может только автор — usableBy() решает это на сервере.
+ *
  * Стриппинг метаданных (stripImageMetadata/jpegStripMetadata/pngStripMetadata/
  * gifScan/webpScan) скопирован из Attachment один в один: общая логика не
  * выносится, чтобы не менять модель вложений. GD не используется — анимация
@@ -39,7 +42,7 @@ final class Reaction
     public const TITLE_MIN = 2;
     public const TITLE_MAX = 40;
 
-    /** Потолок пунктов пикера: глобальные → свои → чужие публичные. */
+    /** Потолок пунктов пикера: глобальные → свои → чужие. */
     public const PICKER_LIMIT = 100;
 
     /** Жёсткий потолок пикселей до декодирования (decompression-bomb). */
@@ -384,6 +387,49 @@ final class Reaction
         self::loadRows(array_keys($ids));
     }
 
+    /**
+     * Батч для ленты: карточки — посты РАЗНЫХ тем. Один запрос по парам
+     * (topic_id, post_id), без N+1 на страницу. Пустые post_id пропускаются,
+     * уже праймленные пары не перечитываются.
+     * @param array<int, array{0:int,1:int}> $pairs
+     */
+    public static function primeForPairs(array $pairs): void
+    {
+        $todo = [];
+        foreach ($pairs as $p) {
+            $t = (int)($p[0] ?? 0);
+            $pid = (int)($p[1] ?? 0);
+            if ($t > 0 && $pid > 0 && !isset(self::$items[$t . ':' . $pid])) {
+                $todo[$t . ':' . $pid] = [$t, $pid];
+            }
+        }
+        if ($todo === []) return;
+        $conds = [];
+        $params = [Auth::id()];
+        foreach ($todo as [$t, $pid]) {
+            $conds[] = '(topic_id = ? AND post_id = ?)';
+            $params[] = $t;
+            $params[] = $pid;
+        }
+        $rows = Db::rows(
+            'SELECT topic_id, post_id, reaction_id, COUNT(*) AS cnt, SUM(user_id = ?) AS mine
+               FROM post_reactions WHERE ' . implode(' OR ', $conds) . '
+              GROUP BY topic_id, post_id, reaction_id',
+            $params
+        );
+        foreach ($todo as $key => $tp) self::$items[$key] = [];
+        $ids = [];
+        foreach ($rows as $r) {
+            self::$items[(int)$r['topic_id'] . ':' . (int)$r['post_id']][] = [
+                'reaction_id' => (int)$r['reaction_id'],
+                'count'       => (int)$r['cnt'],
+                'mine'        => (int)$r['mine'] > 0,
+            ];
+            $ids[(int)$r['reaction_id']] = true;
+        }
+        self::loadRows(array_keys($ids));
+    }
+
     /** @param int[] $ids */
     private static function loadRows(array $ids): void
     {
@@ -424,7 +470,9 @@ final class Reaction
 
     /**
      * Пикер доступных: глобальные (по позиции) → свои (включая приватные) →
-     * чужие публичные (новые сверху), всего не больше PICKER_LIMIT.
+     * чужие (публичные и приватные, новые сверху), всего не больше PICKER_LIMIT.
+     * Приватная чужая реакция видна всем (иконка), но использовать её может
+     * только автор — таким пунктам ставится флаг locked (замок в UI).
      * Скрытые (is_visible=0) не показываются никому.
      */
     public static function availableFor(int $userId): array
@@ -440,34 +488,42 @@ final class Reaction
         $left = self::PICKER_LIMIT - count($rows);
         if ($left > 0) {
             $rows = array_merge($rows, Db::rows(
-                'SELECT * FROM reactions WHERE owner_id IS NOT NULL AND owner_id <> ? AND is_public = 1 AND is_visible = 1
+                'SELECT * FROM reactions WHERE owner_id IS NOT NULL AND owner_id <> ? AND is_visible = 1
                   ORDER BY id DESC LIMIT ' . $left, [$userId]
             ));
         }
         $out = [];
         foreach ($rows as $r) {
             $h = self::hydrate($r);
-            $out[] = ['id' => $h['id'], 'title' => $h['title'], 'url' => self::url($h['id'])];
+            $out[] = [
+                'id'     => $h['id'],
+                'title'  => $h['title'],
+                'url'    => self::url($h['id']),
+                'locked' => $h['owner_id'] > 0 && !$h['is_public'] && $h['owner_id'] !== $userId,
+            ];
         }
         return self::$picker = $out;
     }
 
     /**
-     * Данные партиала под сообщением. Гостю видны только счётчики; пикер —
-     * при праве reaction.use, открытой теме и разрешении на свои сообщения.
+     * Данные партиала под сообщением. Счётчики видны всем. Пикер — при праве
+     * reaction.use, открытой теме и разрешении на свои сообщения; гостю пикер
+     * тоже показывается, но клик по пункту открывает окно входа (data-auth-open).
      */
     public static function panelForPost(int $topicId, int $postId, int $authorId, bool $closed): array
     {
         $s = Settings::reactions();
-        if (!$s['enabled']) return ['enabled' => false, 'items' => [], 'picker' => [], 'can_add' => false];
+        if (!$s['enabled']) return ['enabled' => false, 'items' => [], 'picker' => [], 'can_add' => false, 'guest' => false];
         $userId = Auth::id();
-        $canAdd = $userId > 0 && Gate::allows(Auth::user(), 'reaction.use') && !$closed
+        $guest = $userId === 0;
+        $canAdd = !$guest && Gate::allows(Auth::user(), 'reaction.use') && !$closed
             && (!empty($s['allow_self']) || $userId !== $authorId);
         return [
             'enabled' => true,
             'items'   => self::itemViews($topicId, $postId),
-            'picker'  => $canAdd ? self::availableFor($userId) : [],
+            'picker'  => ($canAdd || $guest) ? self::availableFor($userId) : [],
             'can_add' => $canAdd,
+            'guest'   => $guest,
         ];
     }
 
