@@ -28,7 +28,7 @@
                 <span class="text-xs/5 text-black/50 ml-auto">использований: <?= (int)($usage[$r['id']] ?? 0) ?></span>
                 <a class="btn btn--ghost btn--sm" href="<?= url('/reactions/' . $r['id'] . '/edit') ?>"><i class="fa-solid fa-pen"></i></a>
                 <form method="post" action="<?= url('/reactions/' . $r['id'] . '/delete') ?>" class="inline"
-                      onsubmit="return confirm('Удалить реакцию «<?= e($r['title']) ?>»? Все её отметки на сообщениях будут сняты.')">
+                      <?= confirm_attr('Удалить реакцию «' . $r['title'] . '»? Все её отметки на сообщениях будут сняты.') ?>>
                     <?= csrf_field() ?>
                     <button class="btn btn--danger btn--sm" type="submit"><i class="fa-solid fa-trash"></i></button>
                 </form>
