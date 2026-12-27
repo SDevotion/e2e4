@@ -12,6 +12,31 @@ function e(?string $value): string
     return htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+/**
+ * Атрибут onsubmit с confirm() для форм необратимых действий.
+ *
+ * Сообщение — СЫРОЙ текст, без e(): контекст двойной (JS-строка внутри
+ * HTML-атрибута), поэтому слоёв два — json_encode делает строку целостной
+ * для JS (кавычки, обратные слэши, U+2028/2029), e() экранирует результат
+ * для HTML-атрибута. Один e() поверх голого текста здесь небезопасен:
+ * HTML-парсер декодирует сущности в значении атрибута ДО разбора JS, и
+ * &#039; снова стал бы кавычкой, разрывающей строку confirm().
+ *
+ * В шаблоне: <form ... <?= confirm_attr('Удалить «' . $title . '»?') ?>>.
+ * Без JS атрибут не исполняется — форма отправляется как обычно.
+ */
+function confirm_attr(string $message): string
+{
+    $json = json_encode(
+        $message,
+        JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE
+    );
+    // json_encode с INVALID_UTF8_SUBSTITUTE не падает; страховка на будущее —
+    // пустой, но работающий диалог подтверждения лучше молчаливого удаления.
+    if ($json === false) $json = '""';
+    return 'onsubmit="return confirm(' . e($json) . ')"';
+}
+
 function url(string $path = '/'): string
 {
     return Request::basePath() . '/' . ltrim($path, '/');
