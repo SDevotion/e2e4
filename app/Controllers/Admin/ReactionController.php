@@ -15,7 +15,8 @@ use App\Models\Settings;
  * каталог (загрузка/правка/удаление/тумблер отображения) и вкладка личных
  * реакций всех пользователей. Право — admin.content, как у «Опросов».
  * Сохранение — в лог модерации; настройки бампают ContentVersion.
- * На страницах раздела дочистаются файлы-сироты (Reaction::gcFiles).
+ * Страницы раздела — только чтение: файлы-сироты дочистает cron-группа
+ * «dedup» (Reaction::gcFiles), побочного удаления файлов на GET нет.
  */
 final class ReactionController extends BaseController
 {
@@ -24,10 +25,9 @@ final class ReactionController extends BaseController
     public function index(): void
     {
         $this->requirePermission('admin.content');
-        Reaction::gcFiles();
         $catalog = Reaction::catalog();
-        $usage = [];
-        foreach ($catalog as $r) $usage[$r['id']] = Reaction::usageCount($r['id']);
+        // Счётчики использований — одним GROUP BY, без запроса на каждую строку.
+        $usage = Reaction::usageCounts();
         $this->view('admin/reactions', [
             'title' => 'Реакции', 'settings' => Settings::reactions(),
             'catalog' => $catalog, 'usage' => $usage,
@@ -164,6 +164,12 @@ final class ReactionController extends BaseController
         }
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
+            // Не теряем введённое: форма правки читает old() для title/position/is_visible.
+            Session::flashOld([
+                'title' => $title,
+                'position' => $fields['position'],
+                'is_visible' => $fields['is_visible'] ? '1' : '0',
+            ]);
             redirect('/admin/reactions/' . $r['id'] . '/edit');
         }
 
@@ -188,6 +194,7 @@ final class ReactionController extends BaseController
         ModerationLog::record('reaction.visibility',
             'Реакция «' . $r['title'] . '»: ' . ($visible ? 'показана в доступных' : 'скрыта из доступных'),
             0, ['reaction_id' => $r['id'], 'owner_id' => $r['owner_id']]);
+        Session::flash('success', $visible ? 'Реакция показана в доступных.' : 'Реакция скрыта из доступных.');
         redirect($this->back($r));
     }
 
@@ -207,8 +214,7 @@ final class ReactionController extends BaseController
     public function personal(): void
     {
         $this->requirePermission('admin.content');
-        Reaction::gcFiles();
-        $result = Paginator::paginate(Reaction::personalAll(), Paginator::currentPage());
+        $result = Reaction::personalPage(Paginator::currentPage());
         $this->view('admin/reactions_personal', [
             'title' => 'Личные реакции', 'rows' => $result['items'], 'pagination' => $result,
         ]);
