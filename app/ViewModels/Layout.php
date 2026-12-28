@@ -19,6 +19,10 @@ use App\Models\Topic;
  * Подмешивается в layout через View::render — контроллеры об этом не знают.
  * Каркас не имеет права ронять страницу: при любом сбое хранилища отдаём
  * пустые блоки и пишем в error_log (важно для pages ошибок и установки).
+ *
+ * v6.5 (perf): layoutUnread — 0/1, а не точное число: шапка рисует только
+ * красную точку ($unread > 0). Reads::hasUnread() (EXISTS … LIMIT 1, ранний
+ * выход) вместо полного COUNT по всем темам на каждый запрос вошедшего.
  */
 final class Layout
 {
@@ -30,7 +34,7 @@ final class Layout
 
             return [
                 'layoutUser'        => $user,
-                'layoutUnread'      => $user !== null ? Reads::countUnread((int)$user['id']) : 0,
+                'layoutUnread'      => $user !== null && Reads::hasUnread((int)$user['id']) ? 1 : 0,
                 'layoutNav'         => self::nav(),
                 'layoutAuthors'     => Authors::top(5),
                 'layoutSection'     => $sectionId,
