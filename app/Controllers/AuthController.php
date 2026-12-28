@@ -22,6 +22,17 @@ use App\Models\User;
  * неактивированного аккаунта и регистрация с почтовой активацией
  * переключают на окно активации (switch). Страницы /login и /register —
  * точки входа: ui.js открывает на них окно сразу (JS обязателен).
+ *
+ * Лимиты входа (IP и IP+аккаунт) считаются ТОЛЬКО по неудачам: проверка
+ * status() до bcrypt, инкремент hit() после. Успешные входы квоту не съедают
+ * (NAT-офисы не запираются) и IP-счётчик не сбрасывают: прежний clear('login')
+ * после успеха позволял атакующему с одним валидным аккаунтом обнулять IP-лимит
+ * и продолжать перебор чужих паролей. Сброс IP-лимита после активации/сброса
+ * пароля (владение e-mail доказано) остаётся в соответствующих контроллерах.
+ *
+ * Тайминг-оракул: для несуществующего имени password_verify выполняется по
+ * фиктивному bcrypt-хэшу той же стоимости — время ответа не выдаёт наличие
+ * аккаунта.
  */
 final class AuthController extends Controller
 {
@@ -34,6 +45,19 @@ final class AuthController extends Controller
     /** Порог глобального счётчика неудач по имени: только сигнал в журнал, не блок. */
     private const ACCOUNT_ALERT  = 50;
 
+    /** Ленивый CSRF-токен модалок: щедрый лимит на IP против размножения гостевых сессий. */
+    private const CSRF_LIMIT  = 60;
+    private const CSRF_WINDOW = 60;
+
+    /**
+     * Фиктивный хэш для password_verify при несуществующем имени. Это реальный
+     * bcrypt-хэш случайной неизвестной строки, стоимость 10 = PASSWORD_DEFAULT.
+     * Проверка всегда выполняется полностью: без неё ответ для неизвестного
+     * имени был бы заметно быстрее (оракул существования аккаунта).
+     * При смене алгоритма/стоимости PASSWORD_DEFAULT — перегенерировать.
+     */
+    private const DUMMY_HASH = '$2a$10$YYnAIUl0mwQ6ryI3zskFS.Ap81Apev0VlsDOBOXO9yox4MrXDXhNC';
+
     public function loginForm(): void
     {
         if (Auth::check()) redirect('/');
@@ -43,7 +67,11 @@ final class AuthController extends Controller
     public function login(): void
     {
         // bcrypt дорогой по CPU: IP-лимит остаётся первым и до проверки пароля.
-        $this->throttle('login', self::IP_LIMIT, self::IP_WINDOW, '/login');
+        // Считаем только неудачи (hit ниже) — успешные входы квоту не трогают.
+        $ipState = RateLimiter::status('login', self::IP_LIMIT);
+        if ($ipState['blocked']) {
+            $this->throttleDeny((int)$ipState['retry'], '/login');
+        }
 
         $username = trim(Request::input('username'));
         $password = Request::input('password');
@@ -64,7 +92,12 @@ final class AuthController extends Controller
         }
 
         $user = User::findByName($username);
-        if (!$user || !password_verify($password, $user['password_hash'])) {
+        // Проверка ВСЕГДА выполняется (фиктивный хэш для неизвестного имени) —
+        // порядок важен: сначала verify, потом проверка существования.
+        $hash  = $user !== null ? (string)$user['password_hash'] : self::DUMMY_HASH;
+        $valid = password_verify($password, $hash);
+        if ($user === null || !$valid) {
+            RateLimiter::hit('login', self::IP_WINDOW);
             RateLimiter::hit('login.account', self::ACCOUNT_WINDOW, $account);
             self::noteAccountFailure($username);
             $this->formFail(['Неверное имя пользователя или пароль.'], ['username' => $username]);
@@ -85,7 +118,9 @@ final class AuthController extends Controller
             );
         }
 
-        RateLimiter::clear('login');
+        // IP-счётчик НЕ сбрасываем (см. шапку класса): сброс по успеху давал
+        // обход лимита через собственный валидный аккаунт. Аккаунтный ключ
+        // сбрасывать безопасно — он привязан к IP+имени, владелец доказан.
         RateLimiter::clear('login.account', $account);
         Auth::login($user);
         // «Запомнить меня»: постоянная cookie поверх сессионного входа.
@@ -203,9 +238,18 @@ final class AuthController extends Controller
      * Гостевые страницы отдаются из micro-cache без сессии и Set-Cookie,
      * поэтому в разметке модалок токена нет — ui.js запрашивает его здесь
      * при первом открытии окна и подставляет в скрытые поля всех форм.
+     *
+     * Каждый запрос без токена создаёт гостевую сессию (строку в sessions):
+     * без лимита эндпоинт — дешёвый способ раздувать БД. 60/мин на IP щедро
+     * для нормального использования; ui.js переживает 429 и повторит запрос
+     * при следующем открытии окна.
      */
     public function csrf(): void
     {
+        $limit = RateLimiter::attempt('auth.csrf', self::CSRF_LIMIT, self::CSRF_WINDOW);
+        if (!$limit['allowed']) {
+            $this->json(['ok' => false, 'errors' => ['Слишком много запросов. Повторите через ' . (int)$limit['retry'] . ' сек.']], 429);
+        }
         $this->json(['token' => Session::csrfToken()]);
     }
 
