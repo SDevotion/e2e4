@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 
+use App\Core\Db;
 use App\Core\Queue;
 
 test('Queue: enqueue → pending → complete убирает задачу', function () {
@@ -18,6 +19,9 @@ test('Queue: fail увеличивает attempts, после MAX задача �
     $id = Queue::enqueue('mail.send', ['to' => 'a@b.test']);
 
     for ($i = 0; $i < Queue::MAX_ATTEMPTS; $i++) {
+        // Отматываем failed_at за пределы любой задержки backoff —
+        // тест про исчерпание попыток, а не про ожидание.
+        Db::run('UPDATE queue SET failed_at = ? WHERE id = ?', [time() - 7200, $id]);
         $tasks = Queue::pending();
         assertSame(1, count($tasks), 'задача должна оставаться в очереди до исчерпания попыток');
         Queue::fail($tasks[0], 'smtp down');
@@ -28,6 +32,20 @@ test('Queue: fail увеличивает attempts, после MAX задача �
     assertSame(1, $stats['dead']);
     assertSame(1, $stats['failed']);
     assertSame(0, $stats['retryable']);
+});
+
+test('Queue: backoff — failed задача не готова сразу и готова после задержки', function () {
+    $id = Queue::enqueue('mail.send', ['to' => 'a@b.test']);
+    $tasks = Queue::pending();
+    assertSame(1, count($tasks));
+    Queue::fail($tasks[0], 'smtp down');
+
+    assertSame([], Queue::pending(), 'первая повторная попытка — не раньше чем через 60 с');
+    assertSame(1, Queue::count(), 'в backlog задача остаётся (для дашборда)');
+    assertSame(1, Queue::stats()['retryable']);
+
+    Db::run('UPDATE queue SET failed_at = ? WHERE id = ?', [time() - 61, $id]);
+    assertSame(1, count(Queue::pending()), 'после задержки задача снова готова');
 });
 
 test('Queue::stats: pending/retryable/dead по типам', function () {

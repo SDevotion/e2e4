@@ -44,3 +44,39 @@ test('Mailer: queue отказывает без настроенной почт�
     assertFalse($r['ok']);
     assertSame([], App\Core\Queue::pending(), 'задача не должна ставиться в очередь');
 });
+
+test('Mailer: queue только ставит задачу — доставка потребителями под замком worker', function () {
+    Settings::saveMail([
+        'enabled' => true, 'host' => 'smtp.test', 'port' => 465, 'encryption' => 'ssl',
+        'username' => 'u', 'password' => 'secret', 'from_email' => 'f@x.test',
+        'from_name' => 'Forum', 'site_url' => '',
+    ]);
+    $r = Mailer::queue(Settings::mail(), 'to@x.test', 's', 'b');
+    assertTrue($r['ok']);
+
+    $tasks = App\Core\Queue::pending();
+    assertSame(1, count($tasks), 'письмо должно лежать в очереди');
+    assertSame('mail.send', $tasks[0]['type']);
+    assertSame('to@x.test', $tasks[0]['payload']['to']);
+    assertFalse(isset($tasks[0]['payload']['settings']), 'секреты не попадают в очередь');
+
+    assertFalse(method_exists(Mailer::class, 'flush'), 'shutdown-flush веб-запроса удалён: он гонился с воркером без замка');
+});
+
+test('Mailer: AUTH без шифрования на внешнем сервере запрещён', function () {
+    $r = Mailer::sendNow([
+        'host' => 'smtp.example.com', 'port' => 25, 'encryption' => 'none',
+        'username' => 'u', 'password' => 'p', 'from_email' => 'f@x.test',
+    ], 'to@x.test', 's', 'b');
+    assertFalse($r['ok']);
+    assertTrue(str_contains($r['error'], 'AUTH без шифрования запрещён'), 'отказ должен быть политикой, а не сетевой ошибкой');
+});
+
+test('Mailer: AUTH без шифрования на localhost разрешён (доходит до соединения)', function () {
+    $r = Mailer::sendNow([
+        'host' => '127.0.0.1', 'port' => 25, 'encryption' => 'none',
+        'username' => 'u', 'password' => 'p', 'from_email' => 'f@x.test',
+    ], 'to@x.test', 's', 'b');
+    assertFalse($r['ok'], 'SMTP на localhost в тестах не поднят — ожидаем сетевую ошибку');
+    assertFalse(str_contains($r['error'], 'AUTH без шифрования запрещён'), 'localhost — исключение из политики');
+});

@@ -90,7 +90,10 @@ test('cron: сбойная задача помечается failed и попа�
     Cron::tick();
     $stats = Cron::stats();
     assertSame(1, (int)$stats['queue']['failed']);
-    assertSame(1, count(Queue::pending()), 'retryable-задача остаётся в очереди');
+    // Backoff: failed-задача ждёт задержку перед повтором и не готова сразу,
+    // но остаётся повторяемой в backlog (stats/count).
+    assertSame(0, count(Queue::pending()), 'failed-задача ждёт backoff перед повтором');
+    assertSame(1, Queue::stats()['retryable'], 'задача остаётся повторяемой');
 });
 
 test('cron: занятая группа не запускается повторно', function () {
