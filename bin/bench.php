@@ -20,6 +20,17 @@ declare(strict_types=1);
  *
  * v6.3 (perf, F8): в resetMemos() добавлено per-request мемо ревизий Db::$versions.
  *
+ * v6.5 (perf): честная методология и покрытие write-пути:
+ *  - unread_count меряется ДО mark_all и с принудительным сбросом baseline:
+ *    раньше mark_all ставил baseline=now-1, диапазон был пуст, и сценарий
+ *    мерил пустоту (~0.02 мс вместо реальных миллисекунд полного скана);
+ *  - unread_count_worst — пользователь без меток (непрочитано ВСЁ);
+ *  - has_unread — быстрый путь шапки (EXISTS … LIMIT 1, ранний выход);
+ *  - feed_page_deep — глубокая страница ленты (большой OFFSET);
+ *  - post_create — полный путь ответа (Post::create + Topic::onNewPost):
+ *    write-транзакции, счётчики, ревизии. Хранилище бенча растёт на
+ *    iterations+1 сообщений за прогон — осознанно, storage изолирован.
+ *
  * Exit 0 — пороги выдержаны; exit 1 — регрессия.
  */
 
@@ -28,7 +39,7 @@ if (PHP_SAPI !== 'cli') { http_response_code(403); exit("CLI only\n"); }
 $opt = getopt('', [
     'storage::', 'iterations::', 'user::',
     'max-section::', 'max-topic::', 'max-unread::', 'max-live::', 'max-rows::', 'max-logread::', 'max-markall::',
-    'max-feed::', 'max-unreadcount::',
+    'max-feed::', 'max-unreadcount::', 'max-unreadworst::', 'max-hasunread::', 'max-feeddeep::', 'max-postcreate::',
 ]);
 
 define('BASE_PATH', dirname(__DIR__));
@@ -82,7 +93,21 @@ $thresholds = [
     'mark_all'        => (float)($opt['max-markall'] ?? 250),
     'feed_page'       => (float)($opt['max-feed'] ?? 60),
     'unread_count'    => (float)($opt['max-unreadcount'] ?? 25),
+    'unread_count_worst' => (float)($opt['max-unreadworst'] ?? 40),
+    'has_unread'      => (float)($opt['max-hasunread'] ?? 25),
+    'feed_page_deep'  => (float)($opt['max-feeddeep'] ?? 150),
+    'post_create'     => (float)($opt['max-postcreate'] ?? 30),
 ];
+
+// Детерминизм между прогонами: mark_all прошлого прогона оставил baseline,
+// и unread_count мерил бы пустой диапазон. Сбрасываем baseline пользователя
+// (метки reads из сида остаются — сценарий типичного читателя). Worst-сценарий
+// берёт пользователя без меток вовсе и зачищает его на всякий случай.
+$worstUserId = (int)(Db::scalar('SELECT MAX(id) FROM users') ?? $userId);
+if ($worstUserId === $userId) $worstUserId = max(1, $userId - 1);
+Db::run('DELETE FROM read_baseline WHERE user_id = ?', [$userId]);
+Db::run('DELETE FROM reads WHERE user_id = ?', [$worstUserId]);
+Db::run('DELETE FROM read_baseline WHERE user_id = ?', [$worstUserId]);
 
 /**
  * Сброс per-request мемоизаций (только для бенча).
@@ -137,6 +162,9 @@ function measure(callable $fn, int $iterations): array
     ];
 }
 
+// Порядок важен: unread_* и has_unread — ДО mark_all (он ставит baseline
+// и обнуляет диапазон); post_create — до mark_all, чтобы его записи не
+// влияли на измеренные чтения; mark_all — последним (мутирует метки).
 $scenarios = [
     'section_page' => static function () use ($sectionId): void {
         $r = Topic::forSection($sectionId, 1);
@@ -151,20 +179,33 @@ $scenarios = [
     'unread_page' => static function () use ($userId): void {
         Reads::unreadPage($userId, 1);
     },
+    'unread_count' => static function () use ($userId): void {
+        Reads::countUnread($userId);
+    },
+    'unread_count_worst' => static function () use ($worstUserId): void {
+        Reads::countUnread($worstUserId);
+    },
+    'has_unread' => static function () use ($userId): void {
+        Reads::hasUnread($userId);
+    },
     'live_index' => static function (): void {
         Topic::liveIndex();
     },
     'post_rows_big' => static function () use ($topicId): void {
         Post::rows($topicId);
     },
-    'mark_all' => static function () use ($userId): void {
-        Reads::markAll($userId);
-    },
     'feed_page' => static function (): void {
         Feed::page(1);
     },
-    'unread_count' => static function () use ($userId): void {
-        Reads::countUnread($userId);
+    'feed_page_deep' => static function (): void {
+        Feed::page(100);
+    },
+    'post_create' => static function () use ($topicId, $userId): void {
+        $post = Post::create($topicId, $userId, 'Бенч-ответ: полный путь записи (счётчики, ревизии, reads).');
+        Topic::onNewPost($topicId, $userId, (int)$post['id']);
+    },
+    'mark_all' => static function () use ($userId): void {
+        Reads::markAll($userId);
     },
 ];
 
