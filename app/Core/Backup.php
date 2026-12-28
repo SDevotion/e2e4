@@ -18,6 +18,14 @@ use App\Models\Settings;
  *
  * v4.1: имя архива уникально (суффикс); runNow() возвращает путь созданного
  * файла — вызывающий читает именно его, без угадывания «самого свежего».
+ *
+ * v4.2: гонка с уборкой (Blobs::sweep, StorageGC) больше не роняет весь архив:
+ * файл, исчезнувший ДО записи tar-заголовка, пропускается с отметкой в журнал.
+ * Исчезновение посреди чтения (заголовок уже записан) по-прежнему abort —
+ * дописать недостающие байты нулями значило бы битый контент внутри валидного
+ * tar. Phar-путь (buildFromIterator) остаётся строгим: пропуск внутри него
+ * невозможен без сборки списка вручную; на shared-хостинге обычно работает
+ * gz-путь (phar.readonly=1).
  */
 final class Backup
 {
@@ -159,19 +167,32 @@ final class Backup
 
     private static function appendFile($gz, string $path, string $rel): void
     {
-        $size = (int)filesize($path);
-        $mtime = (int)filemtime($path);
+        // Открываем ДО записи заголовка: исчезнувший файл (уборка успела между
+        // обходом каталога и чтением) пропускается чисто — в архив не попадает
+        // ни заголовок, ни данные. Размер/mtime берём из fstat открытого
+        // дескриптора — без повторного stat по пути (лишняя гонка).
+        $h = @fopen($path, 'rb');
+        if ($h === false) {
+            clearstatcache(true, $path);
+            if (!is_file($path)) {
+                error_log('[Backup] файл исчез до чтения (уборка?) — пропущен: ' . $rel);
+                return;
+            }
+            throw new \RuntimeException('Не открыть ' . $path);
+        }
+
+        $st = fstat($h);
+        $size = (int)($st['size'] ?? 0);
+        $mtime = (int)($st['mtime'] ?? time());
         [$name, $prefix] = self::splitName($rel);
         $header = self::tarHeader($name, $prefix, $size, $mtime);
-        if (gzwrite($gz, $header) === false) throw new \RuntimeException('gzwrite header: ' . $rel);
-        $h = @fopen($path, 'rb');
-        if ($h === false) throw new \RuntimeException('Не открыть ' . $path);
+        if (gzwrite($gz, $header) === false) { fclose($h); throw new \RuntimeException('gzwrite header: ' . $rel); }
         $written = 0;
         while (!feof($h)) {
             $chunk = fread($h, 65536);
             if ($chunk === false) break;
             if ($chunk === '') continue;
-            if (gzwrite($gz, $chunk) === false) throw new \RuntimeException('gzwrite data: ' . $rel);
+            if (gzwrite($gz, $chunk) === false) { fclose($h); throw new \RuntimeException('gzwrite data: ' . $rel); }
             $written += strlen($chunk);
         }
         fclose($h);

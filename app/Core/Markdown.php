@@ -16,9 +16,25 @@ namespace App\Core;
  * v6: hideAttachments() — заглушка inline-вложений для смотрящих без права
  *     attachment.view (панель и так скрыта, но inline-вставки в теле иначе
  *     давали бы битые картинки/ссылки на закрытые файлы).
+ * v7: ссылки и картинки выносятся в плейсхолдеры ДО inline-форматирования.
+ *     Раньше регэкспы форматирования (жирный, курсив, зачёркнутый) прогонялись
+ *     по уже вставленным href/src: URL с подчёркиваниями (Википедия, CDN,
+ *     архивы) получал HTML-теги прямо внутри атрибута, а два линка с
+ *     одиночными '_' в одной строке ломали соседние атрибуты. Теперь
+ *     форматирование применяется только к тексту ссылки (emphasis) и к тексту
+ *     вне тегов; восстановление итеративное — картинка внутри ссылки
+ *     поддерживается. RENDER_VERSION подмешивается в ключ RenderCache:
+ *     старые (битые) рендеры инвалидируются автоматически.
  */
 final class Markdown
 {
+    /**
+     * Версия рендерера. Инкрементировать при ЛЮБОМ изменении логики toHtml():
+     * RenderCache включает её в хэш тела, иначе закэшированный HTML переживёт
+     * исправление парсера до правки сообщения или TTL (7 суток).
+     */
+    public const RENDER_VERSION = 2;
+
     /**
      * Превью сообщения для ленты: HTML с форматированием, но ограниченное по
      * длине. Длинные сообщения рендерятся из фрагмента исходника (~600 символов)
@@ -208,23 +224,50 @@ final class Markdown
 
     private static function inline(string $text): string
     {
-        $text = preg_replace_callback('/!\[([^\]]*)\]\(([^)\s]+)\)/', static function (array $m): string {
+        // Ссылки/картинки — в плейсхолдеры ДО форматирования: регэкспы emphasis
+        // не должны трогать href/src (URL с '_', '__', '~~', '*' — массовый случай).
+        // Плейсхолдер \x00LNK{n}\x00 неуязвим для emphasis и не встречается в
+        // пользовательском тексте: toHtml() вырезает NUL из исходника.
+        $tags = [];
+        $stash = static function (string $html) use (&$tags): string {
+            $tags[] = $html;
+            return "\x00LNK" . (count($tags) - 1) . "\x00";
+        };
+
+        $text = preg_replace_callback('/!\[([^\]]*)\]\(([^)\s]+)\)/', static function (array $m) use ($stash): string {
             $url = self::sanitizeUrl($m[2]);
-            return $url === null ? $m[0] : '<img src="' . $url . '" alt="' . $m[1] . '" loading="lazy">';
+            return $url === null ? $m[0] : $stash('<img src="' . $url . '" alt="' . $m[1] . '" loading="lazy">');
         }, $text);
 
-        $text = preg_replace_callback('/\[([^\]]+)\]\(([^)\s]+)\)/', static function (array $m): string {
+        $text = preg_replace_callback('/\[([^\]]+)\]\(([^)\s]+)\)/', static function (array $m) use ($stash): string {
             $url = self::sanitizeUrl($m[2]);
-            return $url === null ? $m[1] : '<a href="' . $url . '" target="_blank" rel="nofollow ugc noopener">' . $m[1] . '</a>';
+            // Форматирование внутри текста ссылки сохраняем (как раньше),
+            // но применяем его к тексту, а не к готовому тегу.
+            return $url === null ? $m[1] : $stash('<a href="' . $url . '" target="_blank" rel="nofollow ugc noopener">' . self::emphasis($m[1]) . '</a>');
         }, $text);
 
+        $text = self::emphasis($text);
+
+        // Восстановление итеративное: сохранённый тег ссылки может содержать
+        // плейсхолдер более ранней картинки ([![alt](img)](url)). Циклов нет:
+        // тег ссылается только на плейсхолдеры, созданные ДО него.
+        do {
+            $text = preg_replace_callback('/\x00LNK(\d+)\x00/', static fn (array $m): string => $tags[(int)$m[1]] ?? '', $text, -1, $count);
+        } while ($count > 0);
+
+        // <br> — после восстановления: переводы строк внутри текста ссылки
+        // конвертируются так же, как в остальном тексте (поведение прежнего рендера).
+        return str_replace("\n", '<br>', $text);
+    }
+
+    /** Жирный/курсив/зачёркнутый. Только по тексту — без сгенерированных тегов. */
+    private static function emphasis(string $text): string
+    {
         $text = preg_replace('/\*\*(.+?)\*\*/s', '<strong>$1</strong>', $text);
         $text = preg_replace('/__(.+?)__/s', '<strong>$1</strong>', $text);
         $text = preg_replace('/(?<![\*\w])\*([^*\n]+)\*(?!\*)/', '<em>$1</em>', $text);
         $text = preg_replace('/(?<![_\w])_([^_\n]+)_(?!_)/', '<em>$1</em>', $text);
-        $text = preg_replace('/~~(.+?)~~/s', '<del>$1</del>', $text);
-
-        return str_replace("\n", '<br>', $text);
+        return preg_replace('/~~(.+?)~~/s', '<del>$1</del>', $text);
     }
 
     /**

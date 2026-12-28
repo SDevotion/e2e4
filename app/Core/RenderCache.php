@@ -30,6 +30,11 @@ namespace App\Core;
  * Полный проход по render_cache с NOT EXISTS по posts — это десятки миллисекунд
  * на базе в 100k сообщений; в ответе пользователю ему делать нечего.
  * Частота срабатывания и сроки хранения не изменились.
+ *
+ * v3: в хэш тела подмешана Markdown::RENDER_VERSION. Исправление парсера
+ * (v7: URL с подчёркиваниями больше не ломаются) иначе не дошло бы до уже
+ * закэшированных сообщений: ключ совпадал бы, и старый HTML жил до правки
+ * тела или TTL. Бамп версии = одноразовый перерендер при первом просмотре.
  */
 final class RenderCache
 {
@@ -98,7 +103,7 @@ final class RenderCache
         if (self::hideAttachments()) {
             return Markdown::hideAttachments(Markdown::toHtml($body));
         }
-        $hash  = sha1($body);
+        $hash  = sha1(Markdown::RENDER_VERSION . "\0" . $body);
         $entry = self::entry($topicId, $postId);
         if ($entry !== null && $entry[0] === $hash && $entry[1] !== null) {
             return $entry[1];
@@ -125,7 +130,7 @@ final class RenderCache
         if (self::hideAttachments()) {
             return Markdown::hideAttachments(Markdown::excerpt($body, $limit));
         }
-        $hash  = sha1($body);
+        $hash  = sha1(Markdown::RENDER_VERSION . "\0" . $body);
         $entry = self::entry($topicId, $postId);
         if ($entry !== null && $entry[0] === $hash && $entry[2] !== null && $entry[3] === $limit) {
             return $entry[2];

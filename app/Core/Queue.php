@@ -12,6 +12,14 @@ namespace App\Core;
  * v6.2 (perf, F14): мёртвые задачи (failed, attempts >= MAX_ATTEMPTS) больше не
  * копятся вечно — gc() убирает их по сроку хранения DEAD_TTL от failed_at.
  * Окно хранения даёт администратору время разобрать инцидент в диспетчере.
+ *
+ * v7: backoff повторных попыток. pending() возвращает failed-задачу только
+ * когда прошла задержка RETRY_DELAYS[attempts] от failed_at (1/5/15/60 мин).
+ * Раньше упавшая SMTP-задача ретраилась каждый проход воркера: минутный cron
+ * сжигал все 5 попыток за 5 минут недоступности сервера, и письмо умирало.
+ * Схема не меняется — отметка «не раньше» живёт в существующем failed_at.
+ * Потребители (bin/worker.php, Cron::runQueue) изменения не требуют; count()
+ * и stats() по-прежнему показывают весь повторяемый backlog, включая ждущих.
  */
 final class Queue
 {
@@ -19,6 +27,9 @@ final class Queue
 
     /** Срок хранения мёртвой задачи для разбора инцидента (7 дней). */
     private const DEAD_TTL = 604800;
+
+    /** Задержка перед повторной попыткой (сек) по числу уже сделанных попыток. */
+    private const RETRY_DELAYS = [1 => 60, 2 => 300, 3 => 900, 4 => 3600];
 
     public static function enqueue(string $type, array $payload): int
     {
@@ -30,15 +41,28 @@ final class Queue
     }
 
     /**
-     * Готовые к выполнению задачи, старые сверху.
+     * ГОТОВЫЕ к выполнению задачи, старые сверху: pending — сразу,
+     * failed (attempts < MAX) — после backoff от failed_at. Задачи, ждущие
+     * задержки, не возвращаются (повторный проход воркера их не холостит).
      * @return array<int, array>
      */
     public static function pending(int $limit = 20): array
     {
         $limit = max(1, $limit);
+
+        // CASE из констант (целые) — безопасно; failed_at NULL (legacy) = готова.
+        $case = 'CASE attempts';
+        foreach (self::RETRY_DELAYS as $attempt => $delay) {
+            $case .= ' WHEN ' . $attempt . ' THEN ' . $delay;
+        }
+        $case .= ' ELSE 3600 END';
+
         $rows = Db::rows(
-            'SELECT * FROM queue WHERE status = ? OR (status = ? AND attempts < ?) ORDER BY id ASC LIMIT ' . $limit,
-            ['pending', 'failed', self::MAX_ATTEMPTS]
+            'SELECT * FROM queue
+              WHERE status = ?
+                 OR (status = ? AND attempts < ? AND COALESCE(failed_at, 0) + ' . $case . ' <= ?)
+              ORDER BY id ASC LIMIT ' . $limit,
+            ['pending', 'failed', self::MAX_ATTEMPTS, time()]
         );
         return array_map([self::class, 'hydrate'], $rows);
     }
