@@ -21,6 +21,13 @@ use App\Models\Settings;
  * ИСПОЛЬЗОВАНИЕ (поставить может только автор), а не показ картинки.
  * Скрытая (is_visible=0) продолжает отдаваться — стоящие отметки не должны
  * превращаться в битые img. Доступность для постановки проверяет только сервер.
+ *
+ * v6.5 (perf): раздача картинки может делегироваться веб-серверу — теми же
+ * константами, что и вложения (APP_XACCEL_PREFIX / APP_XSENDFILE, выключены
+ * по умолчанию). Проверки доступности и сильный ETag по содержимому остаются
+ * в PHP (иконки малы, чтение для sha1 дешёвое); байты шлёт сервер — воркер
+ * свободен на всё время отдачи, Range/докачку обрабатывает сервер. Тот же
+ * internal-location storage покрывает и reactions/, и attachments/files/.
  */
 final class ReactionController extends Controller
 {
@@ -109,7 +116,8 @@ final class ReactionController extends Controller
         // Иконка видна всем (в т.ч. приватная): приватность ограничивает
         // использование (usableBy), а не показ картинки.
 
-        $raw = Files::get(Reaction::rel($r['id'], $r['ext']));
+        $rel = Reaction::rel($r['id'], $r['ext']);
+        $raw = Files::get($rel);
         if ($raw === null) $this->abort(404, 'Файл реакции отсутствует.');
 
         $len  = strlen($raw);
@@ -125,6 +133,29 @@ final class ReactionController extends Controller
             }
             return;
         }
+
+        // Делегирование раздачи веб-серверу (выключено по умолчанию, как у
+        // вложений). ETag/304 выше уже посчитаны PHP по содержимому; байты шлёт
+        // сервер — FPM-воркер свободен на всё время отдачи. Content-Length не
+        // задаём: его выставит сервер по реальному файлу. Путь — из Reaction::rel
+        // (id + ext из БД), не из ввода клиента; существование подтверждено
+        // Files::get выше (404 до делегирования).
+        $accel = defined('APP_XACCEL_PREFIX') ? rtrim((string)APP_XACCEL_PREFIX, '/') : '';
+        $sendfile = defined('APP_XSENDFILE') && (bool)APP_XSENDFILE;
+        if ($accel !== '' || $sendfile) {
+            if (!headers_sent()) {
+                header('Content-Type: ' . Reaction::mime($r));
+                header('X-Content-Type-Options: nosniff');
+                header('Content-Disposition: inline');
+                header('ETag: ' . $etag);
+                header('Cache-Control: private, max-age=86400');
+                header($accel !== ''
+                    ? 'X-Accel-Redirect: ' . $accel . '/' . ltrim($rel, '/')
+                    : 'X-Sendfile: ' . STORAGE_PATH . '/' . $rel);
+            }
+            return;
+        }
+
         if (!headers_sent()) {
             header('Content-Type: ' . Reaction::mime($r));
             header('X-Content-Type-Options: nosniff');

@@ -26,8 +26,16 @@ use App\Models\Settings;
  * {ok:false, miss:true} — клиент отправляет файл обычным путём.
  *
  * Раздача проверяет ДВА контура: право attachment.view и видимость объекта-
- * владельца. Тело отдаётся потоком (fread); поддержан одиночный Range (206).
- * Путь берётся из Attachment::filePath() — блоб по хэшу либо legacy-файл.
+ * владельца. Путь берётся из Attachment::filePath() — блоб по хэшу либо
+ * legacy-файл.
+ *
+ * v6.5 (perf): раздача может делегироваться веб-серверу — APP_XACCEL_PREFIX
+ * (nginx X-Accel-Redirect) или APP_XSENDFILE (Apache mod_xsendfile); оба
+ * выключены по умолчанию (public/index.php). Контроллер по-прежнему проверяет
+ * право/видимость и сам отвечает на 304 (без файлового I/O), но байты шлёт
+ * сервер: FPM-воркер свободен на всё время скачивания, Range/докачку (включая
+ * мультидиапазоны) обрабатывает сервер. Без делегирования тело отдаётся
+ * потоком (fread), поддержан одиночный Range (206) — прежний путь.
  */
 final class AttachmentController extends Controller
 {
@@ -156,6 +164,22 @@ final class AttachmentController extends Controller
             return;
         }
 
+        // Делегирование раздачи веб-серверу (выключено по умолчанию). 304 выше
+        // уже обработан PHP; Range/416 берёт на себя сервер. Content-Length и
+        // Accept-Ranges не задаём — их выставит сервер по реальному файлу.
+        // Путь — из filePath() (хэш-валидированный блоб), не из ввода клиента.
+        $accel = defined('APP_XACCEL_PREFIX') ? rtrim((string)APP_XACCEL_PREFIX, '/') : '';
+        $sendfile = defined('APP_XSENDFILE') && (bool)APP_XSENDFILE;
+        if ($accel !== '' || $sendfile) {
+            if (!headers_sent()) {
+                $this->fileHeaders($a, $isImage, $etag, $lastModified);
+                header($accel !== ''
+                    ? 'X-Accel-Redirect: ' . $accel . '/' . ltrim($rel, '/')
+                    : 'X-Sendfile: ' . $path);
+            }
+            return;
+        }
+
         // Одиночный Range (докачка). Мультидиапазоны не поддерживаем — отдаём 200.
         $start = 0;
         $end = $len - 1;
@@ -185,19 +209,10 @@ final class AttachmentController extends Controller
 
         http_response_code($isRange ? 206 : 200);
         if (!headers_sent()) {
-            header('Content-Type: ' . ($isImage ? Attachment::mime($a) : 'application/octet-stream'));
-            header('X-Content-Type-Options: nosniff');
+            $this->fileHeaders($a, $isImage, $etag, $lastModified);
             header('Accept-Ranges: bytes');
-            header('ETag: ' . $etag);
-            if ($lastModified > 0) header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $lastModified) . ' GMT');
             header('Content-Length: ' . ($end - $start + 1));
             if ($isRange) header('Content-Range: bytes ' . $start . '-' . $end . '/' . $len);
-            // filename* (RFC 5987, UTF-8) + ASCII-fallback для старых клиентов.
-            $asciiName = preg_replace('/[^A-Za-z0-9._-]/', '_', (string)$a['name']) ?: 'file';
-            header('Content-Disposition: ' . ($isImage ? 'inline' : 'attachment')
-                . '; filename="' . $asciiName . '"'
-                . "; filename*=UTF-8''" . rawurlencode((string)$a['name']));
-            header('Cache-Control: private, max-age=86400');
         }
 
         // Потоковая отдача: файл не держим в памяти.
@@ -210,6 +225,26 @@ final class AttachmentController extends Controller
             $remaining -= strlen($chunk);
         }
         fclose($fh);
+    }
+
+    /**
+     * Общие заголовки раздачи (одинаковы для PHP-потока и делегирования
+     * серверу): тип, nosniff, ETag/Last-Modified, имя файла, приватный кэш.
+     * Content-Length/Accept-Ranges/Content-Range — только у PHP-пути: при
+     * делегировании их выставляет веб-сервер.
+     */
+    private function fileHeaders(array $a, bool $isImage, string $etag, int $lastModified): void
+    {
+        header('Content-Type: ' . ($isImage ? Attachment::mime($a) : 'application/octet-stream'));
+        header('X-Content-Type-Options: nosniff');
+        header('ETag: ' . $etag);
+        if ($lastModified > 0) header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $lastModified) . ' GMT');
+        // filename* (RFC 5987, UTF-8) + ASCII-fallback для старых клиентов.
+        $asciiName = preg_replace('/[^A-Za-z0-9._-]/', '_', (string)$a['name']) ?: 'file';
+        header('Content-Disposition: ' . ($isImage ? 'inline' : 'attachment')
+            . '; filename="' . $asciiName . '"'
+            . "; filename*=UTF-8''" . rawurlencode((string)$a['name']));
+        header('Cache-Control: private, max-age=86400');
     }
 
     /**
