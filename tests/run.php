@@ -31,6 +31,11 @@ declare(strict_types=1);
  * Lock::reset() (раньше раннер вручную закрывал Files::$locks). Дополнительно
  * раннер копит наблюдения Lock за порядком захвата по ВСЕМ тестам и печатает
  * сводку в конце: это инвентаризация реальных путей блокировок, а не догадки.
+ * v1.14: сброс per-request мемо Auth (cached/cachedId/resolved) в resetState.
+ * Раньше он переживал снос хранилища, и тест, поставивший $_SESSION['user_id']
+ * с тем же id, что и предыдущий тест, получал УСТАРЕВШИЙ массив пользователя
+ * (чужие роль/права) — order-dependent падения. admindash закрывал это локально;
+ * теперь сброс центральный, для всех файлов.
  */
 
 if (PHP_SAPI !== 'cli') { http_response_code(403); exit("CLI only\n"); }
@@ -52,7 +57,7 @@ mb_internal_encoding('UTF-8');
 
 require APP_PATH . '/helpers.php';
 spl_autoload_register(static function (string $class): void {
-    if (str_starts_with($class, 'App')) {
+    if (str_starts_with($class, 'App\\')) {
         $file = APP_PATH . '/' . str_replace('\\', '/', substr($class, 4)) . '.php';
         if (is_file($file)) require $file;
     }
@@ -123,6 +128,11 @@ function resetLocalSnapshots(): void
     setStatic(\App\Models\Attachment::class, 'topicLoaded', []);
     setStatic(\App\Models\Attachment::class, 'asks', []);
     setStatic(\App\Models\Poll::class, 'defs', []);
+    // Auth мемоизирует пользователя на запрос; без сброса он переживает снос
+    // хранилища и отдаёт устаревший массив в следующий тест с тем же user_id.
+    setStatic(\App\Core\Auth::class, 'cached', null);
+    setStatic(\App\Core\Auth::class, 'cachedId', 0);
+    setStatic(\App\Core\Auth::class, 'resolved', false);
     Gate::flush();
 }
 
