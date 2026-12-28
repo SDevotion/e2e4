@@ -60,6 +60,13 @@ namespace App\Core;
  * но и реакции — те, чьи автор и реакция ещё живы. Post — единственная модель
  * из Post/Topic/User, которую реакции трогают: без снапшота обратимость
  * корзины была бы неполной.
+ * v28 (perf): ярусные индексы списков. Порядок «закреплённые → горячие →
+ * свежие» больше не считается выражением CASE (по нему индекс невозможен,
+ * SQLite строил временное B-дерево на каждый промах кэша). Список читается
+ * тремя ярусами, каждый — упорядоченный скан индекса с равенством по
+ * is_pinned (и section_id для раздела), поэтому ORDER BY last_post_at DESC,
+ * id DESC обслуживается индексом без сортировки. hot_until и last_post_id
+ * добавлены хвостом — индекс остаётся покрывающим для фильтров ярусов.
  *
  * v6 (perf): подготовленные запросы кэшируются на процесс, курсоры закрываются
  * сразу после выборки, ведутся счётчики запросов/времени SQL (stats()).
@@ -78,7 +85,7 @@ namespace App\Core;
  */
 final class Db
 {
-    public const SCHEMA_VERSION = 27;
+    public const SCHEMA_VERSION = 28;
 
     private const DB_FILE         = 'database.sqlite';
     private const BUSY_TIMEOUT_MS = 10000;
@@ -664,6 +671,18 @@ final class Db
             // остальные пропускаются. Окончательная уборка корзины снимает
             // снапшот вместе со строкой — отдельный TTL не нужен.
             'ALTER TABLE trash_posts ADD COLUMN reactions TEXT NOT NULL DEFAULT \'[]\'',
+        ],
+        28 => [
+            // Ярусные индексы списков (perf). Ведущие колонки — равенства
+            // (section_id, is_pinned), затем ключ сортировки списка; hot_until
+            // и last_post_id в хвосте делают индекс покрывающим для фильтра
+            // горячести и для «есть сообщения». Порядок колонок важен: у
+            // индексов v20 между is_pinned и last_post_at стоит hot_until,
+            // поэтому сортировку по свежести они обслужить не могут.
+            'CREATE INDEX IF NOT EXISTS idx_topics_feed_tier
+                ON topics(is_pinned, last_post_at DESC, id DESC, hot_until, last_post_id)',
+            'CREATE INDEX IF NOT EXISTS idx_topics_section_tier
+                ON topics(section_id, is_pinned, last_post_at DESC, id DESC, hot_until, last_post_id)',
         ],
     ];
 

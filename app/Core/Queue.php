@@ -20,6 +20,16 @@ namespace App\Core;
  * Схема не меняется — отметка «не раньше» живёт в существующем failed_at.
  * Потребители (bin/worker.php, Cron::runQueue) изменения не требуют; count()
  * и stats() по-прежнему показывают весь повторяемый backlog, включая ждущих.
+ *
+ * v7.1: backoff реально заработал. Порог «не раньше» сравнивается с bound-
+ * параметром time(), а Db связывает параметры строками. Левая часть —
+ * арифметическое ВЫРАЖЕНИЕ (COALESCE(failed_at,0) + CASE…) без affinity, правая
+ * — строка без affinity: SQLite сравнивает такие операнды по порядку типов
+ * (INTEGER < TEXT всегда), поэтому условие было истинно ВСЕГДА и упавшая
+ * задача возвращалась сразу — backoff не действовал (ровно то, против чего
+ * вводился v7). CAST(? AS INTEGER) делает сравнение числовым. Сравнения
+ * «колонка vs параметр» (gc/count) этого не требуют: affinity колонки сам
+ * приводит параметр к числу.
  */
 final class Queue
 {
@@ -57,10 +67,14 @@ final class Queue
         }
         $case .= ' ELSE 3600 END';
 
+        // Порог времени — CAST(? AS INTEGER): левая часть (COALESCE + CASE)
+        // не имеет affinity, а bound-параметр приходит строкой; без CAST
+        // SQLite сравнивал бы число со строкой по порядку типов (всегда TRUE)
+        // и backoff не действовал бы. См. шапку класса (v7.1).
         $rows = Db::rows(
             'SELECT * FROM queue
               WHERE status = ?
-                 OR (status = ? AND attempts < ? AND COALESCE(failed_at, 0) + ' . $case . ' <= ?)
+                 OR (status = ? AND attempts < ? AND COALESCE(failed_at, 0) + ' . $case . ' <= CAST(? AS INTEGER))
               ORDER BY id ASC LIMIT ' . $limit,
             ['pending', 'failed', self::MAX_ATTEMPTS, time()]
         );
