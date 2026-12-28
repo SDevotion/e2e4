@@ -46,10 +46,13 @@ test('Mailer: queue отказывает без настроенной почт�
 });
 
 test('Mailer: queue только ставит задачу — доставка потребителями под замком worker', function () {
+    // mailReady требует корректный site_url (защита от reset-poisoning, см.
+    // resetlinks.php): без него queue() отказывает. Предусловие «настроенная
+    // почта» должно включать валидный site_url.
     Settings::saveMail([
         'enabled' => true, 'host' => 'smtp.test', 'port' => 465, 'encryption' => 'ssl',
         'username' => 'u', 'password' => 'secret', 'from_email' => 'f@x.test',
-        'from_name' => 'Forum', 'site_url' => '',
+        'from_name' => 'Forum', 'site_url' => 'https://forum.example.com',
     ]);
     $r = Mailer::queue(Settings::mail(), 'to@x.test', 's', 'b');
     assertTrue($r['ok']);
