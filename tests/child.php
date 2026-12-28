@@ -50,6 +50,7 @@ use App\Controllers\PasswordResetController;
 use App\Controllers\ReportController;
 use App\Controllers\Admin\RegistrationController;
 use App\Controllers\Admin\PostController as AdminPostController;
+use App\Controllers\Admin\UserController as AdminUserController;
 use App\Models\Reads;
 use App\Models\Post;
 
@@ -90,9 +91,12 @@ try {
             out(['ok' => true, 'held' => $release !== null]);
 
         case 'authrequest':
+        case 'adminusers':
             // Контроллеры завершают запрос через exit (redirect/json), поэтому
             // результат снимаем в shutdown-обработчике: статус, тело, flash/old
             // и user_id из сессии. Спецификация запроса — в test/authreq.json.
+            // job adminusers — тот же протокол, но контроллер Admin\UserController
+            // (тесты иерархии админ-прав).
             $req = json_decode((string)Files::get('test/authreq.json'), true) ?: [];
             $_SERVER['REQUEST_METHOD'] = (string)($req['method'] ?? 'POST');
             $_SERVER['REQUEST_URI'] = (string)($req['uri'] ?? '/');
@@ -128,6 +132,10 @@ try {
             ob_start();
             if (!empty($req['view'])) {
                 echo View::render((string)$req['view'], (array)($req['viewData'] ?? []));
+            } elseif ($job === 'adminusers') {
+                $controller = new AdminUserController();
+                $action = (string)($req['action'] ?? '');
+                $controller->$action(...array_values((array)($req['args'] ?? [])));
             } else {
                 switch ((string)($req['controller'] ?? 'auth')) {
                     case 'reset':
