@@ -32,9 +32,15 @@ use App\Core\Queue;
  *   versions('section:{id}') — список раздела (HttpCache).
  * Бамп идёт в одной транзакции с записью, ContentVersion — там же.
  *
- * v6 (perf): списки двухшаговые — сначала id страницы по покрывающему индексу
- * (idx_topics_section_sort / idx_topics_feed_sort), затем записи страницы одним
- * IN-запросом (findMany). find() остаётся точечным и всегда свежим.
+ * v6 (perf): списки двухшаговые — сначала id страницы, затем записи страницы
+ * одним IN-запросом (findMany). find() остаётся точечным и всегда свежим.
+ *
+ * v8 (perf): первый шаг — ярусная страница (pageSlice) вместо ORDER BY CASE.
+ * Выражение CASE не индексируется, и SQLite сортировал всю выборку временным
+ * B-деревом на каждый промах кэша. Теперь порядок «закреплённые → горячие →
+ * свежие» собирается из трёх упорядоченных сканов ярусных индексов
+ * (idx_topics_section_tier / idx_topics_feed_tier, миграция 28) со склейкой
+ * по счётчикам ярусов. Результат и нумерация страниц прежние.
  *
  * v6.1 (perf): уборка корзины тем по TTL целиком переехала в cron (группа
  * «Обслуживание»). Вероятностный вызов из delete() убран: удаление темы — это
@@ -230,38 +236,114 @@ final class Topic
     }
 
     /**
-     * Список раздела: сортировка целиком в SQL (закреплённые → горячие → свежие).
-     * Сначала id страницы (покрывающий индекс idx_topics_section_sort: сортировка
-     * идёт по узким индексным записям, а не по строкам с title/recent_posts),
-     * затем записи страницы одним запросом. Правила горячести — одним снимком.
+     * Страница списка id по ЯРУСАМ (закреплённые → горячие → свежие).
+     *
+     * Раньше порядок считался выражением CASE в ORDER BY: индекс по нему
+     * невозможен, и SQLite строил временное B-дерево по ВСЕМ темам выборки
+     * на каждый промах кэша (O(N log N)). Теперь каждый ярус — отдельный
+     * упорядоченный скан ярусного индекса (миграция 28): равенство по
+     * is_pinned (и section_id для раздела), затем ORDER BY last_post_at DESC,
+     * id DESC прямо по индексу, без сортировки. Ярусы склеиваются по
+     * счётчикам, поэтому страница и её номер совпадают с прежним CASE.
+     *
+     * Счётчики ярусов дешёвые: закреплённых единицы, горячие ограничены
+     * окном свежести (last_post_at > cutoff). Остальные — вычет из общего
+     * числа, отдельный скан не нужен.
+     *
+     * $sectionId = null — весь форум (лента); $requirePosts — только темы с
+     * сообщениями (лента), как прежний WHERE last_post_id > 0.
+     *
+     * @return array{ids: array<int,int>, total: int, page: int, pages: int}
      */
-    public static function forSection(int $sectionId, int $page): array
+    public static function pageSlice(?int $sectionId, int $page, bool $requirePosts): array
     {
         $rules   = HotTopics::rules();
         $now     = time();
         $enabled = $rules['enabled'] ? 1 : 0;
         $cutoff  = $now - (int)$rules['window'];
 
-        $total  = (int)Db::scalar('SELECT COUNT(*) FROM topics WHERE section_id = ?', [$sectionId]);
-        $pages  = max(1, (int)ceil($total / Paginator::PER_PAGE));
-        $page   = min(max(1, $page), $pages);
-        $limit  = Paginator::PER_PAGE;
-        $offset = ($page - 1) * Paginator::PER_PAGE;
+        $base   = [];
+        $params = [];
+        if ($sectionId !== null) {
+            $base[]   = 'section_id = ?';
+            $params[] = $sectionId;
+        }
+        if ($requirePosts) $base[] = 'last_post_id > 0';
+        $where = $base === [] ? '1' : implode(' AND ', $base);
 
-        $ids = [];
-        foreach (Db::rows(
-            'SELECT id FROM topics WHERE section_id = ?
-             ORDER BY (CASE WHEN is_pinned = 1 THEN 2
-                            WHEN ' . $enabled . ' = 1 AND hot_until > ? AND last_post_at > ? THEN 1
-                            ELSE 0 END) DESC,
-                      last_post_at DESC, id DESC
-             LIMIT ' . $limit . ' OFFSET ' . $offset,
-            [$sectionId, $now, $cutoff]
-        ) as $row) {
-            $ids[] = (int)$row['id'];
+        $total = (int)Db::scalar('SELECT COUNT(*) FROM topics WHERE ' . $where, $params);
+        $pages = max(1, (int)ceil($total / Paginator::PER_PAGE));
+        $page  = min(max(1, $page), $pages);
+        $limit = Paginator::PER_PAGE;
+        $offset = ($page - 1) * $limit;
+
+        $pinned = (int)Db::scalar(
+            'SELECT COUNT(*) FROM topics WHERE ' . $where . ' AND is_pinned = 1',
+            $params
+        );
+
+        $hot = 0;
+        if ($enabled === 1) {
+            $hot = (int)Db::scalar(
+                'SELECT COUNT(*) FROM topics WHERE ' . $where
+                . ' AND is_pinned = 0 AND hot_until > ? AND last_post_at > ?',
+                array_merge($params, [$now, $cutoff])
+            );
         }
 
-        return ['items' => self::findMany($ids), 'total' => $total, 'page' => $page, 'pages' => $pages];
+        // Обычные: не закреплённые и не горячие. При выключенной горячести
+        // яруса «горячие» нет вовсе — все незакреплённые идут третьим ярусом.
+        $normalCond   = 'is_pinned = 0';
+        $normalParams = [];
+        if ($enabled === 1) {
+            $normalCond   .= ' AND NOT (hot_until > ? AND last_post_at > ?)';
+            $normalParams = [$now, $cutoff];
+        }
+
+        $tiers = [
+            ['is_pinned = 1', [], $pinned],
+            ['is_pinned = 0 AND hot_until > ? AND last_post_at > ?', [$now, $cutoff], $hot],
+            [$normalCond, $normalParams, $total - $pinned - $hot],
+        ];
+
+        $ids  = [];
+        $skip = $offset;
+        $need = $limit;
+        foreach ($tiers as [$cond, $tierParams, $count]) {
+            if ($need <= 0) break;
+            if ($count <= 0) continue;
+            if ($skip >= $count) {
+                $skip -= $count;
+                continue;
+            }
+            $take = min($need, $count - $skip);
+            $rows = Db::rows(
+                'SELECT id FROM topics WHERE ' . $where . ' AND ' . $cond
+                . ' ORDER BY last_post_at DESC, id DESC LIMIT ' . $take . ' OFFSET ' . $skip,
+                array_merge($params, $tierParams)
+            );
+            foreach ($rows as $row) $ids[] = (int)$row['id'];
+            $need -= count($rows);
+            $skip = 0;
+        }
+
+        return ['ids' => $ids, 'total' => $total, 'page' => $page, 'pages' => $pages];
+    }
+
+    /**
+     * Список раздела: ярусная страница id (pageSlice) + записи страницы одним
+     * IN-запросом. Правила горячести берутся одним снимком внутри pageSlice.
+     */
+    public static function forSection(int $sectionId, int $page): array
+    {
+        $slice = self::pageSlice($sectionId, $page, false);
+
+        return [
+            'items' => self::findMany($slice['ids']),
+            'total' => $slice['total'],
+            'page'  => $slice['page'],
+            'pages' => $slice['pages'],
+        ];
     }
 
     public static function create(int $sectionId, int $authorId, string $title): array

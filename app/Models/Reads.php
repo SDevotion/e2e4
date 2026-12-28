@@ -43,6 +43,13 @@ use App\Core\Paginator;
  * больше снятой метки и остаётся непрочитанным. Раньше baseline = now при
  * строгом «last_post_at > baseline» навсегда прятал такие посты. Условия
  * непрочитанного (isUnread/unreadSql/pruneStale) не менялись.
+ *
+ * v6.5 (perf): шапке нужен только ФАКТ непрочитанного (красная точка в
+ * partials/header.php — условие $unread > 0), а не число. Layout зовёт
+ * hasUnread() — EXISTS с LIMIT 1 и ранним выходом на первой непрочитанной
+ * теме, вместо countUnread(), который обязан досчитать все темы. Точный
+ * countUnread() остаётся без изменений: markAll, список /unread и тесты
+ * сверяют его с total страницы.
  */
 final class Reads
 {
@@ -182,6 +189,28 @@ final class Reads
             self::unreadSql('COUNT(*)'),
             [$userId, self::baseline($userId)]
         ) ?? 0);
+    }
+
+    /**
+     * Есть ли хоть одно непрочитанное — для красной точки в шапке.
+     * То же условие unreadSql, что у countUnread(), но SELECT 1 … LIMIT 1:
+     * скан обрывается на первой непрочитанной теме (у активного читателя —
+     * первые записи индекса), тогда как COUNT(*) всегда досчитывает все.
+     * Эквивалент countUnread() > 0. Только чтение — write-транзакции на GET
+     * нет (инвариант v6.4). ORDER BY last_post_at DESC разворачивает скан
+     * idx_topics_unread от свежих тем: «всё прочитано, один новый ответ» —
+     * тоже ранний выход, а не проход по всей истории. Худший случай (всё
+     * прочитано, baseline=0, свежих нет) — тот же покрывающий скан, что у
+     * COUNT, без агрегации.
+     */
+    public static function hasUnread(int $userId): bool
+    {
+        if ($userId <= 0) return false;
+
+        return Db::scalar(
+            self::unreadSql('1') . ' ORDER BY t.last_post_at DESC LIMIT 1',
+            [$userId, self::baseline($userId)]
+        ) !== null;
     }
 
     public static function forgetForUser(int $userId): void

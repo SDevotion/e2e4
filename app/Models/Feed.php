@@ -27,7 +27,7 @@ use App\Core\ViewCounter;
  * v5.1: карточка несёт данные опроса (Poll::panel) — лента рисует секцию опроса
  * тем же партиалом poll/panel, что и страница темы.
  *
- * v6 (perf): страница главной берётся SQL-запросом ORDER BY … LIMIT/OFFSET.
+ * v6 (perf): страница главной берётся SQL-запросом (Topic::pageSlice).
  * Записи тем страницы добираются одним запросом (Topic::findMany), карточки
  * строятся на общем контексте: имена авторов, разделы, просмотры, тела+рендер
  * последних сообщений, вложения и определения опросов — по одному запросу на
@@ -37,11 +37,15 @@ use App\Core\ViewCounter;
  * v6.2 (perf, F5/F6): внутренний slice-кэш убран — он ключевался глобальной
  * liveVersion и сбрасывался любым постом в любой теме, то есть на живом форуме
  * почти всегда был холодным, но стоил write-транзакции на каждом промахе.
- * Гостей уже закрывает HttpCache с мгновенной инвалидацией; срез-запрос дешёвый
- * (покрывающий индекс + LIMIT). Время горячести (now/cutoff) передаётся binds —
- * текст SQL стабилен по секундам и не вымывает LRU кэш prepared statements.
- * Тумблер enabled (0/1) остаётся interpolated: это два варианта текста, а
- * сравнение bound-строки с целым в SQLite не сработало бы (разные affinity).
+ * Гостей уже закрывает HttpCache с мгновенной инвалидацией; срез-запрос дешёвый.
+ * Время горячести (now/cutoff) передаётся binds — текст SQL стабилен по секундам
+ * и не вымывает LRU кэш prepared statements. Тумблер enabled (0/1) остаётся
+ * interpolated: это два варианта текста, а сравнение bound-строки с целым в
+ * SQLite не сработало бы (разные affinity).
+ *
+ * v8 (perf): срез переехал в Topic::pageSlice — общий с разделом ярусный
+ * алгоритм (закреплённые → горячие → свежие) по индексам миграции 28.
+ * ORDER BY CASE и его временное B-дерево на всю выборку больше не нужны.
  *
  * Новостные темы (is_news): карточка ВСЕГДА строится по стартовому сообщению
  * (автор, дата, превью, вложения) — новые ответы не обновляют её контент.
@@ -53,14 +57,14 @@ use App\Core\ViewCounter;
  */
 final class Feed
 {
-    /** Страница ленты главной: закреплённые → горячие → остальные по свежести. */
+    /**
+     * Страница ленты главной: закреплённые → горячие → остальные по свежести.
+     * Срез считает Topic::pageSlice — общий ярусный алгоритм с разделом
+     * (индексный порядок без временного B-дерева, миграция 28).
+     */
     public static function page(int $page): array
     {
-        $now   = time();
-        $rules = HotTopics::rules();
-        $page  = max(1, $page);
-
-        $slice = self::slice($page, $now, $rules);
+        $slice = Topic::pageSlice(null, max(1, $page), true);
 
         return [
             'items' => self::forTopics(Topic::findMany((array)$slice['ids'])),
@@ -68,38 +72,6 @@ final class Feed
             'page'  => (int)$slice['page'],
             'pages' => (int)$slice['pages'],
         ];
-    }
-
-    /**
-     * Срез страницы в SQL: порядок совпадает с прежним array_multisort
-     * (ранг ↓, свежесть ↓, id ↓), темы без сообщений не участвуют.
-     * @return array{ids: array<int,int>, total: int, page: int, pages: int}
-     */
-    private static function slice(int $page, int $now, array $rules): array
-    {
-        $enabled = $rules['enabled'] ? 1 : 0;
-        $cutoff  = $now - (int)$rules['window'];
-
-        $total = (int)(Db::scalar('SELECT COUNT(*) FROM topics WHERE last_post_id > 0') ?? 0);
-        $pages = max(1, (int)ceil($total / Paginator::PER_PAGE));
-        $page  = min(max(1, $page), $pages);
-        $limit = Paginator::PER_PAGE;
-        $offset = ($page - 1) * Paginator::PER_PAGE;
-
-        $ids = [];
-        foreach (Db::rows(
-            'SELECT id FROM topics WHERE last_post_id > 0
-              ORDER BY (CASE WHEN is_pinned = 1 THEN 2
-                             WHEN ' . $enabled . ' = 1 AND hot_until > ? AND last_post_at > ? THEN 1
-                             ELSE 0 END) DESC,
-                       last_post_at DESC, id DESC
-              LIMIT ' . $limit . ' OFFSET ' . $offset,
-            [$now, $cutoff]
-        ) as $row) {
-            $ids[] = (int)$row['id'];
-        }
-
-        return ['ids' => $ids, 'total' => $total, 'page' => $page, 'pages' => $pages];
     }
 
     /**
