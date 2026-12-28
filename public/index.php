@@ -30,6 +30,24 @@ define('APP_TRUSTED_PROXIES', []);
 // Включите (true) на проде, если не управляете nginx напрямую. Локально и в
 // тестах оставьте false. Рекомендуется также редирект на уровне nginx.
 define('FORCE_HTTPS', false);
+// Раздача вложений веб-сервером (опционально; по умолчанию выключено — байты
+// шлёт PHP-поток). Право/видимость/304 по-прежнему проверяет контроллер,
+// сервер получает только внутренний путь к блобу и заголовки. Включайте ОДНО:
+//
+// nginx (X-Accel-Redirect): internal-location, замапленный на КОРЕНЬ storage
+// (пути блобов внутри — attachments/files/xx/<hash>.bin):
+//     location /protected-storage/ {
+//         internal;
+//         alias /var/www/e2e4/storage/;   # слэш на конце обязателен
+//     }
+// и APP_XACCEL_PREFIX = '/protected-storage'.
+//
+// Apache (mod_xsendfile): «XSendFile On» + «XSendFilePath /var/www/e2e4/storage»
+// и APP_XSENDFILE = true.
+//
+// Под guard'ом defined(): тесты, CLI и роутер php -S могут переопределить.
+defined('APP_XACCEL_PREFIX') || define('APP_XACCEL_PREFIX', '');
+defined('APP_XSENDFILE') || define('APP_XSENDFILE', false);
 
 date_default_timezone_set('Europe/Moscow');
 mb_internal_encoding('UTF-8');
