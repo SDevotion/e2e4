@@ -13,6 +13,18 @@ use App\Models\ModerationLog;
 use App\Models\Role;
 use App\Models\User;
 
+/**
+ * Управление пользователями.
+ *
+ * Иерархия админ-прав: право admin.users само по себе не делает обладателя
+ * всемогущим. Нельзя назначить роль, чьи админ-права (группа 'admin' реестра)
+ * шире ваших, и нельзя управлять пользователем, чьи админ-права шире ваших
+ * (блокировка/активация/удаление/смена роли). Иначе «менеджер пользователей»
+ * повышал второй свой аккаунт до admin или разжаловывал/блокировал действующего
+ * администратора. Опора на позиции ролей ненадёжна (позиции произвольны) —
+ * сравниваются именно эффективные права через Gate (с fallback отсутствующих
+ * ключей). Два админа равны по правам — взаимное управление сохранено.
+ */
 final class UserController extends BaseController
 {
     public function index(): void
@@ -36,6 +48,13 @@ final class UserController extends BaseController
         $role = Request::input('role');
         if (Role::findByName($role) === null) {
             $this->formFail(['Неизвестная роль.']);
+        }
+
+        // Назначаемая роль не должна давать админ-права, которых нет у вас.
+        $actor = Auth::user();
+        if ($actor !== null
+            && array_diff_key(self::adminPower(['role' => $role, 'is_blocked' => 0]), self::adminPower($actor)) !== []) {
+            $this->formFail(['Нельзя назначить роль с админ-правами выше ваших.']);
         }
 
         $old = (string)($user['role'] ?? 'user');
@@ -155,6 +174,26 @@ final class UserController extends BaseController
         $this->formRedirect('/admin/users');
     }
 
+    /**
+     * Эффективные админ-права (группа 'admin' реестра): ключ => true.
+     * Принимает пользователя или псевдо-пользователь роли
+     * (['role' => name, 'is_blocked' => 0]) — Gate применяет те же fallback'и
+     * отсутствующих ключей, что и при проверке доступа.
+     * @return array<string, true>
+     */
+    public static function adminPower(array $user): array
+    {
+        $power = [];
+        foreach (Gate::definitions() as $key => $def) {
+            if (($def['group'] ?? '') !== 'admin') continue;
+            $has = $def['type'] === 'level'
+                ? Gate::level($user, $key) !== 'none'
+                : Gate::allows($user, $key);
+            if ($has) $power[$key] = true;
+        }
+        return $power;
+    }
+
     private function findTarget(string $id): array
     {
         $user = User::find((int)$id);
@@ -163,6 +202,15 @@ final class UserController extends BaseController
             Session::flash('error', 'Нельзя выполнять это действие над самим собой.');
             redirect('/admin/users');
         }
+
+        // Цель не должна обладать админ-правами, которых нет у вас: иначе
+        // менеджер пользователей блокировал/удалял/разжаловал администраторов.
+        $actor = Auth::user();
+        if ($actor !== null && array_diff_key(self::adminPower($user), self::adminPower($actor)) !== []) {
+            Session::flash('error', 'Нельзя управлять пользователем, чьи админ-права выше ваших.');
+            redirect('/admin/users');
+        }
+
         return $user;
     }
 }
