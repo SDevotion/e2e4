@@ -10,6 +10,4 @@
 .reaction-picker__item { position: relative; display: flex; align-items: center; justify-content: center; width: 2.25rem; height: 2.25rem; border: 0; border-radius: .5rem; background: transparent; cursor: pointer; text-decoration: none; }
 .reaction-picker__item:hover { background: #f4f4f5; text-decoration: none; }
 .reaction-picker__item img { width: 24px; height: 24px; object-fit: contain; }
-.reaction-picker__item.is-locked { opacity: .7; }
-.reaction-picker__lock { position: absolute; right: 0; bottom: 0; font-size: .55rem; color: #52525b; background: #fff; border-radius: 9999px; padding: 1px 2px; line-height: 1; }
 .reaction-hint { flex-basis: 100%; font-size: .7rem; line-height: 1rem; color: #dc2626; }
