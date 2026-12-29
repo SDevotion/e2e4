@@ -6,12 +6,10 @@ namespace App\Controllers;
 use App\Core\Auth;
 use App\Core\Controller;
 use App\Core\Db;
-use App\Core\Files;
 use App\Core\Paginator;
 use App\Core\Request;
 use App\Core\Session;
 use App\Core\ViewCounter;
-use App\Models\Attachment;
 use App\Models\Category;
 use App\Models\ModerationLog;
 use App\Models\Poll;
@@ -32,14 +30,17 @@ use App\Models\User;
  * Список разделов для «переместить» грузится только тем, у кого есть право
  * topic.move — остальным он не нужен (шаблон рисует его под тем же правом).
  *
+ * Общий ввод сообщения (этап E.9) вынесен в PostInput: проверка текста формы
+ * (заголовок → минимум → максимум) и создание сообщения с привязкой вложений
+ * под одной блокировкой темы. Здесь остались политики площадок: состав old,
+ * адреса возврата, обрезка тела у ответа, опрос/расписание/флаги и лог.
+ *
  * Новостные темы: флаг is_news переключается тем же moderate(), что и
  * pin/close (право topic.news, лог topic.news/topic.unnews). Контент карточки
  * ленты замораживает Feed, контроллер страницы темы не меняется.
  */
 final class TopicController extends Controller
 {
-    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
-
     public function show(string $id): void
     {
         $topic = Topic::find((int)$id);
@@ -160,7 +161,7 @@ final class TopicController extends Controller
         $body  = rtrim(Request::text('body'));
 
         if (Request::invalidText() !== []) {
-            Session::flash('error', self::ENCODING_ERROR);
+            Session::flash('error', PostInput::ENCODING_ERROR);
             Session::flashOld($oldExtra + ['title' => $title, 'body' => $body]);
             redirect($errorRedirect);
         }
@@ -173,12 +174,7 @@ final class TopicController extends Controller
         $wantSchedule  = Request::input('schedule_enabled') === '1' && can('scheduled.create');
         $publishAt     = null;
 
-        [$titleMin, $titleMax] = Post::titleLimits();
-        $minBody = Post::minBody();
-        $errors = [];
-        if (mb_strlen($title) < $titleMin || mb_strlen($title) > $titleMax) $errors[] = 'Заголовок: от ' . $titleMin . ' до ' . $titleMax . ' символов.';
-        if ($minBody > 0 && mb_strlen(trim($body)) < $minBody)              $errors[] = 'Сообщение слишком короткое: минимум ' . $minBody . ' символов.';
-        if (mb_strlen($body) > Post::maxBody())                             $errors[] = 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.';
+        $errors = PostInput::validate($title, $body, true);
 
         if ($wantPoll) {
             $poll = Poll::normalize($pollInput);
@@ -239,13 +235,7 @@ final class TopicController extends Controller
         // Создание первого сообщения и привязка вложений — под одной блокировкой
         // темы, чтобы состав вложений не отставал от сообщения (единое правило
         // атомарности, как в Post::delete / ScheduledTopic::publishOne).
-        $attachmentIds = Request::postArray('attachment_ids');
-        $post = Files::withLock('topics/' . (int)$topic['id'] . '.json', function () use ($topic, $body, $attachmentIds): array {
-            $post = Post::create((int)$topic['id'], Auth::id(), $body);
-            Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
-            Attachment::bind($attachmentIds, Auth::id(), (int)$topic['id'], (int)$post['id']);
-            return $post;
-        });
+        $post = PostInput::createPost((int)$topic['id'], $body, Request::postArray('attachment_ids'));
 
         if ($pollData !== null) {
             $poll = Poll::create((int)$topic['id'], Auth::id(), $pollData);
@@ -285,7 +275,7 @@ final class TopicController extends Controller
         $body = rtrim(Request::text('body'));
 
         if (Request::invalidText() !== []) {
-            Session::flash('error', self::ENCODING_ERROR);
+            Session::flash('error', PostInput::ENCODING_ERROR);
             Session::flashOld([
                 'body' => $body,
                 'schedule_enabled' => Request::input('schedule_enabled'),
@@ -294,20 +284,12 @@ final class TopicController extends Controller
             redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
         }
 
-        $minBody = Post::minBody();
-        if ($minBody > 0 && mb_strlen(trim($body)) < $minBody) {
-            Session::flash('error', 'Сообщение слишком короткое: минимум ' . $minBody . ' символов.');
+        $bodyErrors = PostInput::bodyErrors($body);
+        if ($bodyErrors !== []) {
+            Session::flash('error', $bodyErrors[0]);
             Session::flashOld([
-                'body' => $body,
-                'schedule_enabled' => Request::input('schedule_enabled'),
-                'publish_at'       => Request::input('publish_at'),
-            ]);
-            redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
-        }
-        if (mb_strlen($body) > Post::maxBody()) {
-            Session::flash('error', 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.');
-            Session::flashOld([
-                'body' => mb_substr($body, 0, Post::maxBody()),
+                // Ответ обрезает тело до лимита; создание темы возвращает целиком.
+                'body' => mb_strlen($body) > Post::maxBody() ? mb_substr($body, 0, Post::maxBody()) : $body,
                 'schedule_enabled' => Request::input('schedule_enabled'),
                 'publish_at'       => Request::input('publish_at'),
             ]);
@@ -348,13 +330,7 @@ final class TopicController extends Controller
         }
 
         // Ответ и привязка вложений — под одной блокировкой темы (атомарность).
-        $attachmentIds = Request::postArray('attachment_ids');
-        $post = Files::withLock('topics/' . (int)$topic['id'] . '.json', function () use ($topic, $body, $attachmentIds): array {
-            $post = Post::create((int)$topic['id'], Auth::id(), $body);
-            Topic::onNewPost((int)$topic['id'], Auth::id(), (int)$post['id']);
-            Attachment::bind($attachmentIds, Auth::id(), (int)$topic['id'], (int)$post['id']);
-            return $post;
-        });
+        $post = PostInput::createPost((int)$topic['id'], $body, Request::postArray('attachment_ids'));
 
         Session::flash('success', 'Сообщение добавлено.');
         redirect(topic_url((int)$topic['id'], Post::pages((int)$topic['id']), 'post-' . (int)$post['id']));

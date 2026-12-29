@@ -18,8 +18,6 @@ use App\Models\User;
 
 final class PostController extends Controller
 {
-    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
-
     /** true — писать в лог и правки собственных сообщений (по умолчанию только чужие) */
     private const LOG_OWN_EDITS = false;
 
@@ -58,19 +56,12 @@ final class PostController extends Controller
         // Проверка кодировки до любой записи: раньше именно правка заголовка
         // с невалидным UTF-8 обнуляла файл темы
         if (Request::invalidText() !== []) {
-            Session::flash('error', self::ENCODING_ERROR);
+            Session::flash('error', PostInput::ENCODING_ERROR);
             Session::flashOld(['title' => $title, 'body' => $body]);
             redirect($editUrl);
         }
 
-        [$titleMin, $titleMax] = Post::titleLimits();
-        $minBody = Post::minBody();
-        $errors = [];
-        if ($isFirst && (mb_strlen($title) < $titleMin || mb_strlen($title) > $titleMax)) {
-            $errors[] = 'Заголовок: от ' . $titleMin . ' до ' . $titleMax . ' символов.';
-        }
-        if ($minBody > 0 && mb_strlen(trim($body)) < $minBody) $errors[] = 'Сообщение слишком короткое: минимум ' . $minBody . ' символов.';
-        if (mb_strlen($body) > Post::maxBody()) $errors[] = 'Сообщение слишком длинное: максимум ' . Post::maxBody() . ' символов.';
+        $errors = PostInput::validate($title, $body, $isFirst);
 
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);
