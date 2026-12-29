@@ -39,14 +39,18 @@ final class ReactionController extends BaseController
         $this->requirePermission('admin.content');
         $current = Settings::reactions();
 
+        // Только POST: снятый чекбокс в POST отсутствует, а input() подмешал бы
+        // $_GET и включил реакции ссылкой ?enabled=1 вопреки форме.
         $fields = [
-            'enabled'        => Request::input('enabled') === '1',
-            'allow_self'     => Request::input('allow_self') === '1',
-            'max_file_kb'    => (int)Request::input('max_file_kb', (string)$current['max_file_kb']),
-            'max_width'      => (int)Request::input('max_width', (string)$current['max_width']),
-            'max_height'     => (int)Request::input('max_height', (string)$current['max_height']),
+            'enabled'        => Request::post('enabled') === '1',
+            'allow_self'     => Request::post('allow_self') === '1',
+            'max_file_kb'    => (int)Request::post('max_file_kb', (string)$current['max_file_kb']),
+            'max_width'      => (int)Request::post('max_width', (string)$current['max_width']),
+            'max_height'     => (int)Request::post('max_height', (string)$current['max_height']),
             'formats'        => Settings::normalizeReactionFormats(Request::postArray('formats')),
-            'personal_limit' => (int)Request::input('personal_limit', (string)$current['personal_limit']),
+            'personal_limit' => (int)Request::post('personal_limit', (string)$current['personal_limit']),
+            'max_per_post'   => (int)Request::post('max_per_post', (string)$current['max_per_post']),
+            'personal_quota_kb' => (int)Request::post('personal_quota_kb', (string)$current['personal_quota_kb']),
         ];
 
         $errors = [];
@@ -61,6 +65,12 @@ final class ReactionController extends BaseController
         if ($fields['formats'] === []) $errors[] = 'Отметьте хотя бы один разрешённый формат изображения.';
         if ($fields['personal_limit'] < Settings::REACT_PERSONAL_MIN || $fields['personal_limit'] > Settings::REACT_PERSONAL_MAX) {
             $errors[] = 'Личные реакции: укажите число от ' . Settings::REACT_PERSONAL_MIN . ' до ' . Settings::REACT_PERSONAL_MAX . '.';
+        }
+        if ($fields['max_per_post'] < Settings::REACT_PER_POST_MIN || $fields['max_per_post'] > Settings::REACT_PER_POST_MAX) {
+            $errors[] = 'Реакций на сообщение: укажите число от ' . Settings::REACT_PER_POST_MIN . ' до ' . Settings::REACT_PER_POST_MAX . '.';
+        }
+        if ($fields['personal_quota_kb'] < Settings::REACT_QUOTA_MIN || $fields['personal_quota_kb'] > Settings::REACT_QUOTA_MAX) {
+            $errors[] = 'Квота личных реакций: укажите число КБ от ' . Settings::REACT_QUOTA_MIN . ' до ' . Settings::REACT_QUOTA_MAX . '.';
         }
 
         if ($errors) {
@@ -82,6 +92,7 @@ final class ReactionController extends BaseController
             'max_file_kb' => 'размер файла, КБ', 'max_width' => 'макс. ширина, px',
             'max_height' => 'макс. высота, px', 'formats' => 'разрешённые форматы',
             'personal_limit' => 'лимит личных реакций',
+            'max_per_post' => 'реакций на сообщение', 'personal_quota_kb' => 'квота личных реакций, КБ',
         ]);
         ModerationLog::record('reaction.settings',
             $changes === [] ? 'Настройки реакций сохранены без изменений' : 'Настройки реакций: ' . implode('; ', $changes),
@@ -98,13 +109,12 @@ final class ReactionController extends BaseController
         $this->requirePermission('admin.content');
         $s = Settings::reactions();
 
-        $title = trim(Request::text('title'));
-        $position = max(0, min(1000, (int)Request::input('position', '0')));
+        $title = trim(Request::postText('title'));
+        $position = max(0, min(1000, (int)Request::post('position', '0')));
         $errors = [];
         if (Request::invalidText() !== []) $errors[] = self::ENCODING_ERROR;
-        if (mb_strlen($title) < Reaction::TITLE_MIN || mb_strlen($title) > Reaction::TITLE_MAX) {
-            $errors[] = 'Название: от ' . Reaction::TITLE_MIN . ' до ' . Reaction::TITLE_MAX . ' символов.';
-        }
+        $titleError = Reaction::titleError($title);
+        if ($titleError !== null) $errors[] = $titleError;
         $upload = null;
         $file = $_FILES['file'] ?? null;
         if (!is_array($file) || (int)($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
@@ -145,16 +155,15 @@ final class ReactionController extends BaseController
         if ($r === null) $this->abort(404, 'Реакция не найдена.');
         $s = Settings::reactions();
 
-        $title = trim(Request::text('title'));
+        $title = trim(Request::postText('title'));
         $errors = [];
         if (Request::invalidText() !== []) $errors[] = self::ENCODING_ERROR;
-        if (mb_strlen($title) < Reaction::TITLE_MIN || mb_strlen($title) > Reaction::TITLE_MAX) {
-            $errors[] = 'Название: от ' . Reaction::TITLE_MIN . ' до ' . Reaction::TITLE_MAX . ' символов.';
-        }
+        $titleError = Reaction::titleError($title);
+        if ($titleError !== null) $errors[] = $titleError;
         $fields = [
             'title' => $title,
-            'position' => max(0, min(1000, (int)Request::input('position', (string)$r['position']))),
-            'is_visible' => Request::input('is_visible') === '1',
+            'position' => max(0, min(1000, (int)Request::post('position', (string)$r['position']))),
+            'is_visible' => Request::post('is_visible') === '1',
         ];
         $upload = null;
         $file = $_FILES['file'] ?? null;
@@ -166,6 +175,7 @@ final class ReactionController extends BaseController
             foreach ($errors as $error) Session::flash('error', $error);
             // Не теряем введённое: форма правки читает old() для title/position/is_visible.
             Session::flashOld([
+                'form' => 'reaction_edit',
                 'title' => $title,
                 'position' => $fields['position'],
                 'is_visible' => $fields['is_visible'] ? '1' : '0',
@@ -189,7 +199,7 @@ final class ReactionController extends BaseController
         $this->requirePermission('admin.content');
         $r = Reaction::find((int)$id);
         if ($r === null) $this->abort(404, 'Реакция не найдена.');
-        $visible = Request::input('visible') === '1';
+        $visible = Request::post('visible') === '1';
         Reaction::setVisible($r['id'], $visible);
         ModerationLog::record('reaction.visibility',
             'Реакция «' . $r['title'] . '»: ' . ($visible ? 'показана в доступных' : 'скрыта из доступных'),
@@ -222,6 +232,6 @@ final class ReactionController extends BaseController
 
     private function back(array $r): string
     {
-        return $r['owner_id'] > 0 || Request::input('return') === 'personal' ? '/admin/reactions/personal' : '/admin/reactions';
+        return $r['owner_id'] > 0 || Request::post('return') === 'personal' ? '/admin/reactions/personal' : '/admin/reactions';
     }
 }
