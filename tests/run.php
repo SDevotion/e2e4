@@ -134,6 +134,9 @@ function resetLocalSnapshots(): void
     setStatic(\App\Core\Auth::class, 'cachedId', 0);
     setStatic(\App\Core\Auth::class, 'resolved', false);
     Gate::flush();
+    // Снапшоты реакций (агрегаты/метаданные/пикер) живут на процесс: без сброса
+    // переживают снос хранилища и отдают данные предыдущего теста.
+    \App\Models\Reaction::flush();
 }
 
 function resetState(): void
