@@ -50,6 +50,8 @@ use App\Controllers\AuthController;
 use App\Controllers\PasswordResetController;
 use App\Controllers\ReactionController;
 use App\Controllers\ReportController;
+use App\Controllers\TopicController;
+use App\Controllers\PostController;
 use App\Controllers\Admin\AttachmentController as AdminAttachmentController;
 use App\Controllers\Admin\ReactionController as AdminReactionController;
 use App\Controllers\Admin\RegistrationController;
@@ -203,6 +205,12 @@ try {
                         break;
                     case 'adminpolls':
                         $controller = new AdminPollController();
+                        break;
+                    case 'topic':
+                        $controller = new TopicController();
+                        break;
+                    case 'post':
+                        $controller = new PostController();
                         break;
                     default:
                         $controller = new AuthController();
