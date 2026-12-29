@@ -53,6 +53,17 @@ final class Request
     }
 
     /**
+     * Поле ТОЛЬКО из POST — для мутаций. input() подмешивает $_GET, а снятый
+     * чекбокс в POST отсутствует: ссылка с ?enabled=1 включила бы то, что
+     * пользователь формой выключил. Значения из query мутацию задавать не могут.
+     */
+    public static function post(string $key, string $default = ''): string
+    {
+        $value = $_POST[$key] ?? $default;
+        return is_string($value) ? $value : $default;
+    }
+
+    /**
      * Текстовое поле, которое будет сохранено в JSON/JSONL.
      * Невалидный UTF-8 и управляющие символы не допускаются к записи:
      * возвращается $default, поле помечается как отклонённое.
@@ -63,7 +74,17 @@ final class Request
      */
     public static function text(string $key, string $default = ''): string
     {
-        $value = self::input($key, $default);
+        return self::sanitizeText($key, self::input($key, $default), $default);
+    }
+
+    /** text() для мутаций: значение берётся только из POST (см. post()). */
+    public static function postText(string $key, string $default = ''): string
+    {
+        return self::sanitizeText($key, self::post($key, $default), $default);
+    }
+
+    private static function sanitizeText(string $key, string $value, string $default): string
+    {
         if ($value === '') return $default;
 
         // mb_check_encoding, в отличие от mb_strlen, реально проверяет корректность UTF-8

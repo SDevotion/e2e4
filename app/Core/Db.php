@@ -628,8 +628,10 @@ final class Db
         ],
         26 => [
             // Реакции: каталог и отметки. owner_id NULL — глобальный каталог
-            // (админка), иначе личная реакция пользователя. Картинки — per-id
-            // файлы storage/reactions/{id}.{ext}: в attachment_blobs их класть
+            // (админка), иначе личная реакция пользователя. hash — SHA-256 байтов
+            // картинки: входит в имя файла (reactions/{id}-{hash16}.{ext}), в ETag
+            // и в ?v= адреса, поэтому файл неизменяем, а кэш можно держать долго.
+            // В attachment_blobs их класть
             // нельзя — Blobs::sweep удалил бы блобы без ссылок в attachments.
             // Внешние ключи — только у новых таблиц (у существующих их нет
             // намеренно, миграция 6): отметки снимаются каскадом при удалении
@@ -644,6 +646,7 @@ final class Db
                 size INTEGER NOT NULL DEFAULT 0,
                 width INTEGER NOT NULL DEFAULT 0,
                 height INTEGER NOT NULL DEFAULT 0,
+                hash TEXT NOT NULL DEFAULT \'\',
                 is_public INTEGER NOT NULL DEFAULT 1,
                 is_visible INTEGER NOT NULL DEFAULT 1,
                 position INTEGER NOT NULL DEFAULT 0,
@@ -651,6 +654,10 @@ final class Db
                 updated_at INTEGER NOT NULL DEFAULT 0
             )',
             'CREATE INDEX IF NOT EXISTS idx_reactions_owner ON reactions(owner_id, position, id)',
+            // Третий запрос пикера: is_visible = 1 + owner_id <> ? + ORDER BY id DESC.
+            // Без этого индекса SQLite сканировал весь каталог личных реакций и
+            // сортировал его на КАЖДОЙ странице темы и ленты, включая гостевую.
+            'CREATE INDEX IF NOT EXISTS idx_reactions_visible ON reactions(is_visible, id DESC, owner_id)',
             'CREATE TABLE IF NOT EXISTS post_reactions (
                 topic_id INTEGER NOT NULL,
                 post_id INTEGER NOT NULL,
