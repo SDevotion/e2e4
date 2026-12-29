@@ -45,12 +45,17 @@ use App\Core\RateLimiter;
 use App\Core\Session;
 use App\Core\View;
 use App\Controllers\ActivationController;
+use App\Controllers\AttachmentController;
 use App\Controllers\AuthController;
 use App\Controllers\PasswordResetController;
+use App\Controllers\ReactionController;
 use App\Controllers\ReportController;
+use App\Controllers\Admin\AttachmentController as AdminAttachmentController;
+use App\Controllers\Admin\ReactionController as AdminReactionController;
 use App\Controllers\Admin\RegistrationController;
 use App\Controllers\Admin\PostController as AdminPostController;
 use App\Controllers\Admin\UserController as AdminUserController;
+use App\Controllers\Admin\PollController as AdminPollController;
 use App\Models\Reads;
 use App\Models\Post;
 
@@ -92,12 +97,16 @@ try {
 
         case 'authrequest':
         case 'adminusers':
+        case 'filerequest':
             // Контроллеры завершают запрос через exit (redirect/json), поэтому
-            // результат снимаем в shutdown-обработчике: статус, тело, flash/old
-            // и user_id из сессии. Спецификация запроса — в test/authreq.json.
+            // результат снимаем в shutdown-обработчике: статус, тело, flash/old,
+            // user_id из сессии и заголовки ответа. Спецификация запроса — в
+            // test/authreq.json, для job filerequest — в test/filereq.json.
             // job adminusers — тот же протокол, но контроллер Admin\UserController
-            // (тесты иерархии админ-прав).
-            $req = json_decode((string)Files::get('test/authreq.json'), true) ?: [];
+            // (тесты иерархии админ-прав); job filerequest — раздача файлов
+            // (Attachment/Reaction) с константами делегирования из спецификации.
+            $reqFile = $job === 'filerequest' ? 'test/filereq.json' : 'test/authreq.json';
+            $req = json_decode((string)Files::get($reqFile), true) ?: [];
             $_SERVER['REQUEST_METHOD'] = (string)($req['method'] ?? 'POST');
             $_SERVER['REQUEST_URI'] = (string)($req['uri'] ?? '/');
             $_SERVER['SCRIPT_NAME'] = '/index.php';
@@ -105,6 +114,31 @@ try {
             $_POST = (array)($req['post'] ?? []);
             $_GET = (array)($req['get'] ?? []);
             if (!empty($req['ajax'])) $_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
+            // Раздача файлов: заголовки запроса и константы делегирования задаёт спецификация.
+            foreach ((array)($req['server'] ?? []) as $key => $value) $_SERVER[$key] = (string)$value;
+            if (isset($req['xaccel'])) define('APP_XACCEL_PREFIX', (string)$req['xaccel']);
+            if (isset($req['xsendfile'])) define('APP_XSENDFILE', (bool)$req['xsendfile']);
+            require_once __DIR__ . '/header-shim.php';
+            require_once __DIR__ . '/redirect-shim.php';
+            $GLOBALS['__fs_headers'] = [];
+            $GLOBALS['__fs_redirect'] = null;
+            // Формы с файлами: спецификация кладёт байты (base64), ребёнок
+            // материализует временный файл и заполняет $_FILES. Без флага
+            // fake_uploads проверка is_uploaded_file() остаётся настоящей.
+            foreach ((array)($req['files'] ?? []) as $key => $f) {
+                $tmp = STORAGE_PATH . '/fsupload_' . bin2hex(random_bytes(4)) . '.tmp';
+                file_put_contents($tmp, base64_decode((string)($f['data_b64'] ?? '')));
+                $_FILES[$key] = [
+                    'name'     => (string)($f['name'] ?? 'file'),
+                    'tmp_name' => $tmp,
+                    'error'    => UPLOAD_ERR_OK,
+                    'size'     => (int)filesize($tmp),
+                ];
+            }
+            if (!empty($req['fake_uploads'])) {
+                require_once __DIR__ . '/upload-shim.php';
+                $GLOBALS['__fs_fake_uploads'] = true;
+            }
             if (!empty($req['session'])) {
                 Session::start();
                 foreach ((array)$req['session'] as $key => $value) $_SESSION[$key] = $value;
@@ -127,6 +161,8 @@ try {
                     'flash'  => $_SESSION['_flash'] ?? [],
                     'old'    => $_SESSION['_old'] ?? [],
                     'userId' => (int)($_SESSION['user_id'] ?? 0),
+                    'headers' => $GLOBALS['__fs_headers'] ?? [],
+                    'redirect' => $GLOBALS['__fs_redirect'] ?? null,
                 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
             });
             ob_start();
@@ -152,6 +188,21 @@ try {
                         break;
                     case 'posts':
                         $controller = new AdminPostController();
+                        break;
+                    case 'attachment':
+                        $controller = new AttachmentController();
+                        break;
+                    case 'reaction':
+                        $controller = new ReactionController();
+                        break;
+                    case 'adminreactions':
+                        $controller = new AdminReactionController();
+                        break;
+                    case 'adminattachments':
+                        $controller = new AdminAttachmentController();
+                        break;
+                    case 'adminpolls':
+                        $controller = new AdminPollController();
                         break;
                     default:
                         $controller = new AuthController();
