@@ -8,10 +8,12 @@ use App\Models\Reaction;
 /**
  * Файловый жизненный цикл реакций: уборка сирот и правило замков.
  *
- * gcFiles судит ТОЛЬКО по живости id: файл живого id не трогает (гонка записи
- * при создании/замене), посторонние имена вне шаблона {id}.{ext} — не его
- * забота. Уборка теперь идёт в cron (неконтролируемо), поэтому поведение
- * закреплено тестами, а не комментарием в модели.
+ * Имя картинки — {id}-{hash16}.{ext}: файл неизменяем, замена даёт новое имя.
+ * gcFiles судит по живости id И по текущей версии строки: сирот мёртвого id
+ * убирает сразу, чужую версию живого id — только если файл не свежий (grace
+ * против гонки с параллельной записью). Посторонние имена вне шаблона — не его
+ * забота. Уборка идёт в cron (неконтролируемо), поэтому поведение закреплено
+ * тестами, а не комментарием в модели.
  *
  * Замок картинки — слот пула (RANK_LEAF), а не сайдкар рядом с файлом:
  * сайдкар копился бы вечно (Lock не делает unlink, StorageGC такие пути не
@@ -24,7 +26,7 @@ use App\Models\Reaction;
 test('reactions: gcFiles убирает файл без строки и бережёт живой', function () {
     $up = ['ext' => 'png', 'size' => 3, 'width' => 1, 'height' => 1, 'raw' => 'abc'];
     $id = (int)Reaction::create('Иконка', 0, true, 1, $up)['id'];
-    $live = STORAGE_PATH . '/reactions/' . $id . '.png';
+    $live = STORAGE_PATH . '/' . Reaction::rel($id, 'png', Reaction::find($id)['hash']);
     assertTrue(is_file($live), 'файл создан вместе со строкой');
 
     Files::put('reactions/999999.png', 'orphan');
@@ -33,18 +35,28 @@ test('reactions: gcFiles убирает файл без строки и бере
     assertTrue(is_file($live), 'файл живой реакции не тронут');
 });
 
-test('reactions: gcFiles не трогает живое id с другим расширением и посторонние имена', function () {
+test('reactions: gcFiles бережёт свежую чужую версию и убирает устаревшую', function () {
     $up = ['ext' => 'png', 'size' => 3, 'width' => 1, 'height' => 1, 'raw' => 'abc'];
     $id = (int)Reaction::create('Иконка', 0, true, 1, $up)['id'];
+    $current = STORAGE_PATH . '/' . Reaction::rel($id, 'png', Reaction::find($id)['hash']);
 
-    // Другое расширение того же живого id: gcFiles судит по id, не по ext.
-    Files::put('reactions/' . $id . '.webp', 'stage');
-    // Постороннее имя вне шаблона {id}.{ext} — не забота gcFiles.
+    // Свежий файл другой версии: его прямо сейчас может писать параллельная
+    // правка — grace не даёт его снести.
+    $fresh = 'reactions/' . $id . '-0123456789abcdef.webp';
+    Files::put($fresh, 'stage');
+    // Устаревшая версия того же живого id — мусор после смены картинки.
+    $stale = 'reactions/' . $id . '-fedcba9876543210.png';
+    Files::put($stale, 'old');
+    touch(STORAGE_PATH . '/' . $stale, time() - 3600);
+    // Постороннее имя вне шаблона — не забота gcFiles.
     Files::put('reactions/garbage.txt', 'x');
+    // Текущий файл не трогаем, даже если он давний.
+    touch($current, time() - 3600);
 
-    assertSame(0, Reaction::gcFiles(), 'сирот нет — ничего не удалено');
-    assertTrue(is_file(STORAGE_PATH . '/reactions/' . $id . '.png'));
-    assertTrue(is_file(STORAGE_PATH . '/reactions/' . $id . '.webp'), 'живой id не трогаем');
+    assertSame(1, Reaction::gcFiles(), 'убрана ровно устаревшая версия');
+    assertTrue(is_file($current), 'текущая версия жива');
+    assertTrue(is_file(STORAGE_PATH . '/' . $fresh), 'свежую чужую версию не трогаем');
+    assertFalse(is_file(STORAGE_PATH . '/' . $stale), 'устаревшая версия убрана');
     assertTrue(is_file(STORAGE_PATH . '/reactions/garbage.txt'), 'постороннее имя вне шаблона');
 });
 
@@ -68,7 +80,7 @@ test('reactions: замок картинки — слот пула с ранго
 test('reactions: delete убирает строку и файл', function () {
     $up = ['ext' => 'png', 'size' => 3, 'width' => 1, 'height' => 1, 'raw' => 'abc'];
     $id = (int)Reaction::create('Иконка', 0, true, 1, $up)['id'];
-    $path = STORAGE_PATH . '/reactions/' . $id . '.png';
+    $path = STORAGE_PATH . '/' . Reaction::rel($id, 'png', Reaction::find($id)['hash']);
     assertTrue(is_file($path));
 
     $r = Reaction::delete($id);
@@ -83,9 +95,11 @@ test('reactions: update со сменой расширения убирает с
     $new = ['ext' => 'webp', 'size' => 3, 'width' => 1, 'height' => 1, 'raw' => 'def'];
     $id = (int)Reaction::create('Иконка', 0, true, 1, $up)['id'];
 
+    $oldRel = Reaction::rel($id, 'png', Reaction::find($id)['hash']);
     $r = Reaction::update($id, ['title' => 'Новое'], $new);
     assertTrue(!empty($r['ok']), 'правка успешна');
-    assertSame('webp', Reaction::find($id)['ext'], 'расширение обновлено');
-    assertTrue(is_file(STORAGE_PATH . '/reactions/' . $id . '.webp'), 'новый файл на месте');
-    assertFalse(is_file(STORAGE_PATH . '/reactions/' . $id . '.png'), 'старый файл убран');
+    $after = Reaction::find($id);
+    assertSame('webp', $after['ext'], 'расширение обновлено');
+    assertTrue(is_file(STORAGE_PATH . '/' . Reaction::rel($id, 'webp', $after['hash'])), 'новый файл на месте');
+    assertFalse(is_file(STORAGE_PATH . '/' . $oldRel), 'старый файл убран');
 });

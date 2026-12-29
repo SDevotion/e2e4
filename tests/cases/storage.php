@@ -18,7 +18,7 @@ use App\Models\Topic;
  *     сущностей (topics|scheduled/{id}.json.lock);
  *  4) транзиентные *.tmp;
  *  5) .htaccess защиты каталога;
- *  6) картинки реакций (reactions/{id}.{ext}) — массовые leaf, замки из пула,
+ *  6) картинки реакций (reactions/{id}-{hash16}.{ext}) — массовые leaf, замки из пула,
  *     сайдкаров .lock рядом с ними нет.
  * Всё прочее — дефект: либо сирота (убирает GC), либо незамеченный источник
  * истины. Тест ловит и возврат файлового курсора, и «файл на каждую страницу».
@@ -34,7 +34,7 @@ function storageAllowed(string $rel): bool
     if (str_starts_with($rel, 'database.sqlite-')) return true;
     if (str_ends_with($rel, '.tmp')) return true;
     if (str_starts_with($rel, 'attachments/files/')) return true;
-    if (preg_match('#^reactions/\d+\.(png|jpg|jpeg|webp|gif)$#', $rel) === 1) return true;
+    if (preg_match('#^reactions/\d+(-[0-9a-f]{16})?\.(png|jpg|jpeg|webp|gif)$#', $rel) === 1) return true;
     if (str_starts_with($rel, 'trash/')) return true;
     if (preg_match('#^locks/[a-z0-9_]+\.lock$#', $rel) === 1) return true;
     if (preg_match('#^(topics|scheduled)/\d+\.json\.lock$#', $rel) === 1) return true;
@@ -142,6 +142,8 @@ test('storage: чистые БД-операции не плодят сайдка
 test('storage: классификатор реакций узкий — только картинки, без сайдкаров и мусора', function () {
     assertTrue(storageAllowed('reactions/1.png'));
     assertTrue(storageAllowed('reactions/42.webp'));
+    assertTrue(storageAllowed('reactions/42-0123456789abcdef.webp'), 'версионное имя картинки');
+    assertFalse(storageAllowed('reactions/42-zz.webp'), 'версия — только hex');
     assertFalse(storageAllowed('reactions/1.png.lock'), 'сайдкар замка рядом с картинкой — дефект (замки из пула)');
     assertFalse(storageAllowed('reactions/evil.txt'), 'посторонний файл в reactions/ — дефект');
     assertFalse(storageAllowed('reactions/sub/1.png'), 'вложенный каталог — дефект');
