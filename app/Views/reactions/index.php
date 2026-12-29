@@ -21,7 +21,7 @@
     <?php else: ?>
         <?php foreach ($reactions as $r): ?>
             <div class="flex items-center gap-4 p-4 not-last:border-b not-last:border-zinc-200">
-                <img src="<?= e(\App\Models\Reaction::url($r['id'])) ?>" alt="<?= e($r['title']) ?>" width="32" height="32" loading="lazy">
+                <img src="<?= e(\App\Models\Reaction::url($r['id'], \App\Models\Reaction::version($r))) ?>" alt="<?= e($r['title']) ?>" width="32" height="32" loading="lazy">
                 <span class="text-xs/5 text-black/75 font-medium"><?= e($r['title']) ?></span>
                 <span class="badge badge--role"><?= !empty($r['is_public']) ? 'публичная' : 'приватная' ?></span>
                 <?php if (empty($r['is_visible'])): ?><span class="text-xs/5 text-red-400">скрыта администратором</span><?php endif; ?>

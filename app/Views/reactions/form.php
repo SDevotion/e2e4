@@ -7,7 +7,8 @@
 $r = $reaction;
 $isEdit = $r !== null;
 $hasOld = old('form') === 'reaction';
-$title = $hasOld ? old('title') : ($r['title'] ?? '');
+// old() уже экранирует — берём сырое значение, иначе e() ниже даст &quot; в поле.
+$title = $hasOld ? \App\Core\Session::old('title') : ($r['title'] ?? '');
 $isPublic = $hasOld ? old('is_public') === '1' : ($r === null || !empty($r['is_public']));
 $action = $isEdit ? url('/reactions/' . $r['id'] . '/edit') : url('/reactions/new');
 $inputCls = 'w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white';
@@ -19,7 +20,7 @@ $inputCls = 'w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-
         <input type="hidden" name="form" value="reaction">
         <?php if ($isEdit): ?>
             <div class="flex items-center gap-4 p-4 border-b border-zinc-200">
-                <img src="<?= e(\App\Models\Reaction::url($r['id'])) ?>" alt="<?= e($r['title']) ?>" width="48" height="48">
+                <img src="<?= e(\App\Models\Reaction::url($r['id'], \App\Models\Reaction::version($r))) ?>" alt="<?= e($r['title']) ?>" width="48" height="48">
                 <span class="text-xs/5 text-black/50"><?= e($r['ext']) ?> · <?= (int)$r['width'] ?>×<?= (int)$r['height'] ?></span>
             </div>
         <?php endif; ?>
