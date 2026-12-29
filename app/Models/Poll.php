@@ -39,6 +39,10 @@ use App\Core\Db;
  * модели (импортёр), а тесты это проверяют. Персональные поля панели
  * (мой голос, права) не кэшируются вовсе.
  *
+ * Архивная сторона (этап E.4) вынесена в PollSnapshots: снапшот голосов
+ * перед сбросом/удалением и retention. Вызов идёт из replace/forget внутри
+ * их транзакции; публичный API прежний — MAX_SNAPSHOTS остался ссылкой.
+ *
  * Рабочие лимиты (включение, число вариантов, длина вопроса/вариантов,
  * список длительностей) читаются из Settings::polls() — админка → Форум →
  * Опросы. Константы ниже сохранены как прежние дефолты и fallback подписей:
@@ -55,8 +59,8 @@ final class Poll
     public const MAX_QUESTION = 200;
     public const MAX_OPTION   = 120;
 
-    /** Не более стольки снапшотов голосов на тему. */
-    public const MAX_SNAPSHOTS = 20;
+    /** Не более стольки снапшотов голосов на тему — см. PollSnapshots. */
+    public const MAX_SNAPSHOTS = PollSnapshots::MAX_SNAPSHOTS;
 
     /** Прежний список длительностей (fallback подписей и дефолт настроек). */
     public const DURATIONS = [
@@ -339,7 +343,7 @@ final class Poll
             $poll = self::find($topicId);
             if ($poll === null) return null;
 
-            self::snapshot($topicId, 'edit');
+            PollSnapshots::snapshot($topicId, 'edit');
 
             $now = time();
             $poll['question']     = (string)$data['question'];
@@ -379,7 +383,7 @@ final class Poll
     public static function forget(int $topicId): bool
     {
         $deleted = Db::tx(static function () use ($topicId): bool {
-            self::snapshot($topicId, 'delete');
+            PollSnapshots::snapshot($topicId, 'delete');
             Db::run('DELETE FROM poll_votes WHERE topic_id = ?', [$topicId]);
             $deleted = Db::run('DELETE FROM polls WHERE topic_id = ?', [$topicId]) > 0;
             if ($deleted) {
@@ -593,53 +597,6 @@ final class Poll
         Db::run('UPDATE polls SET counts = ?, voters = ? WHERE topic_id = ?', [
             json_encode($counts, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $voters, $topicId,
         ]);
-    }
-
-    /**
-     * Снапшот голосов перед сбросом (replace) или удалением (forget):
-     * строка poll_snapshots — вне корзины, не вычищается GC, попадает в бэкап.
-     * Пустые голоса не снапшотим. Сбой снапшота не роняет операцию.
-     */
-    private static function snapshot(int $topicId, string $reason): void
-    {
-        $poll = self::find($topicId);
-        if ($poll === null) return;
-        $votes = self::votes($topicId);
-        if ($votes === []) return;
-
-        try {
-            Db::tx(static function () use ($topicId, $reason, $poll, $votes): void {
-                // Монотонный id: микросекунды, но больше уже сохранённых.
-                $id  = (int)round(microtime(true) * 1e6);
-                $max = (int)(Db::scalar('SELECT COALESCE(MAX(id), 0) FROM poll_snapshots WHERE topic_id = ?', [$topicId]) ?? 0);
-                if ($max >= $id) $id = $max + 1;
-
-                Db::run(
-                    'INSERT INTO poll_snapshots(topic_id, id, reason, poll, votes, saved_at) VALUES(?, ?, ?, ?, ?, ?)',
-                    [
-                        $topicId, $id, $reason,
-                        json_encode($poll, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                        json_encode($votes, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                        time(),
-                    ]
-                );
-                self::pruneSnapshots($topicId);
-            });
-        } catch (\Throwable $e) {
-            error_log('[Poll] снапшот голосов не сохранён: ' . $e->getMessage());
-        }
-    }
-
-    /** Не более MAX_SNAPSHOTS снапшотов на тему: id монотонен, старые — с наименьшим. */
-    private static function pruneSnapshots(int $topicId): void
-    {
-        Db::run(
-            'DELETE FROM poll_snapshots
-              WHERE topic_id = ?
-                AND id NOT IN (SELECT id FROM poll_snapshots WHERE topic_id = ?
-                                ORDER BY id DESC LIMIT ' . self::MAX_SNAPSHOTS . ')',
-            [$topicId, $topicId]
-        );
     }
 
     /** Русская форма множественного числа: 1 вариант, 2 варианта, 5 вариантов. */

@@ -32,6 +32,18 @@ use App\Core\Queue;
  *   versions('section:{id}') — список раздела (HttpCache).
  * Бамп идёт в одной транзакции с записью, ContentVersion — там же.
  *
+ * Корзинная уборка (этап E.3) вынесена в TopicTrash: обработчик задачи
+ * topic.purge (окончательное удаление тел, legacy-каталога и снятие жалоб)
+ * и плановый TTL-проход. Снапшот тел при удалении пишет сам delete() под
+ * мьютексом темы; публичный API прежний — purgeTrash()/gcTrash() остались
+ * тонкими обёртками.
+ *
+ * Списочная сторона (этап E.7) вынесена в TopicList: ярусная страница id
+ * (pageSlice), список раздела (forSection) и записи страницы одним
+ * IN-запросом (findMany). Фасад владеет записью темы, счётчиками, ревизиями
+ * и снапшотом $live; публичный API прежний — три метода остались обёртками,
+ * а гидратация строки общая (hydrate стал публичным).
+ *
  * v6 (perf): списки двухшаговые — сначала id страницы, затем записи страницы
  * одним IN-запросом (findMany). find() остаётся точечным и всегда свежим.
  *
@@ -73,9 +85,6 @@ final class Topic
     /** Ревизия агрегата живых тем (бампается на любую запись темы). */
     private const LIVE_KEY = 'topics:live';
 
-    /** Срок хранения тел удалённой темы в корзине (7 дней). */
-    private const TRASH_TTL = 604800;
-
     /** @var array<int, array>|null */
     private static ?array $live = null;
 
@@ -90,7 +99,7 @@ final class Topic
     }
 
     /** @return array<string, mixed> */
-    private static function hydrate(array $r): array
+    public static function hydrate(array $r): array
     {
         $recent = json_decode((string)($r['recent_posts'] ?? '[]'), true);
         if (!is_array($recent)) $recent = [];
@@ -209,141 +218,28 @@ final class Topic
     }
 
     /**
-     * Записи тем одним IN-запросом (страница ленты/раздела). Порядок — как во
-     * входном списке id, отсутствующие темы пропускаются. Результат не
-     * кэшируется между вызовами: тему могут изменить в обход модели.
+     * Записи тем одним IN-запросом (страница ленты/раздела) — см. TopicList::findMany().
      * @param array<int,int> $ids
      * @return array<int, array>
      */
     public static function findMany(array $ids): array
     {
-        $ids = array_values(array_unique(array_map('intval', $ids)));
-        $ids = array_values(array_filter($ids, static fn (int $id): bool => $id > 0));
-        if ($ids === []) return [];
-
-        $in = implode(',', array_fill(0, count($ids), '?'));
-        $byId = [];
-        foreach (Db::rows('SELECT * FROM topics WHERE id IN (' . $in . ')', $ids) as $r) {
-            $topic = self::hydrate($r);
-            $byId[(int)$topic['id']] = $topic;
-        }
-
-        $out = [];
-        foreach ($ids as $id) {
-            if (isset($byId[$id])) $out[] = $byId[$id];
-        }
-        return $out;
+        return TopicList::findMany($ids);
     }
 
     /**
-     * Страница списка id по ЯРУСАМ (закреплённые → горячие → свежие).
-     *
-     * Раньше порядок считался выражением CASE в ORDER BY: индекс по нему
-     * невозможен, и SQLite строил временное B-дерево по ВСЕМ темам выборки
-     * на каждый промах кэша (O(N log N)). Теперь каждый ярус — отдельный
-     * упорядоченный скан ярусного индекса (миграция 28): равенство по
-     * is_pinned (и section_id для раздела), затем ORDER BY last_post_at DESC,
-     * id DESC прямо по индексу, без сортировки. Ярусы склеиваются по
-     * счётчикам, поэтому страница и её номер совпадают с прежним CASE.
-     *
-     * Счётчики ярусов дешёвые: закреплённых единицы, горячие ограничены
-     * окном свежести (last_post_at > cutoff). Остальные — вычет из общего
-     * числа, отдельный скан не нужен.
-     *
-     * $sectionId = null — весь форум (лента); $requirePosts — только темы с
-     * сообщениями (лента), как прежний WHERE last_post_id > 0.
-     *
+     * Страница списка id по ярусам (закреплённые → горячие → свежие) — см. TopicList::pageSlice().
      * @return array{ids: array<int,int>, total: int, page: int, pages: int}
      */
     public static function pageSlice(?int $sectionId, int $page, bool $requirePosts): array
     {
-        $rules   = HotTopics::rules();
-        $now     = time();
-        $enabled = $rules['enabled'] ? 1 : 0;
-        $cutoff  = $now - (int)$rules['window'];
-
-        $base   = [];
-        $params = [];
-        if ($sectionId !== null) {
-            $base[]   = 'section_id = ?';
-            $params[] = $sectionId;
-        }
-        if ($requirePosts) $base[] = 'last_post_id > 0';
-        $where = $base === [] ? '1' : implode(' AND ', $base);
-
-        $total = (int)Db::scalar('SELECT COUNT(*) FROM topics WHERE ' . $where, $params);
-        $pages = max(1, (int)ceil($total / Paginator::PER_PAGE));
-        $page  = min(max(1, $page), $pages);
-        $limit = Paginator::PER_PAGE;
-        $offset = ($page - 1) * $limit;
-
-        $pinned = (int)Db::scalar(
-            'SELECT COUNT(*) FROM topics WHERE ' . $where . ' AND is_pinned = 1',
-            $params
-        );
-
-        $hot = 0;
-        if ($enabled === 1) {
-            $hot = (int)Db::scalar(
-                'SELECT COUNT(*) FROM topics WHERE ' . $where
-                . ' AND is_pinned = 0 AND hot_until > ? AND last_post_at > ?',
-                array_merge($params, [$now, $cutoff])
-            );
-        }
-
-        // Обычные: не закреплённые и не горячие. При выключенной горячести
-        // яруса «горячие» нет вовсе — все незакреплённые идут третьим ярусом.
-        $normalCond   = 'is_pinned = 0';
-        $normalParams = [];
-        if ($enabled === 1) {
-            $normalCond   .= ' AND NOT (hot_until > ? AND last_post_at > ?)';
-            $normalParams = [$now, $cutoff];
-        }
-
-        $tiers = [
-            ['is_pinned = 1', [], $pinned],
-            ['is_pinned = 0 AND hot_until > ? AND last_post_at > ?', [$now, $cutoff], $hot],
-            [$normalCond, $normalParams, $total - $pinned - $hot],
-        ];
-
-        $ids  = [];
-        $skip = $offset;
-        $need = $limit;
-        foreach ($tiers as [$cond, $tierParams, $count]) {
-            if ($need <= 0) break;
-            if ($count <= 0) continue;
-            if ($skip >= $count) {
-                $skip -= $count;
-                continue;
-            }
-            $take = min($need, $count - $skip);
-            $rows = Db::rows(
-                'SELECT id FROM topics WHERE ' . $where . ' AND ' . $cond
-                . ' ORDER BY last_post_at DESC, id DESC LIMIT ' . $take . ' OFFSET ' . $skip,
-                array_merge($params, $tierParams)
-            );
-            foreach ($rows as $row) $ids[] = (int)$row['id'];
-            $need -= count($rows);
-            $skip = 0;
-        }
-
-        return ['ids' => $ids, 'total' => $total, 'page' => $page, 'pages' => $pages];
+        return TopicList::pageSlice($sectionId, $page, $requirePosts);
     }
 
-    /**
-     * Список раздела: ярусная страница id (pageSlice) + записи страницы одним
-     * IN-запросом. Правила горячести берутся одним снимком внутри pageSlice.
-     */
+    /** Список раздела: ярусная страница id + записи страницы — см. TopicList::forSection(). */
     public static function forSection(int $sectionId, int $page): array
     {
-        $slice = self::pageSlice($sectionId, $page, false);
-
-        return [
-            'items' => self::findMany($slice['ids']),
-            'total' => $slice['total'],
-            'page'  => $slice['page'],
-            'pages' => $slice['pages'],
-        ];
+        return TopicList::forSection($sectionId, $page);
     }
 
     public static function create(int $sectionId, int $authorId, string $title): array
@@ -559,67 +455,16 @@ final class Topic
         });
     }
 
+    /** Окончательная уборка корзины темы (задача topic.purge) — см. TopicTrash::purgeTrash(). */
     public static function purgeTrash(array $payload): void
     {
-        $trash   = (string)($payload['trash'] ?? '');
-        $topicId = (int)($payload['topic_id'] ?? 0);
-        $topic   = is_array($payload['topic'] ?? null) ? $payload['topic'] : [];
-        $title   = (string)($topic['title'] ?? ('#' . $topicId));
-
-        $deleted = false;
-        if ($trash !== '' && str_starts_with($trash, 'trash/')) {
-            $key = substr($trash, strlen('trash/'));
-            if (preg_match('/^[A-Za-z0-9_]+$/', $key) === 1) {
-                $deleted = Db::run('DELETE FROM trash_topics WHERE trash_key = ?', [$key]) > 0;
-            }
-            // Legacy-каталог корзины (до переезда в БД) — убираем, если остался.
-            if (Files::deleteDir($trash)) $deleted = true;
-        }
-
-        if ($deleted) {
-            ModerationLog::recordAs(
-                $payload,
-                'topic.purge',
-                'Тема «' . $title . '»: файлы сообщений окончательно удалены из корзины',
-                0,
-                ['topic_id' => $topicId, 'trash' => $trash]
-            );
-        }
-
-        if ($topicId > 0) {
-            $reports = Report::forgetForTopic($topicId);
-            if ($reports !== []) {
-                ModerationLog::recordAs(
-                    $payload,
-                    'report.purge',
-                    'Снято жалоб: ' . count($reports) . ' (' . ModerationLog::idList($reports) . ') — удалена тема «' . $title . '»',
-                    0,
-                    ['topic_id' => $topicId, 'report_ids' => $reports]
-                );
-            }
-        }
+        TopicTrash::purgeTrash($payload);
     }
 
-    /**
-     * Уборка корзины тем по TTL (7 дней от deleted_at) — страховка на случай
-     * потерянной или ушедшей в dead задачи topic.purge. Раньше тела удалённой
-     * темы лежали файлом и вычищались Files::gcTrash по mtime безусловно;
-     * строка в БД должна иметь такой же гарантированный срок жизни.
-     * Legacy-каталог корзины, если остался, убирается вместе со строкой.
-     * Вызов — только плановый (Cron, группа «Обслуживание»).
-     * @return int число убранных записей
-     */
+    /** TTL-уборка корзины тем, 7 дней (плановый проход Cron) — см. TopicTrash::gcTrash(). */
     public static function gcTrash(): int
     {
-        $cutoff = time() - self::TRASH_TTL;
-        $n = 0;
-        foreach (Db::rows('SELECT trash_key FROM trash_topics WHERE deleted_at < ?', [$cutoff]) as $row) {
-            $key = (string)$row['trash_key'];
-            if (preg_match('/^[A-Za-z0-9_]+$/', $key) !== 1) continue;
-            $n += Db::run('DELETE FROM trash_topics WHERE trash_key = ?', [$key]);
-            Files::deleteDir('trash/' . $key);
-        }
-        return $n;
+        return TopicTrash::gcTrash();
     }
 
     /**
