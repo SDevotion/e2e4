@@ -6,7 +6,6 @@ namespace App\Models;
 use App\Core\Auth;
 use App\Core\ContentVersion;
 use App\Core\Db;
-use App\Core\Files;
 use App\Core\Gate;
 use App\Core\Paginator;
 
@@ -42,10 +41,17 @@ use App\Core\Paginator;
  * приватность закрывает обнаружение и использование, а не картинку: подмена
  * значка сломала бы чипы, а состав отметок она не меняет.
  *
- * Стриппинг метаданных (stripImageMetadata/jpegStripMetadata/pngStripMetadata/
- * gifScan/webpScan) скопирован из Attachment один в один: общая логика не
- * выносится, чтобы не менять модель вложений. GD не используется — анимация
+ * Стриппинг метаданных и сканирование анимации — в App\Core\ImageMeta
+ * (общий байтовый компонент с Attachment, без GD и без I/O). Анимация
  * GIF/WebP сохраняется, превышение размеров — отказ, а не ресайз.
+ *
+ * Модель разделена по ответственности, публичный API прежний:
+ *  - ReactionCatalog — запись каталога (создание/правка/отображение/удаление);
+ *  - ReactionFiles — проверка загрузки и уборка файлов-сирот;
+ *  - здесь — чтения, отметки и агрегаты страницы. Отметки остались на фасаде
+ *    намеренно: они единственные владеют per-request снапшотами ($items/$rows/
+ *    $picker), которые тест-раннер сбрасывает через flush() по именам.
+ * Методы каталога и файлов ниже — тонкие обёртки: вызывающие не меняются.
  */
 final class Reaction
 {
@@ -63,24 +69,9 @@ final class Reaction
      */
     private const PICKER_GLOBAL_QUOTA = 60;
 
-    /** Жёсткий потолок пикселей до декодирования (decompression-bomb). */
-    private const MAX_PIXELS = 4000000;
-
-    /**
-     * Файлы моложе этого срока уборка не трогает вообще. Окно закрывает гонку
-     * с параллельной записью: у файла, который прямо сейчас кладёт соседний
-     * процесс, mtime свежий. Без него уборка снесла бы либо новую картинку
-     * ещё не закоммиченного создания, либо цель чужой замены расширения.
-     */
-    private const GC_GRACE_SEC = 300;
-
     private const MIME = [
         'png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
         'webp' => 'image/webp', 'gif' => 'image/gif',
-    ];
-    private const TYPE = [
-        'png' => IMAGETYPE_PNG, 'jpg' => IMAGETYPE_JPEG, 'jpeg' => IMAGETYPE_JPEG,
-        'webp' => IMAGETYPE_WEBP, 'gif' => IMAGETYPE_GIF,
     ];
 
     /** @var array<string, array<int, array>> "topic:post" => агрегаты отметок */
@@ -279,268 +270,14 @@ final class Reaction
 
     // ---------- Валидация загрузки ----------
 
-    /**
-     * Проверка файла реакции: размер в КБ, whitelist форматов, реальный тип
-     * изображения, размеры в пикселях (без ресайза — анимация сохраняется),
-     * потолок пикселей до декодирования, лосслессный стриппинг метаданных.
-     *
-     * @param array $file элемент $_FILES
-     * @param array $s    Settings::reactions()
-     * @return array{ok: bool, error?: string, raw?: string, ext?: string, width?: int, height?: int, size?: int}
-     */
-    public static function validateUpload(array $file, array $s): array
-    {
-        $err = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
-        if ($err !== UPLOAD_ERR_OK) {
-            return ['ok' => false, 'error' => in_array($err, [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)
-                ? 'Файл больше допустимого размера загрузки (ограничение PHP: upload_max_filesize / post_max_size).'
-                : 'Не удалось загрузить файл. Попробуйте ещё раз.'];
-        }
-        $tmp = (string)($file['tmp_name'] ?? '');
-        if ($tmp === '' || !is_uploaded_file($tmp)) {
-            return ['ok' => false, 'error' => 'Не удалось прочитать загруженный файл.'];
-        }
-
-        $size = (int)@filesize($tmp);
-        if ($size <= 0) return ['ok' => false, 'error' => 'Пустой файл.'];
-        if ($size > $s['max_file_kb'] * 1024) {
-            return ['ok' => false, 'error' => 'Файл больше ' . $s['max_file_kb'] . ' КБ.'];
-        }
-
-        $name = basename(str_replace('\\', '/', (string)($file['name'] ?? '')));
-        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
-        if (!isset(self::TYPE[$ext]) || !in_array($ext, $s['formats'], true)) {
-            return ['ok' => false, 'error' => 'Формат «' . $ext . '» не разрешён. Доступны: ' . implode(', ', $s['formats']) . '.'];
-        }
-
-        $raw = @file_get_contents($tmp);
-        if ($raw === false) return ['ok' => false, 'error' => 'Не удалось прочитать загруженный файл.'];
-
-        $info = @getimagesizefromstring($raw);
-        if ($info === false || (int)$info[2] !== self::TYPE[$ext]) {
-            return ['ok' => false, 'error' => 'Файл не является корректным изображением формата ' . $ext . '.'];
-        }
-        $w = (int)$info[0];
-        $h = (int)$info[1];
-        if ($w <= 0 || $h <= 0 || $w * $h > self::MAX_PIXELS) {
-            return ['ok' => false, 'error' => 'Недопустимый размер изображения.'];
-        }
-        if ($w > $s['max_width'] || $h > $s['max_height']) {
-            return ['ok' => false, 'error' => 'Изображение больше ' . $s['max_width'] . '×' . $s['max_height']
-                . ' пикселей (загружено ' . $w . '×' . $h . '). Уменьшите его перед загрузкой.'];
-        }
-
-        $raw = self::stripImageMetadata($raw, $ext);
-        return ['ok' => true, 'raw' => $raw, 'ext' => $ext, 'width' => $w, 'height' => $h, 'size' => strlen($raw)];
-    }
-
-    /**
-     * Квота диска на пользователя: сумма размеров его личных реакций.
-     * Проверяется ВНУТРИ транзакции записи, как и лимит количества: снаружи
-     * два параллельных создания оба прошли бы проверку. $excludeId — правка,
-     * чтобы байты заменяемой реакции не считались дважды. 0 — квоты нет.
-     */
-    private static function quotaError(int $ownerId, int $addBytes, int $excludeId = 0): ?string
-    {
-        if ($ownerId <= 0) return null;
-        $quota = (int)Settings::reactions()['personal_quota_kb'];
-        if ($quota <= 0) return null;
-        $used = (int)(Db::scalar(
-            'SELECT COALESCE(SUM(size), 0) FROM reactions WHERE owner_id = ? AND id <> ?',
-            [$ownerId, $excludeId]
-        ) ?? 0);
-        if ($used + $addBytes > $quota * 1024) {
-            return 'Превышена квота личных реакций: ' . $quota . ' КБ. Удалите что-нибудь или загрузите картинку меньше.';
-        }
-        return null;
-    }
-
     // ---------- CRUD ----------
 
     /**
-     * Создание реакции. $ownerId = 0 — глобальный каталог (в БД NULL).
-     * Строка пишется первой, файл — после коммита; сбой записи файла
-     * откатывает строку (порядок блокировок движка).
-     *
-     * Лимит личных реакций проверяется под тем же BEGIN IMMEDIATE, что и
-     * вставка: внешняя проверка пропустила бы два параллельных создания.
-     * Глобальный каталог (ownerId = 0) лимитом личных не ограничен.
-     *
-     * @param array $upload результат validateUpload()
-     * @return array{ok: bool, error?: string, id?: int}
+     * Темы, где реакция стоит. Публично намеренно: список нужен и каталогу
+     * (правка/удаление бампают затронутые темы), и отметкам — правило одно.
+     * @return int[]
      */
-    public static function create(string $title, int $ownerId, bool $isPublic, int $position, array $upload): array
-    {
-        $now = time();
-        // Хэш считается ДО транзакции: под BEGIN IMMEDIATE мы единственные
-        // писатели и не тратим это время на CPU по байтам картинки.
-        $hash = hash('sha256', (string)$upload['raw']);
-        $res = Db::tx(static function () use ($title, $ownerId, $isPublic, $position, $upload, $now, $hash): array {
-            if ($ownerId > 0) {
-                $limit = Settings::reactions()['personal_limit'];
-                $have  = (int)(Db::scalar('SELECT COUNT(*) FROM reactions WHERE owner_id = ?', [$ownerId]) ?? 0);
-                if ($have >= $limit) {
-                    return ['error' => 'Достигнут лимит личных реакций: ' . $limit . '.'];
-                }
-                $quotaError = self::quotaError($ownerId, (int)$upload['size']);
-                if ($quotaError !== null) return ['error' => $quotaError];
-            }
-            Db::run(
-                'INSERT INTO reactions(owner_id, title, ext, size, width, height, hash, is_public, is_visible, position, created_at, updated_at)
-                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)',
-                [$ownerId > 0 ? $ownerId : null, $title, $upload['ext'], $upload['size'],
-                 $upload['width'], $upload['height'], $hash, $isPublic ? 1 : 0, $position, $now, $now]
-            );
-            return ['id' => (int)Db::pdo()->lastInsertId()];
-        });
-        if (isset($res['error'])) return ['ok' => false, 'error' => (string)$res['error']];
-        $id = (int)$res['id'];
-
-        try {
-            Files::put(self::rel($id, $upload['ext'], $hash), $upload['raw']);
-        } catch (\Throwable $e) {
-            Db::run('DELETE FROM reactions WHERE id = ?', [$id]);
-            error_log('[Reaction] файл не записан: ' . $e->getMessage());
-            return ['ok' => false, 'error' => 'Не удалось сохранить файл реакции. Попробуйте ещё раз.'];
-        }
-
-        ContentVersion::bump();
-        return ['ok' => true, 'id' => $id];
-    }
-
-    /**
-     * Правка полей (title/is_public/is_visible/position) и опциональная замена
-     * файла. Новый файл пишется ДО транзакции, но в СВОЁ имя (в имени — хэш
-     * байтов), поэтому живой файл не перезаписывается никогда: при откате
-     * остаются прежние байты и прежняя строка, а новый файл убирается как
-     * сирота. Прежний порядок (перезапись {id}.{ext} до коммита) при откате
-     * оставлял новые байты со старой строкой — размер и картинка расходились
-     * навсегда, а старый адрес ?v= закреплял чужие байты в кэше на год.
-     * Повторная загрузка тех же байтов даёт то же имя: перезапись безвредна.
-     * Старый файл удаляется после коммита; темы, где реакция стоит, бампятся.
-     */
-    public static function update(int $id, array $fields, ?array $upload = null): array
-    {
-        $r = self::find($id);
-        if ($r === null) return ['ok' => false, 'error' => 'Реакция не найдена.'];
-
-        $oldRel = self::rel($id, $r['ext'], $r['hash']);
-        $newRel = $oldRel;
-        $hash = null;
-        if ($upload !== null) {
-            $hash = hash('sha256', (string)$upload['raw']);
-            $newRel = self::rel($id, $upload['ext'], $hash);
-            try {
-                Files::put($newRel, $upload['raw']);
-            } catch (\Throwable $e) {
-                error_log('[Reaction] файл не записан: ' . $e->getMessage());
-                return ['ok' => false, 'error' => 'Не удалось сохранить файл реакции. Попробуйте ещё раз.'];
-            }
-        }
-
-        $set = ['updated_at' => time()];
-        foreach (['title', 'position'] as $k) {
-            if (array_key_exists($k, $fields)) $set[$k] = $fields[$k];
-        }
-        foreach (['is_public', 'is_visible'] as $k) {
-            if (array_key_exists($k, $fields)) $set[$k] = !empty($fields[$k]) ? 1 : 0;
-        }
-        if ($upload !== null) {
-            $set['ext'] = $upload['ext'];
-            $set['size'] = $upload['size'];
-            $set['width'] = $upload['width'];
-            $set['height'] = $upload['height'];
-            $set['hash'] = $hash;
-        }
-
-        $topics = self::topicsUsing($id);
-        $ownerId = (int)$r['owner_id'];
-        $addBytes = $upload !== null ? (int)$upload['size'] : 0;
-        $error = null;
-        try {
-            $error = Db::tx(static function () use ($id, $set, $topics, $ownerId, $addBytes, $upload): ?string {
-                if ($upload !== null) {
-                    $quotaError = self::quotaError($ownerId, $addBytes, $id);
-                    if ($quotaError !== null) return $quotaError;
-                }
-                $parts = [];
-                $params = [];
-                foreach ($set as $col => $value) {
-                    $parts[] = $col . ' = ?';
-                    $params[] = $value;
-                }
-                $params[] = $id;
-                Db::run('UPDATE reactions SET ' . implode(', ', $parts) . ' WHERE id = ?', $params);
-                foreach ($topics as $t) self::bumpTopic($t);
-                ContentVersion::bump();
-                return null;
-            });
-        } catch (\Throwable $e) {
-            // Строка не обновилась, прежние байты целы: писали в новое имя.
-            // Новый файл убираем сразу — сиротой с живым id он ждал бы уборки.
-            if ($newRel !== $oldRel) {
-                try { Files::deleteFile($newRel); } catch (\Throwable $ignore) {}
-            }
-            error_log('[Reaction] правка не сохранена: ' . $e->getMessage());
-            return ['ok' => false, 'error' => 'Не удалось сохранить изменения реакции. Попробуйте ещё раз.'];
-        }
-
-        if ($error !== null) {
-            // Отказ правил (квота): строка не изменилась, новый файл — сирота.
-            if ($newRel !== $oldRel) {
-                try { Files::deleteFile($newRel); } catch (\Throwable $ignore) {}
-            }
-            return ['ok' => false, 'error' => $error];
-        }
-
-        if ($newRel !== $oldRel) {
-            // Правка закоммичена: сбой уборки старого файла — не ошибка запроса.
-            try {
-                Files::deleteFile($oldRel);
-            } catch (\Throwable $e) {
-                error_log('[Reaction] старый файл не удалён: ' . $e->getMessage());
-            }
-        }
-        return ['ok' => true];
-    }
-
-    /** Тумблер «показывать в доступных»: стоящие отметки не затрагивает. */
-    public static function setVisible(int $id, bool $visible): bool
-    {
-        $n = Db::run('UPDATE reactions SET is_visible = ?, updated_at = ? WHERE id = ?', [$visible ? 1 : 0, time(), $id]);
-        if ($n > 0) ContentVersion::bump();
-        return $n > 0;
-    }
-
-    /**
-     * Удаление реакции: отметки снимаются FK-каскадом в той же транзакции,
-     * затронутые темы бампятся; файл удаляется после коммита.
-     * @return array{ok: bool, removed: int}
-     */
-    public static function delete(int $id): array
-    {
-        $r = self::find($id);
-        if ($r === null) return ['ok' => false, 'removed' => 0];
-
-        $removed = self::usageCount($id);
-        $topics = self::topicsUsing($id);
-        Db::tx(static function () use ($id, $topics): void {
-            Db::run('DELETE FROM reactions WHERE id = ?', [$id]);
-            foreach ($topics as $t) self::bumpTopic($t);
-            ContentVersion::bump();
-        });
-        // Строка уже удалена: сбой файловой части не должен превращаться в 500
-        // (отметки сняты каскадом). Файл-сирота с мёртвым id уйдёт в gcFiles().
-        try {
-            Files::deleteFile(self::rel($id, $r['ext'], $r['hash']));
-        } catch (\Throwable $e) {
-            error_log('[Reaction] файл не удалён (уберёт gcFiles): ' . $e->getMessage());
-        }
-        return ['ok' => true, 'removed' => $removed];
-    }
-
-    /** @return int[] темы, где реакция стоит (для бампа версий). */
-    private static function topicsUsing(int $reactionId): array
+    public static function topicsUsing(int $reactionId): array
     {
         return array_map('intval', array_column(
             Db::rows('SELECT DISTINCT topic_id FROM post_reactions WHERE reaction_id = ?', [$reactionId]), 'topic_id'
@@ -553,11 +290,48 @@ final class Reaction
      * поэтому без этого бампа счётчики в карточках ленты раздела отставали бы
      * до TTL, тогда как на главной (ContentVersion) и в теме — обновлялись сразу.
      */
-    private static function bumpTopic(int $topicId): void
+    public static function bumpTopic(int $topicId): void
     {
         Db::bumpVersion('topic:' . $topicId);
         $sectionId = (int)(Db::scalar('SELECT section_id FROM topics WHERE id = ?', [$topicId]) ?? 0);
         if ($sectionId > 0) Db::bumpVersion('section:' . $sectionId);
+    }
+
+    // ---------- Запись каталога (ReactionCatalog) ----------
+
+    /**
+     * Создание реакции. $ownerId = 0 — глобальный каталог (в БД NULL).
+     * Лимит и квота личных проверяются под тем же BEGIN IMMEDIATE, что и вставка.
+     * @param array $upload результат validateUpload()
+     * @return array{ok: bool, error?: string, id?: int}
+     */
+    public static function create(string $title, int $ownerId, bool $isPublic, int $position, array $upload): array
+    {
+        return ReactionCatalog::create($title, $ownerId, $isPublic, $position, $upload);
+    }
+
+    /**
+     * Правка полей (title/is_public/is_visible/position) и опциональная замена
+     * файла. Новый файл пишется в своё имя, старый убирается после коммита.
+     */
+    public static function update(int $id, array $fields, ?array $upload = null): array
+    {
+        return ReactionCatalog::update($id, $fields, $upload);
+    }
+
+    /** Тумблер «показывать в доступных»: стоящие отметки не затрагивает. */
+    public static function setVisible(int $id, bool $visible): bool
+    {
+        return ReactionCatalog::setVisible($id, $visible);
+    }
+
+    /**
+     * Удаление реакции: отметки снимаются FK-каскадом, файл удаляется после коммита.
+     * @return array{ok: bool, removed: int}
+     */
+    public static function delete(int $id): array
+    {
+        return ReactionCatalog::delete($id);
     }
 
     // ---------- Отметки ----------
@@ -852,264 +626,28 @@ final class Reaction
 
     // ---------- Уборка файлов-сирот ----------
 
+    // ---------- Файлы (ReactionFiles) ----------
+
     /**
-     * Уборка файловой части реакций. Вызывается cron-группой «dedup»,
-     * а не веб-запросом. Два правила:
-     *  - id мёртв (аккаунт удалён, личные реакции ушли FK-каскадом) — файл
-     *    сирота, снимаем сразу;
-     *  - id жив — храним только файл текущей версии строки (ext + хэш).
-     *    Прочие файлы того же id — мусор после смены картинки: раньше они
-     *    оставались навсегда, потому что уборка судила по одной живости id.
-     * Сирот убираем сразу, а вот файлы ЖИВОГО id — только если они не свежие
-     * (GC_GRACE_SEC): их прямо сейчас может писать параллельная правка.
-     * Запрос живости идёт пачками по 500 — не упереться в лимит переменных
-     * SQLite. Сайдкаров .lock рядом с картинками нет: замки реакций из пула.
+     * Проверка файла реакции: размер в КБ, whitelist форматов, реальный тип
+     * изображения, размеры в пикселях (без ресайза), потолок пикселей до
+     * декодирования, лосслессный стриппинг метаданных.
+     *
+     * @param array $file элемент $_FILES
+     * @param array $s    Settings::reactions()
+     * @return array{ok: bool, error?: string, raw?: string, ext?: string, width?: int, height?: int, size?: int}
+     */
+    public static function validateUpload(array $file, array $s): array
+    {
+        return ReactionFiles::validateUpload($file, $s);
+    }
+
+    /**
+     * Уборка файловой части реакций (cron-группа «dedup»): сироты мёртвых id
+     * и устаревшие версии живых, со грейсом против гонки с записью.
      */
     public static function gcFiles(): int
     {
-        $dir = STORAGE_PATH . '/reactions';
-        if (!is_dir($dir)) return 0;
-        $byId = [];
-        foreach (@scandir($dir) ?: [] as $name) {
-            if (preg_match('/^(\d+)(?:-[0-9a-f]{16})?\.(png|jpg|jpeg|webp|gif)$/', $name, $m) === 1) {
-                $byId[(int)$m[1]][] = 'reactions/' . $name;
-            }
-        }
-        if ($byId === []) return 0;
-        $alive = [];
-        foreach (array_chunk(array_keys($byId), 500) as $chunk) {
-            $in = implode(',', array_fill(0, count($chunk), '?'));
-            foreach (Db::rows('SELECT id, ext, hash FROM reactions WHERE id IN (' . $in . ')', $chunk) as $r) {
-                $alive[(int)$r['id']] = self::rel((int)$r['id'], (string)$r['ext'], (string)$r['hash']);
-            }
-        }
-        $grace = time() - self::GC_GRACE_SEC;
-        $removed = 0;
-        foreach ($byId as $id => $rels) {
-            $current = $alive[$id] ?? null;
-            foreach ($rels as $rel) {
-                if ($current === null) {
-                    // Мёртвый id — сирота, убираем сразу: живой строки у файла
-                    // нет и появиться она уже не может (id не переиспользуется).
-                    if (Files::deleteFile($rel)) $removed++;
-                    continue;
-                }
-                if ($rel === $current) continue;
-                // Файл живого id другой версии: мусор после смены картинки,
-                // но только если он не свежий — сейчас его может писать
-                // параллельная правка, у неё mtime всегда новый.
-                clearstatcache(true, STORAGE_PATH . '/' . $rel);
-                $mtime = @filemtime(STORAGE_PATH . '/' . $rel);
-                if ($mtime !== false && $mtime > $grace) continue;
-                if (Files::deleteFile($rel)) $removed++;
-            }
-        }
-        return $removed;
-    }
-
-    // ---------- Стриппинг метаданных (копия Attachment, один в один) ----------
-
-    /**
-     * Лосслессное стирание метаданных изображения. При любой неоднозначности
-     * разбора возвращается оригинал (fail-safe) — пиксели не страдают никогда.
-     */
-    private static function stripImageMetadata(string $raw, string $ext): string
-    {
-        return match ($ext) {
-            'jpg', 'jpeg' => self::jpegStripMetadata($raw),
-            'png'         => self::pngStripMetadata($raw),
-            'gif'         => self::gifScan($raw, true)[0],
-            'webp'        => self::webpScan($raw, true)[0],
-            default       => $raw,
-        };
-    }
-
-    /**
-     * JPEG: вырезает APP1(Exif/XMP), APP13(IPTC/Photoshop) и COM до SOS.
-     * APP0(JFIF), APP2(ICC), APP14(Adobe) и прочие сегменты сохраняются;
-     * энтропийные данные после SOS не трогаются.
-     */
-    private static function jpegStripMetadata(string $raw): string
-    {
-        $n = strlen($raw);
-        if ($n < 4 || substr($raw, 0, 2) !== "\xFF\xD8") return $raw;
-
-        $out = "\xFF\xD8";
-        $i = 2;
-        while ($i + 2 <= $n) {
-            if ($raw[$i] !== "\xFF") return $raw;
-            $j = $i + 1;
-            while ($j < $n && $raw[$j] === "\xFF") $j++;
-            if ($j >= $n) return $raw;
-            $marker = ord($raw[$j]);
-            $i = $j + 1;
-
-            if ($marker === 0xDA || $marker === 0xD9) {
-                return $out . substr($raw, $j - 1);
-            }
-            if ($marker === 0x01 || ($marker >= 0xD0 && $marker <= 0xD7)) {
-                $out .= "\xFF" . chr($marker);
-                continue;
-            }
-            if ($i + 2 > $n) return $raw;
-            $len = (ord($raw[$i]) << 8) | ord($raw[$i + 1]);
-            if ($len < 2 || $i + $len > $n) return $raw;
-            $payload = substr($raw, $i + 2, $len - 2);
-
-            $drop = ($marker === 0xFE) || ($marker === 0xED);
-            if (!$drop && $marker === 0xE1) {
-                $drop = str_starts_with($payload, "Exif\x00\x00")
-                    || str_starts_with($payload, "http://ns.adobe.com/xap/1.0/\x00")
-                    || str_starts_with($payload, "http://ns.adobe.com/xmp/extension/\x00");
-            }
-            if (!$drop) $out .= substr($raw, $i - 2, $len + 2);
-            $i += $len;
-        }
-        return $raw;
-    }
-
-    private static function pngStripMetadata(string $raw): string
-    {
-        $n = strlen($raw);
-        if ($n < 8 || substr($raw, 0, 8) !== "\x89PNG\r\n\x1a\n") return $raw;
-        $drop = ['tEXt' => true, 'iTXt' => true, 'zTXt' => true, 'eXIf' => true, 'tIME' => true];
-        $out = substr($raw, 0, 8);
-        $i = 8;
-        while ($i + 12 <= $n) {
-            $len = unpack('N', substr($raw, $i, 4))[1];
-            $type = substr($raw, $i + 4, 4);
-            $total = 12 + $len;
-            if ($i + $total > $n) return $raw;
-            if (!isset($drop[$type])) $out .= substr($raw, $i, $total);
-            $i += $total;
-            if ($type === 'IEND') return $i === $n ? $out : $raw;
-        }
-        return $raw;
-    }
-
-    /**
-     * Обход блоков GIF: считает кадры и (при $strip) вырезает comment-расширения
-     * и XMP-расширение приложения. NETSCAPE2.0 (цикл анимации) сохраняется.
-     * @return array{0:string,1:int} [байты, число кадров]
-     */
-    private static function gifScan(string $raw, bool $strip): array
-    {
-        $n = strlen($raw);
-        $sig = substr($raw, 0, 6);
-        if ($n < 13 || ($sig !== 'GIF87a' && $sig !== 'GIF89a')) return [$raw, 0];
-
-        $out = substr($raw, 0, 13);
-        $i = 13;
-        $flags = ord($raw[10]);
-        if ($flags & 0x80) {
-            $gct = 3 * (1 << (($flags & 0x07) + 1));
-            if ($i + $gct > $n) return [$raw, 0];
-            $out .= substr($raw, $i, $gct);
-            $i += $gct;
-        }
-
-        $frames = 0;
-        while ($i < $n) {
-            $b = ord($raw[$i]);
-            if ($b === 0x3B) {
-                return [$out . substr($raw, $i), $frames];
-            }
-            if ($b === 0x21) {
-                if ($i + 2 > $n) return [$raw, 0];
-                $label = ord($raw[$i + 1]);
-                $start = $i;
-                $i += 2;
-                while ($i < $n) {
-                    $len = ord($raw[$i]);
-                    $i++;
-                    if ($len === 0) break;
-                    if ($i + $len > $n) return [$raw, 0];
-                    $i += $len;
-                }
-                $drop = false;
-                if ($strip) {
-                    if ($label === 0xFE) $drop = true;
-                    elseif ($label === 0xFF && $start + 14 <= $n && substr($raw, $start + 3, 8) === 'XMP Data') $drop = true;
-                }
-                if (!$drop) $out .= substr($raw, $start, $i - $start);
-                continue;
-            }
-            if ($b === 0x2C) {
-                $frames++;
-                if ($i + 10 > $n) return [$raw, 0];
-                $out .= substr($raw, $i, 10);
-                $lf = ord($raw[$i + 9]);
-                $i += 10;
-                if ($lf & 0x80) {
-                    $lct = 3 * (1 << (($lf & 0x07) + 1));
-                    if ($i + $lct > $n) return [$raw, 0];
-                    $out .= substr($raw, $i, $lct);
-                    $i += $lct;
-                }
-                if ($i >= $n) return [$raw, 0];
-                $out .= $raw[$i];
-                $i++;
-                while ($i < $n) {
-                    $len = ord($raw[$i]);
-                    $out .= $raw[$i];
-                    $i++;
-                    if ($len === 0) break;
-                    if ($i + $len > $n) return [$raw, 0];
-                    $out .= substr($raw, $i, $len);
-                    $i += $len;
-                }
-                continue;
-            }
-            return [$raw, 0];
-        }
-        return [$raw, 0];
-    }
-
-    /**
-     * WebP (RIFF): считает анимацию (VP8X ANIM) и при $strip вырезает чанки
-     * EXIF/XMP, сбрасывая их флаги в VP8X и пересчитывая размер RIFF.
-     * @return array{0:string,1:bool} [байты, анимированный]
-     */
-    private static function webpScan(string $raw, bool $strip): array
-    {
-        $n = strlen($raw);
-        if ($n < 12 || substr($raw, 0, 4) !== 'RIFF' || substr($raw, 8, 4) !== 'WEBP') return [$raw, false];
-        $riffSize = unpack('V', substr($raw, 4, 4))[1];
-        $end = 8 + $riffSize;
-        if ($end > $n) return [$raw, false];
-
-        $animated = false;
-        $changed = false;
-        $chunks = [];
-        $i = 12;
-        while ($i + 8 <= $end) {
-            $fourcc = substr($raw, $i, 4);
-            $size = unpack('V', substr($raw, $i + 4, 4))[1];
-            $padded = $size + ($size & 1);
-            if ($i + 8 + $padded > $end) return [$raw, false];
-            $payload = substr($raw, $i + 8, $size);
-
-            if ($fourcc === 'VP8X' && $size >= 10) {
-                $flags = ord($payload[0]);
-                if ($flags & 0x02) $animated = true;
-                if ($strip) {
-                    $newFlags = $flags & ~0x08 & ~0x04;
-                    if ($newFlags !== $flags) {
-                        $payload[0] = chr($newFlags);
-                        $changed = true;
-                    }
-                }
-            }
-            if ($strip && ($fourcc === 'EXIF' || $fourcc === 'XMP ')) {
-                $changed = true;
-            } else {
-                $chunks[] = $fourcc . pack('V', $size) . $payload . str_repeat("\x00", $size & 1);
-            }
-            $i += 8 + $padded;
-        }
-        if ($i !== $end) return [$raw, false];
-        if (!$strip || !$changed) return [$raw, $animated];
-        $body = 'WEBP' . implode('', $chunks);
-        return ['RIFF' . pack('V', strlen($body)) . $body, $animated];
+        return ReactionFiles::gcFiles();
     }
 }
