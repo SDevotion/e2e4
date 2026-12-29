@@ -17,15 +17,16 @@ use App\Models\Settings;
  * Реакции: тумблер под сообщением (JSON для fetch, flash+редирект без JS),
  * раздача картинок из закрытого storage и страницы личных реакций.
  *
- * Иконка реакции (в т.ч. приватной) видна всем; приватность ограничивает
- * ИСПОЛЬЗОВАНИЕ (поставить может только автор), а не показ картинки.
+ * Иконка реакции видна всем, включая приватную: приватность закрывает не
+ * картинку, а доступность — чужая приватная не показывается в пикере и
+ * поставить её нельзя. Стоящие отметки рисуются обычной иконкой, без подмены.
  * Скрытая (is_visible=0) продолжает отдаваться — стоящие отметки не должны
  * превращаться в битые img. Доступность для постановки проверяет только сервер.
  *
  * v6.5 (perf): раздача картинки может делегироваться веб-серверу — теми же
  * константами, что и вложения (APP_XACCEL_PREFIX / APP_XSENDFILE, выключены
  * по умолчанию). Проверки доступности и сильный ETag по содержимому остаются
- * в PHP (иконки малы, чтение для sha1 дешёвое); байты шлёт сервер — воркер
+ * в PHP (хэш байтов лежит в строке reactions, читать файл не нужно); байты шлёт сервер — воркер
  * свободен на всё время отдачи, Range/докачку обрабатывает сервер. Тот же
  * internal-location storage покрывает и reactions/, и attachments/files/.
  */
@@ -46,9 +47,16 @@ final class ReactionController extends Controller
         if (!$s['enabled']) $this->fail(['Реакции отключены администратором.'], $returnTo);
         $this->throttle('reaction.toggle', 120, 300, $returnTo, (string)Auth::id());
 
-        $reactionId = (int)Request::input('reaction_id', '0');
+        $reactionId = (int)Request::post('reaction_id', '0');
         if ($reactionId <= 0) $this->fail(['Реакция не найдена.'], $returnTo);
         $userId = Auth::id();
+        // Желаемое состояние от клиента: повтор запроса (сетевой ретрай,
+        // «повторить отправку» браузером) не инвертирует применённое действие.
+        $desired = match (Request::post('desired')) {
+            'on'    => true,
+            'off'   => false,
+            default => null,
+        };
 
         // Правила постановки проверяются ВНУТРИ транзакции тумблера: снаружи
         // между проверкой и записью отметку может снять параллельный запрос, и
@@ -75,20 +83,30 @@ final class ReactionController extends Controller
             return null;
         };
 
-        $result = Reaction::toggle($topicId, $postId, $userId, $reactionId, $guard);
+        $result = Reaction::toggle($topicId, $postId, $userId, $reactionId, $guard, $desired);
         if (is_string($result)) $this->fail([$result], $returnTo);
         if ($result === null) $this->fail(['Сообщение или реакция больше не существует.'], $returnTo);
 
         if (Request::wantsJson()) {
-            $this->json(['ok' => true, 'items' => Reaction::itemsFresh($topicId, $postId)]);
+            // Отдаём и id доступных реакций: пока страница открыта, реакцию
+            // могли скрыть, удалить или сделать приватной — клиент уберёт из
+            // пикера пункты, которых больше нет. Только id, а не полный список
+            // с адресами и подписями: гонять его на каждый клик незачем.
+            $this->json([
+                'ok'         => true,
+                'items'      => Reaction::itemsFresh($topicId, $postId),
+                'picker_ids' => array_column(Reaction::availableFor($userId), 'id'),
+            ]);
         }
         redirect($returnTo);
     }
 
     private function returnTo(int $topicId, int $postId): string
     {
-        $return = Request::input('return_to', '/topic/' . $topicId);
-        if (preg_match('~^/topic/\d+(\?page=\d+)?(#post-\d+)?$~', $return) !== 1) {
+        $return = Request::post('return_to', '/topic/' . $topicId);
+        // Возврат — только в СВОЮ тему: адрес приходит от клиента, и чужой id
+        // уводил бы пользователя на другую тему после реакции.
+        if (preg_match('~^/topic/(\d+)(\?page=\d+)?(#post-\d+)?$~', $return, $m) !== 1 || (int)$m[1] !== $topicId) {
             $return = topic_url($topicId, 1, 'post-' . $postId);
         }
         return $return;
@@ -116,39 +134,54 @@ final class ReactionController extends Controller
         // Иконка видна всем (в т.ч. приватная): приватность ограничивает
         // использование (usableBy), а не показ картинки.
 
-        $rel = Reaction::rel($r['id'], $r['ext']);
-        $raw = Files::get($rel);
-        if ($raw === null) $this->abort(404, 'Файл реакции отсутствует.');
-
-        $len  = strlen($raw);
-        // Хэш содержимого в ETag: замена файла в ту же секунду с тем же размером
-        // иначе дала бы прежний ETag, и браузер оставил бы старые байты по 304.
-        $etag = '"r-' . $r['id'] . '-' . $r['updated_at'] . '-' . $len . '-' . substr(sha1($raw), 0, 16) . '"';
+        $rel = Reaction::rel($r['id'], $r['ext'], $r['hash']);
+        // Хэш байтов известен из строки: ETag, 304 и делегирование веб-серверу
+        // обходятся без чтения файла. Пустой хэш (строка без колонки hash) —
+        // считаем по содержимому, как раньше.
+        $version = Reaction::version($r);
+        $raw = null;
+        if ($version === '') {
+            $raw = Files::get($rel);
+            if ($raw === null) $this->abort(404, 'Файл реакции отсутствует.');
+            $version = substr(sha1($raw), 0, 16);
+        }
+        $etag = '"r-' . $r['id'] . '-' . $version . '"';
+        // Долгий кэш — только для адреса с текущей версией: файл этой версии
+        // неизменяем (в имени хэш байтов), подменить байты под ним нельзя.
+        // Без версии или с устаревшей — коротко и с обязательной проверкой:
+        // отдаём текущую картинку, а не ту, которую просит старый адрес.
+        $cache = (string)($_GET['v'] ?? '') === $version
+            ? 'private, max-age=31536000, immutable'
+            : 'private, max-age=60, must-revalidate';
         $inm  = trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''));
         if ($inm !== '' && $inm === $etag) {
             http_response_code(304);
             if (!headers_sent()) {
                 header('ETag: ' . $etag);
-                header('Cache-Control: private, max-age=86400');
+                header('Cache-Control: ' . $cache);
             }
             return;
         }
 
         // Делегирование раздачи веб-серверу (выключено по умолчанию, как у
-        // вложений). ETag/304 выше уже посчитаны PHP по содержимому; байты шлёт
+        // вложений). ETag/304 выше уже посчитаны PHP по хэшу из строки; байты шлёт
         // сервер — FPM-воркер свободен на всё время отдачи. Content-Length не
         // задаём: его выставит сервер по реальному файлу. Путь — из Reaction::rel
-        // (id + ext из БД), не из ввода клиента; существование подтверждено
-        // Files::get выше (404 до делегирования).
+        // (id + ext + хэш из БД), не из ввода клиента; существование проверено
+        // ниже по is_file (404 до делегирования).
         $accel = defined('APP_XACCEL_PREFIX') ? rtrim((string)APP_XACCEL_PREFIX, '/') : '';
         $sendfile = defined('APP_XSENDFILE') && (bool)APP_XSENDFILE;
         if ($accel !== '' || $sendfile) {
+            // Существование подтверждаем без чтения байтов: их шлёт сервер.
+            $abs = Files::path($rel);
+            clearstatcache(true, $abs);
+            if (!is_file($abs)) $this->abort(404, 'Файл реакции отсутствует.');
             if (!headers_sent()) {
                 header('Content-Type: ' . Reaction::mime($r));
                 header('X-Content-Type-Options: nosniff');
                 header('Content-Disposition: inline');
                 header('ETag: ' . $etag);
-                header('Cache-Control: private, max-age=86400');
+                header('Cache-Control: ' . $cache);
                 header($accel !== ''
                     ? 'X-Accel-Redirect: ' . $accel . '/' . ltrim($rel, '/')
                     : 'X-Sendfile: ' . STORAGE_PATH . '/' . $rel);
@@ -156,13 +189,18 @@ final class ReactionController extends Controller
             return;
         }
 
+        // Байты нужны только здесь: 304 и делегирование обошлись без чтения.
+        if ($raw === null) {
+            $raw = Files::get($rel);
+            if ($raw === null) $this->abort(404, 'Файл реакции отсутствует.');
+        }
         if (!headers_sent()) {
             header('Content-Type: ' . Reaction::mime($r));
             header('X-Content-Type-Options: nosniff');
             header('Content-Disposition: inline');
             header('ETag: ' . $etag);
-            header('Content-Length: ' . $len);
-            header('Cache-Control: private, max-age=86400');
+            header('Content-Length: ' . strlen($raw));
+            header('Cache-Control: ' . $cache);
         }
         echo $raw;
     }
@@ -209,7 +247,7 @@ final class ReactionController extends Controller
         $this->throttle('reaction.create', 10, 300, '/reactions/new', (string)Auth::id());
 
         [$title, $errors] = $this->titleInput();
-        $isPublic = Request::input('is_public') === '1';
+        $isPublic = Request::post('is_public') === '1';
 
         if (count(Reaction::personalFor(Auth::id())) >= $s['personal_limit']) {
             $errors[] = 'Достигнут лимит личных реакций: ' . $s['personal_limit'] . '.';
@@ -249,9 +287,12 @@ final class ReactionController extends Controller
     {
         $s = $this->requirePersonal();
         $r = $this->ownReaction((int)$id);
+        // Замена файла не лимитировалась вовсе: создание ограничено, а правка
+        // позволяла бесконечно перезаписывать байты (I/O и гонки с чтением).
+        $this->throttle('reaction.update', 20, 300, '/reactions/' . $r['id'] . '/edit', (string)Auth::id());
 
         [$title, $errors] = $this->titleInput();
-        $fields = ['title' => $title, 'is_public' => Request::input('is_public') === '1'];
+        $fields = ['title' => $title, 'is_public' => Request::post('is_public') === '1'];
 
         $upload = null;
         $file = $_FILES['file'] ?? null;
@@ -280,6 +321,10 @@ final class ReactionController extends Controller
         $this->requirePersonal();
         $r = $this->ownReaction((int)$id);
         $result = Reaction::delete($r['id']);
+        if (empty($result['ok'])) {
+            Session::flash('error', 'Реакция не найдена — возможно, она уже удалена.');
+            redirect('/reactions');
+        }
         Session::flash('success', 'Реакция удалена' . ($result['removed'] > 0 ? ' (снято отметок: ' . $result['removed'] . ')' : '') . '.');
         redirect('/reactions');
     }
@@ -295,12 +340,11 @@ final class ReactionController extends Controller
     /** @return array{0:string,1:string[]} */
     private function titleInput(): array
     {
-        $title = trim(Request::text('title'));
+        $title = trim(Request::postText('title'));
         $errors = [];
         if (Request::invalidText() !== []) $errors[] = self::ENCODING_ERROR;
-        if (mb_strlen($title) < Reaction::TITLE_MIN || mb_strlen($title) > Reaction::TITLE_MAX) {
-            $errors[] = 'Название: от ' . Reaction::TITLE_MIN . ' до ' . Reaction::TITLE_MAX . ' символов.';
-        }
+        $titleError = Reaction::titleError($title);
+        if ($titleError !== null) $errors[] = $titleError;
         return [$title, $errors];
     }
 }
