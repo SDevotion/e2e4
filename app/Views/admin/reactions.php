@@ -15,6 +15,8 @@ $maxKb     = (int)old('max_file_kb', (string)$settings['max_file_kb']);
 $maxW      = (int)old('max_width', (string)$settings['max_width']);
 $maxH      = (int)old('max_height', (string)$settings['max_height']);
 $personal  = (int)old('personal_limit', (string)$settings['personal_limit']);
+$perPost   = (int)old('max_per_post', (string)$settings['max_per_post']);
+$quotaKb   = (int)old('personal_quota_kb', (string)$settings['personal_quota_kb']);
 $formats   = $hasOld ? array_filter(explode(', ', old('formats'))) : $settings['formats'];
 $hasOldNew = old('form') === 'reaction_new';
 $inputCls  = 'w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text-xs/5 text-black/75 inset-shadow-sm shadow-zinc-200/60 focus:border-violet-400 focus:outline-2 focus:outline-violet-200 focus:bg-white';
@@ -83,6 +85,18 @@ $inputCls  = 'w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text
             <small class="text-xs/5 text-black/50">0 — создание личных реакций недоступно даже с правом. Уменьшение лимита не удаляет уже созданные реакции.</small>
         </div>
 
+        <div class="flex flex-col p-4 border-b border-zinc-200 gap-2">
+            <label class="text-xs/5 text-black/75 font-medium" for="max_per_post">Реакций на одно сообщение от одного пользователя</label>
+            <input class="<?= $inputCls ?>" id="max_per_post" type="number" name="max_per_post" value="<?= $perPost ?>" min="<?= (int)\App\Models\Settings::REACT_PER_POST_MIN ?>" max="<?= (int)\App\Models\Settings::REACT_PER_POST_MAX ?>" required>
+            <small class="text-xs/5 text-black/50">0 — без лимита. Снять свою отметку можно всегда, лимит касается только постановки новой.</small>
+        </div>
+
+        <div class="flex flex-col p-4 border-b border-zinc-200 gap-2">
+            <label class="text-xs/5 text-black/75 font-medium" for="personal_quota_kb">Квота диска на пользователя для личных реакций, КБ</label>
+            <input class="<?= $inputCls ?>" id="personal_quota_kb" type="number" name="personal_quota_kb" value="<?= $quotaKb ?>" min="<?= (int)\App\Models\Settings::REACT_QUOTA_MIN ?>" max="<?= (int)\App\Models\Settings::REACT_QUOTA_MAX ?>" required>
+            <small class="text-xs/5 text-black/50">0 — без лимита. Считается сумма размеров личных реакций; при превышении загрузка и замена отклоняются. Без квоты предел равен «количество × размер файла».</small>
+        </div>
+
         <div class="flex items-center gap-2 p-4">
             <button class="flex items-center gap-2 rounded-full bg-yellow-400 text-xs/5 px-4 py-2 font-medium text-black/75 cursor-pointer hover:bg-yellow-500" type="submit">Сохранить</button>
         </div>
@@ -113,9 +127,19 @@ $inputCls  = 'w-full bg-zinc-50 border border-zinc-200 rounded-md px-2 h-10 text
         <p class="p-4 text-xs/5 text-black/50">Каталог пуст — загрузите первую реакцию.</p>
     <?php else: ?>
         <table class="admin-table">
+            <thead>
+                <tr>
+                    <th scope="col">Иконка</th>
+                    <th scope="col">Название</th>
+                    <th scope="col">Файл</th>
+                    <th scope="col">Использование</th>
+                    <th scope="col">Показ в списке</th>
+                    <th scope="col">Действия</th>
+                </tr>
+            </thead>
             <?php foreach ($catalog as $r): ?>
                 <tr>
-                    <td><img src="<?= e(\App\Models\Reaction::url($r['id'])) ?>" alt="<?= e($r['title']) ?>" width="24" height="24" loading="lazy"></td>
+                    <td><img src="<?= e(\App\Models\Reaction::url($r['id'], \App\Models\Reaction::version($r))) ?>" alt="<?= e($r['title']) ?>" width="24" height="24" loading="lazy"></td>
                     <td><?= e($r['title']) ?></td>
                     <td><?= e($r['ext']) ?> · <?= (int)$r['width'] ?>×<?= (int)$r['height'] ?> · <?= (int)ceil($r['size'] / 1024) ?> КБ</td>
                     <td>использований: <?= (int)($usage[$r['id']] ?? 0) ?></td>

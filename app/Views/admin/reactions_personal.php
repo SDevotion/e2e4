@@ -15,9 +15,19 @@
         <p class="p-4 text-xs/5 text-black/50">Личных реакций пока нет.</p>
     <?php else: ?>
         <table class="admin-table">
+            <thead>
+                <tr>
+                    <th scope="col">Иконка</th>
+                    <th scope="col">Название</th>
+                    <th scope="col">Автор</th>
+                    <th scope="col">Доступ</th>
+                    <th scope="col">Показ в списке</th>
+                    <th scope="col">Действия</th>
+                </tr>
+            </thead>
             <?php foreach ($rows as $r): ?>
                 <tr>
-                    <td><img src="<?= e(\App\Models\Reaction::url($r['id'])) ?>" alt="<?= e($r['title']) ?>" width="24" height="24" loading="lazy"></td>
+                    <td><img src="<?= e(\App\Models\Reaction::url($r['id'], \App\Models\Reaction::version($r))) ?>" alt="<?= e($r['title']) ?>" width="24" height="24" loading="lazy"></td>
                     <td><?= e($r['title']) ?></td>
                     <td><a class="text-yellow-600 hover:underline" href="<?= url('/user/' . (int)$r['owner_id']) ?>"><?= e($r['username'] !== '' ? $r['username'] : '—') ?></a></td>
                     <td><?= !empty($r['is_public']) ? 'публичная' : 'приватная' ?></td>
