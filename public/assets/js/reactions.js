@@ -57,6 +57,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     i.type = 'hidden'; i.name = name; i.value = value; form.appendChild(i);
                 };
                 hidden('_token', token); hidden('reaction_id', String(item.id)); hidden('return_to', returnTo);
+                hidden('desired', item.mine ? 'off' : 'on');
                 const btn = document.createElement('button');
                 btn.type = 'submit';
                 btn.className = 'reaction-chip' + (item.mine ? ' is-mine' : '');
@@ -69,6 +70,22 @@ document.addEventListener('DOMContentLoaded', () => {
                 btn.appendChild(img); btn.appendChild(count);
                 form.appendChild(btn); chips.appendChild(form);
             });
+        };
+
+        // Пикер чистится по свежему списку id: пока страница была открыта,
+        // реакцию могли скрыть, удалить или сделать приватной. Разметку пунктов
+        // не пересобираем — её уже отрисовал сервер, лишние только убираем.
+        const prunePicker = (ids) => {
+            if (!picker) return;
+            const keep = new Set(ids.map(String));
+            let left = 0;
+            picker.querySelectorAll('form[data-reaction-form]').forEach((form) => {
+                const input = form.querySelector('input[name="reaction_id"]');
+                if (input && keep.has(input.value)) { left++; return; }
+                form.remove();
+            });
+            // Пустой пикер прячем — как это делает партиал при первом рендере.
+            picker.hidden = left === 0;
         };
 
         const refreshToken = async () => {
@@ -84,18 +101,33 @@ document.addEventListener('DOMContentLoaded', () => {
             } catch (e) { return false; }
         };
 
-        // Поля формы-тумблера те же, что в партиале: _token, reaction_id, return_to.
-        const payload = (reactionId) => {
+        // Желаемое состояние считается в момент ОТПРАВКИ по текущему DOM: после
+        // ответа чипы перерисованы, поэтому второй клик по чипу снимает отметку.
+        const desiredFor = (reactionId) => {
+            const forms = chips.querySelectorAll('form[data-reaction-form]');
+            for (let i = 0; i < forms.length; i++) {
+                const input = forms[i].querySelector('input[name="reaction_id"]');
+                if (input && input.value === String(reactionId)) {
+                    const btn = forms[i].querySelector('button[aria-pressed]');
+                    return btn && btn.getAttribute('aria-pressed') === 'true' ? 'off' : 'on';
+                }
+            }
+            return 'on';
+        };
+
+        // Поля формы-тумблера те же, что в партиале: _token, reaction_id, return_to, desired.
+        const payload = (reactionId, desired) => {
             const fd = new FormData();
             fd.append('_token', token);
             fd.append('reaction_id', String(reactionId));
             fd.append('return_to', returnTo);
+            fd.append('desired', desired);
             return fd;
         };
 
         // Резервный путь: обычный POST формы (flash + редирект). Форма собирается
         // заново — исходная к этому моменту может быть уже отсоединена render().
-        const nativeSubmit = (reactionId) => {
+        const nativeSubmit = (reactionId, desired) => {
             const f = document.createElement('form');
             f.method = 'post'; f.action = action;
             const add = (name, value) => {
@@ -103,26 +135,39 @@ document.addEventListener('DOMContentLoaded', () => {
                 i.type = 'hidden'; i.name = name; i.value = value; f.appendChild(i);
             };
             add('_token', token); add('reaction_id', String(reactionId)); add('return_to', returnTo);
+            // desired обязателен: если первый запрос дошёл до сервера, а ответ
+            // потерялся, повтор с тем же desired не инвертирует результат.
+            add('desired', desired);
             document.body.appendChild(f);
             f.submit();
         };
 
         const handle = async (reactionId) => {
-            const send = () => fetch(action, {method: 'POST', body: payload(reactionId), credentials: 'same-origin', headers: {'X-Requested-With': 'XMLHttpRequest'}});
+            const desired = desiredFor(reactionId);
+            const send = () => fetch(action, {method: 'POST', body: payload(reactionId, desired), credentials: 'same-origin', headers: {'X-Requested-With': 'XMLHttpRequest'}});
             try {
                 let response = await send();
                 if (response.status === 419 && await refreshToken()) response = await send();
                 const data = await response.json().catch(() => null);
                 if (data && data.ok && Array.isArray(data.items)) {
                     render(data.items);
+                    if (Array.isArray(data.picker_ids)) prunePicker(data.picker_ids);
                     if (picker) picker.open = false;
                 } else if (data && data.ok === false && Array.isArray(data.errors)) {
                     hint(String(data.errors[0] || 'Не удалось выполнить действие.'));
                     if (picker) picker.open = false;
+                } else if (data && data.redirect) {
+                    // Гейт смены пароля и подобные ответы: ведём пользователя
+                    // туда, куда сказал сервер, а не повторяем POST вслепую.
+                    window.location.href = String(data.redirect);
+                } else if (data && data.error) {
+                    hint(String(data.error));
                 } else {
-                    nativeSubmit(reactionId);
+                    // Ответ не разобран (страница ошибки, прокси): повторный POST
+                    // ничего не выяснит, а тумблер мог уже примениться.
+                    hint('Не удалось выполнить действие. Обновите страницу и попробуйте снова.');
                 }
-            } catch (e) { nativeSubmit(reactionId); }
+            } catch (e) { nativeSubmit(reactionId, desired); }
         };
 
         box.addEventListener('submit', (event) => {
