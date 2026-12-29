@@ -36,9 +36,16 @@ use App\Models\Settings;
  * сервер: FPM-воркер свободен на всё время скачивания, Range/докачку (включая
  * мультидиапазоны) обрабатывает сервер. Без делегирования тело отдаётся
  * потоком (fread), поддержан одиночный Range (206) — прежний путь.
+ *
+ * Механика ответа (304, делегирование, Range, поток) общая с реакциями и живёт
+ * в App\Controllers\FileResponse; здесь остаются политики вложений: контуры
+ * доступа, формула ETag, суточный приватный кэш и имя файла в заголовке.
  */
 final class AttachmentController extends Controller
 {
+    /** Приватный кэш раздачи: сутки, с проверкой по ETag/дате. */
+    private const CACHE = 'private, max-age=86400';
+
     public function upload(): void
     {
         $this->requirePermission('attachment.upload');
@@ -146,105 +153,62 @@ final class AttachmentController extends Controller
         clearstatcache(true, $path);
         if (!is_file($path)) $this->abort(404, 'Файл вложения отсутствует.');
 
-        $isImage = !empty($a['is_image']);
         $len = (int)@filesize($path);
         $etag = '"att-' . $id . '-' . $len . '-' . ($useThumb ? 't' : 'f') . '"';
         $lastModified = (int)($a['created_at'] ?? 0);
-
-        $inm = trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''));
-        $ims = (int)strtotime((string)($_SERVER['HTTP_IF_MODIFIED_SINCE'] ?? ''));
-        $notModified = ($inm !== '' && $inm === $etag)
-            || ($inm === '' && $lastModified > 0 && $ims > 0 && $ims >= $lastModified);
-        if ($notModified) {
-            http_response_code(304);
-            if (!headers_sent()) {
-                header('ETag: ' . $etag);
-                header('Cache-Control: private, max-age=86400');
-            }
-            return;
-        }
+        if (FileResponse::notModified($etag, self::CACHE, $lastModified)) return;
 
         // Делегирование раздачи веб-серверу (выключено по умолчанию). 304 выше
         // уже обработан PHP; Range/416 берёт на себя сервер. Content-Length и
         // Accept-Ranges не задаём — их выставит сервер по реальному файлу.
         // Путь — из filePath() (хэш-валидированный блоб), не из ввода клиента.
-        $accel = defined('APP_XACCEL_PREFIX') ? rtrim((string)APP_XACCEL_PREFIX, '/') : '';
-        $sendfile = defined('APP_XSENDFILE') && (bool)APP_XSENDFILE;
-        if ($accel !== '' || $sendfile) {
+        $delegate = FileResponse::delegation($rel, $path);
+        if ($delegate !== null) {
             if (!headers_sent()) {
-                $this->fileHeaders($a, $isImage, $etag, $lastModified);
-                header($accel !== ''
-                    ? 'X-Accel-Redirect: ' . $accel . '/' . ltrim($rel, '/')
-                    : 'X-Sendfile: ' . $path);
+                $this->fileHeaders($a, $etag, $lastModified);
+                header($delegate);
             }
             return;
         }
 
-        // Одиночный Range (докачка). Мультидиапазоны не поддерживаем — отдаём 200.
-        $start = 0;
-        $end = $len - 1;
-        $isRange = false;
-        $rangeHeader = trim((string)($_SERVER['HTTP_RANGE'] ?? ''));
-        if ($rangeHeader !== '' && preg_match('/^bytes=(\d*)-(\d*)$/', $rangeHeader, $rm) === 1) {
-            $s = $rm[1];
-            $e = $rm[2];
-            if ($s === '' && $e !== '') {
-                $suffix = (int)$e;
-                if ($suffix > 0) { $start = max(0, $len - $suffix); $isRange = true; }
-            } elseif ($s !== '') {
-                $start = (int)$s;
-                $end = ($e === '') ? $len - 1 : (int)$e;
-                $isRange = true;
-            }
-            if ($isRange && ($start > $end || $start >= $len)) {
-                http_response_code(416);
-                if (!headers_sent()) header('Content-Range: bytes */' . $len);
-                return;
-            }
-            if ($isRange) $end = min($end, $len - 1);
+        $range = FileResponse::range($len);
+        if ($range['invalid']) {
+            FileResponse::rangeNotSatisfiable($len);
+            return;
         }
 
-        $fh = @fopen($path, 'rb');
+        // Открыть ДО заголовков: неудача — 404 без заголовков раздачи.
+        $fh = FileResponse::open($path);
         if ($fh === false) $this->abort(404, 'Файл вложения отсутствует.');
 
-        http_response_code($isRange ? 206 : 200);
+        http_response_code($range['partial'] ? 206 : 200);
         if (!headers_sent()) {
-            $this->fileHeaders($a, $isImage, $etag, $lastModified);
+            $this->fileHeaders($a, $etag, $lastModified);
             header('Accept-Ranges: bytes');
-            header('Content-Length: ' . ($end - $start + 1));
-            if ($isRange) header('Content-Range: bytes ' . $start . '-' . $end . '/' . $len);
+            header('Content-Length: ' . ($range['end'] - $range['start'] + 1));
+            if ($range['partial']) {
+                header('Content-Range: bytes ' . $range['start'] . '-' . $range['end'] . '/' . $len);
+            }
         }
 
-        // Потоковая отдача: файл не держим в памяти.
-        if ($start > 0) fseek($fh, $start);
-        $remaining = $end - $start + 1;
-        while ($remaining > 0 && !feof($fh)) {
-            $chunk = fread($fh, min(262144, $remaining));
-            if ($chunk === false || $chunk === '') break;
-            echo $chunk;
-            $remaining -= strlen($chunk);
-        }
-        fclose($fh);
+        FileResponse::stream($fh, $range['start'], $range['end']);
     }
 
     /**
-     * Общие заголовки раздачи (одинаковы для PHP-потока и делегирования
-     * серверу): тип, nosniff, ETag/Last-Modified, имя файла, приватный кэш.
-     * Content-Length/Accept-Ranges/Content-Range — только у PHP-пути: при
-     * делегировании их выставляет веб-сервер.
+     * Заголовки раздачи вложения: картинки — inline со своим MIME, остальные
+     * файлы — скачивание (octet-stream). Состав и порядок — в FileResponse;
+     * Content-Length/Accept-Ranges/Content-Range добавляет только PHP-путь.
      */
-    private function fileHeaders(array $a, bool $isImage, string $etag, int $lastModified): void
+    private function fileHeaders(array $a, string $etag, int $lastModified): void
     {
-        header('Content-Type: ' . ($isImage ? Attachment::mime($a) : 'application/octet-stream'));
-        header('X-Content-Type-Options: nosniff');
-        header('ETag: ' . $etag);
-        if ($lastModified > 0) header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $lastModified) . ' GMT');
-        // filename* (RFC 5987, UTF-8) + ASCII-fallback для старых клиентов.
-        $asciiName = preg_replace('/[^A-Za-z0-9._-]/', '_', (string)$a['name']) ?: 'file';
-        header('Content-Disposition: ' . ($isImage ? 'inline' : 'attachment')
-            . '; filename="' . $asciiName . '"'
-            . "; filename*=UTF-8''" . rawurlencode((string)$a['name']));
-        header('Cache-Control: private, max-age=86400');
+        $isImage = !empty($a['is_image']);
+        FileResponse::headers(
+            $isImage ? Attachment::mime($a) : 'application/octet-stream',
+            FileResponse::disposition((string)$a['name'], $isImage),
+            $etag,
+            self::CACHE,
+            $lastModified
+        );
     }
 
     /**

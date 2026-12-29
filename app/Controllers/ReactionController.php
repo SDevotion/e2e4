@@ -29,11 +29,17 @@ use App\Models\Settings;
  * в PHP (хэш байтов лежит в строке reactions, читать файл не нужно); байты шлёт сервер — воркер
  * свободен на всё время отдачи, Range/докачку обрабатывает сервер. Тот же
  * internal-location storage покрывает и reactions/, и attachments/files/.
+ *
+ * Механика ответа (304, делегирование, состав заголовков) общая с вложениями
+ * и живёт в App\Controllers\FileResponse; здесь остаются политики иконок:
+ * видимость при выключенных реакциях, ETag по хэшу байтов и кэш от версии ?v=.
+ *
+ * Механика формы (название, приём файла, отказы) общая с админкой и живёт в
+ * App\Controllers\ReactionForm; здесь остаются политики личных реакций:
+ * лимит количества, троттлинг, is_public и адреса возврата.
  */
 final class ReactionController extends Controller
 {
-    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
-
     // ---------- Тумблер ----------
 
     public function toggle(string $topicId, string $postId): void
@@ -153,15 +159,8 @@ final class ReactionController extends Controller
         $cache = (string)($_GET['v'] ?? '') === $version
             ? 'private, max-age=31536000, immutable'
             : 'private, max-age=60, must-revalidate';
-        $inm  = trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''));
-        if ($inm !== '' && $inm === $etag) {
-            http_response_code(304);
-            if (!headers_sent()) {
-                header('ETag: ' . $etag);
-                header('Cache-Control: ' . $cache);
-            }
-            return;
-        }
+        // Даты у иконки нет: условный GET только по ETag (lastModified = 0).
+        if (FileResponse::notModified($etag, $cache)) return;
 
         // Делегирование раздачи веб-серверу (выключено по умолчанию, как у
         // вложений). ETag/304 выше уже посчитаны PHP по хэшу из строки; байты шлёт
@@ -169,22 +168,16 @@ final class ReactionController extends Controller
         // задаём: его выставит сервер по реальному файлу. Путь — из Reaction::rel
         // (id + ext + хэш из БД), не из ввода клиента; существование проверено
         // ниже по is_file (404 до делегирования).
-        $accel = defined('APP_XACCEL_PREFIX') ? rtrim((string)APP_XACCEL_PREFIX, '/') : '';
-        $sendfile = defined('APP_XSENDFILE') && (bool)APP_XSENDFILE;
-        if ($accel !== '' || $sendfile) {
+        $mime = Reaction::mime($r);
+        $delegate = FileResponse::delegation($rel, STORAGE_PATH . '/' . $rel);
+        if ($delegate !== null) {
             // Существование подтверждаем без чтения байтов: их шлёт сервер.
             $abs = Files::path($rel);
             clearstatcache(true, $abs);
             if (!is_file($abs)) $this->abort(404, 'Файл реакции отсутствует.');
             if (!headers_sent()) {
-                header('Content-Type: ' . Reaction::mime($r));
-                header('X-Content-Type-Options: nosniff');
-                header('Content-Disposition: inline');
-                header('ETag: ' . $etag);
-                header('Cache-Control: ' . $cache);
-                header($accel !== ''
-                    ? 'X-Accel-Redirect: ' . $accel . '/' . ltrim($rel, '/')
-                    : 'X-Sendfile: ' . STORAGE_PATH . '/' . $rel);
+                FileResponse::headers($mime, 'inline', $etag, $cache);
+                header($delegate);
             }
             return;
         }
@@ -195,12 +188,8 @@ final class ReactionController extends Controller
             if ($raw === null) $this->abort(404, 'Файл реакции отсутствует.');
         }
         if (!headers_sent()) {
-            header('Content-Type: ' . Reaction::mime($r));
-            header('X-Content-Type-Options: nosniff');
-            header('Content-Disposition: inline');
-            header('ETag: ' . $etag);
+            FileResponse::headers($mime, 'inline', $etag, $cache);
             header('Content-Length: ' . strlen($raw));
-            header('Cache-Control: ' . $cache);
         }
         echo $raw;
     }
@@ -246,32 +235,23 @@ final class ReactionController extends Controller
         $s = $this->requirePersonal();
         $this->throttle('reaction.create', 10, 300, '/reactions/new', (string)Auth::id());
 
-        [$title, $errors] = $this->titleInput();
+        [$title, $errors] = ReactionForm::title();
         $isPublic = Request::post('is_public') === '1';
 
         if (count(Reaction::personalFor(Auth::id())) >= $s['personal_limit']) {
             $errors[] = 'Достигнут лимит личных реакций: ' . $s['personal_limit'] . '.';
         }
-        $upload = null;
-        $file = $_FILES['file'] ?? null;
-        if (!is_array($file) || (int)($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
-            $errors[] = 'Выберите изображение реакции.';
-        } else {
-            $upload = Reaction::validateUpload($file, $s);
-            if (empty($upload['ok'])) $errors[] = (string)$upload['error'];
-        }
+        $file = ReactionForm::upload($s, true);
+        if ($file['error'] !== null) $errors[] = $file['error'];
 
         if ($errors) {
-            foreach ($errors as $error) Session::flash('error', $error);
-            Session::flashOld(['form' => 'reaction', 'title' => $title, 'is_public' => $isPublic ? '1' : '0']);
-            redirect('/reactions/new');
+            ReactionForm::reject($errors, [
+                'form' => 'reaction', 'title' => $title, 'is_public' => $isPublic ? '1' : '0',
+            ], '/reactions/new');
         }
 
-        $result = Reaction::create($title, Auth::id(), $isPublic, 0, $upload);
-        if (empty($result['ok'])) {
-            Session::flash('error', (string)$result['error']);
-            redirect('/reactions/new');
-        }
+        $result = Reaction::create($title, Auth::id(), $isPublic, 0, $file['upload']);
+        if (empty($result['ok'])) ReactionForm::saveFailed((string)$result['error'], '/reactions/new');
         Session::flash('success', 'Реакция создана.');
         redirect('/reactions');
     }
@@ -291,27 +271,21 @@ final class ReactionController extends Controller
         // позволяла бесконечно перезаписывать байты (I/O и гонки с чтением).
         $this->throttle('reaction.update', 20, 300, '/reactions/' . $r['id'] . '/edit', (string)Auth::id());
 
-        [$title, $errors] = $this->titleInput();
+        [$title, $errors] = ReactionForm::title();
         $fields = ['title' => $title, 'is_public' => Request::post('is_public') === '1'];
 
-        $upload = null;
-        $file = $_FILES['file'] ?? null;
-        if (is_array($file) && (int)($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
-            $upload = Reaction::validateUpload($file, $s);
-            if (empty($upload['ok'])) $errors[] = (string)$upload['error'];
-        }
+        $file = ReactionForm::upload($s, false);
+        if ($file['error'] !== null) $errors[] = $file['error'];
 
+        $editUrl = '/reactions/' . $r['id'] . '/edit';
         if ($errors) {
-            foreach ($errors as $error) Session::flash('error', $error);
-            Session::flashOld(['form' => 'reaction', 'title' => $title, 'is_public' => $fields['is_public'] ? '1' : '0']);
-            redirect('/reactions/' . $r['id'] . '/edit');
+            ReactionForm::reject($errors, [
+                'form' => 'reaction', 'title' => $title, 'is_public' => $fields['is_public'] ? '1' : '0',
+            ], $editUrl);
         }
 
-        $result = Reaction::update($r['id'], $fields, $upload);
-        if (empty($result['ok'])) {
-            Session::flash('error', (string)$result['error']);
-            redirect('/reactions/' . $r['id'] . '/edit');
-        }
+        $result = Reaction::update($r['id'], $fields, $file['upload']);
+        if (empty($result['ok'])) ReactionForm::saveFailed((string)$result['error'], $editUrl);
         Session::flash('success', 'Реакция обновлена.');
         redirect('/reactions');
     }
@@ -335,16 +309,5 @@ final class ReactionController extends Controller
         if ($r === null || $r['owner_id'] <= 0) $this->abort(404, 'Реакция не найдена.');
         if ($r['owner_id'] !== Auth::id()) $this->abort(403, 'Это чужая личная реакция.');
         return $r;
-    }
-
-    /** @return array{0:string,1:string[]} */
-    private function titleInput(): array
-    {
-        $title = trim(Request::postText('title'));
-        $errors = [];
-        if (Request::invalidText() !== []) $errors[] = self::ENCODING_ERROR;
-        $titleError = Reaction::titleError($title);
-        if ($titleError !== null) $errors[] = $titleError;
-        return [$title, $errors];
     }
 }
