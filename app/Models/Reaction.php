@@ -37,8 +37,10 @@ use App\Core\Paginator;
  * снять свою можно всегда. Удаление реакции снимает отметки каскадом и
  * бампает затронутые темы.
  *
- * Приватная личная реакция: иконка видна всем, но использовать (поставить)
- * её может только автор — usableBy() решает это на сервере.
+ * Приватная личная реакция скрыта от чужих: в пикер она не попадает, поставить
+ * её нельзя (usableBy). Иконка и название уже стоящих отметок остаются как есть —
+ * приватность закрывает обнаружение и использование, а не картинку: подмена
+ * значка сломала бы чипы, а состав отметок она не меняет.
  *
  * Стриппинг метаданных (stripImageMetadata/jpegStripMetadata/pngStripMetadata/
  * gifScan/webpScan) скопирован из Attachment один в один: общая логика не
@@ -53,8 +55,24 @@ final class Reaction
     /** Потолок пунктов пикера: глобальные → свои → чужие. */
     public const PICKER_LIMIT = 100;
 
+    /**
+     * Квота глобального каталога в пикере. Без неё большой каталог админа
+     * съедал весь лимит и личные реакции пользователя не попадали в пикер
+     * вообще: создать их можно, а поставить нельзя. Своим достаётся всё
+     * оставшееся место — не меньше PICKER_LIMIT - PICKER_GLOBAL_QUOTA слотов.
+     */
+    private const PICKER_GLOBAL_QUOTA = 60;
+
     /** Жёсткий потолок пикселей до декодирования (decompression-bomb). */
     private const MAX_PIXELS = 4000000;
+
+    /**
+     * Файлы моложе этого срока уборка не трогает вообще. Окно закрывает гонку
+     * с параллельной записью: у файла, который прямо сейчас кладёт соседний
+     * процесс, mtime свежий. Без него уборка снесла бы либо новую картинку
+     * ещё не закоммиченного создания, либо цель чужой замены расширения.
+     */
+    private const GC_GRACE_SEC = 300;
 
     private const MIME = [
         'png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
@@ -71,6 +89,21 @@ final class Reaction
     private static array $rows = [];
     /** @var array<int, array>|null кэш пикера на запрос */
     private static ?array $picker = null;
+    /** @var int для кого посчитан $picker: memo не переживает смену пользователя */
+    private static int $pickerFor = -1;
+
+    /**
+     * Сброс per-request снапшотов (агрегаты, метаданные, пикер). В веб-запросе
+     * не нужен: снапшот и так живёт один запрос. В длинном процессе (тесты,
+     * воркер) он иначе переживает смену пользователя и снос данных.
+     */
+    public static function flush(): void
+    {
+        self::$items = [];
+        self::$rows = [];
+        self::$picker = null;
+        self::$pickerFor = -1;
+    }
 
     // ---------- Чтение ----------
 
@@ -90,6 +123,7 @@ final class Reaction
             'size'       => (int)$r['size'],
             'width'      => (int)$r['width'],
             'height'     => (int)$r['height'],
+            'hash'       => (string)($r['hash'] ?? ''),
             'is_public'  => !empty($r['is_public']),
             'is_visible' => !empty($r['is_visible']),
             'position'   => (int)$r['position'],
@@ -99,14 +133,35 @@ final class Reaction
         ];
     }
 
-    public static function rel(int $id, string $ext): string
+    /**
+     * Путь картинки. В имени — префикс хэша байтов: файл НЕИЗМЕНЯЕМ, замена
+     * картинки даёт новое имя. Поэтому живой файл никогда не перезаписывается
+     * (откат транзакции оставляет лишь сироту, а не чужие байты под старым
+     * адресом), а две параллельные правки не мешают друг другу.
+     * Пустой хэш — строка без колонки hash: прежнее имя {id}.{ext}.
+     */
+    public static function rel(int $id, string $ext, string $hash = ''): string
     {
-        return 'reactions/' . $id . '.' . $ext;
+        $v = substr($hash, 0, 16);
+        return 'reactions/' . $id . ($v !== '' ? '-' . $v : '') . '.' . $ext;
     }
 
-    public static function url(int $id): string
+    /** Версия содержимого для адреса и ETag: префикс хэша байтов. */
+    public static function version(array $r): string
     {
-        return url('/reaction/' . $id . '/file');
+        return substr((string)($r['hash'] ?? ''), 0, 16);
+    }
+
+    /**
+     * Адрес иконки. $v — версия содержимого (version(): префикс хэша байтов).
+     * Версия нужна, чтобы замена картинки сразу меняла адрес и браузер не
+     * держал старые байты до конца max-age. Именно от содержимого, а не от
+     * updated_at: две замены в одну секунду дают один updated_at, и кэш
+     * остался бы устаревшим навсегда.
+     */
+    public static function url(int $id, string $v = ''): string
+    {
+        return url('/reaction/' . $id . '/file') . ($v !== '' ? '?v=' . $v : '');
     }
 
     public static function mime(array $r): string
@@ -200,6 +255,28 @@ final class Reaction
         return $out;
     }
 
+    // ---------- Валидация ----------
+
+    /**
+     * Название реакции: длина и «видимость». Форматирующие символы (zero-width
+     * space/joiner, BiDi-override), управляющие и пробельные содержимым не
+     * считаются: название из них выглядит пустым, а проверку длины проходит.
+     * Комбинирующие знаки и emoji не трогаются — вырезаются только \p{Cf},
+     * \p{Cc} и \p{Z}, иначе «👍🏽» и индийская вязь ломались бы зря.
+     */
+    public static function titleError(string $title): ?string
+    {
+        $len = mb_strlen($title);
+        if ($len < self::TITLE_MIN || $len > self::TITLE_MAX) {
+            return 'Название: от ' . self::TITLE_MIN . ' до ' . self::TITLE_MAX . ' символов.';
+        }
+        $visible = preg_replace('/[\p{Cf}\p{Cc}\p{Z}]+/u', '', $title);
+        if ($visible === null || $visible === '') {
+            return 'Название должно содержать видимые символы.';
+        }
+        return null;
+    }
+
     // ---------- Валидация загрузки ----------
 
     /**
@@ -257,6 +334,27 @@ final class Reaction
         return ['ok' => true, 'raw' => $raw, 'ext' => $ext, 'width' => $w, 'height' => $h, 'size' => strlen($raw)];
     }
 
+    /**
+     * Квота диска на пользователя: сумма размеров его личных реакций.
+     * Проверяется ВНУТРИ транзакции записи, как и лимит количества: снаружи
+     * два параллельных создания оба прошли бы проверку. $excludeId — правка,
+     * чтобы байты заменяемой реакции не считались дважды. 0 — квоты нет.
+     */
+    private static function quotaError(int $ownerId, int $addBytes, int $excludeId = 0): ?string
+    {
+        if ($ownerId <= 0) return null;
+        $quota = (int)Settings::reactions()['personal_quota_kb'];
+        if ($quota <= 0) return null;
+        $used = (int)(Db::scalar(
+            'SELECT COALESCE(SUM(size), 0) FROM reactions WHERE owner_id = ? AND id <> ?',
+            [$ownerId, $excludeId]
+        ) ?? 0);
+        if ($used + $addBytes > $quota * 1024) {
+            return 'Превышена квота личных реакций: ' . $quota . ' КБ. Удалите что-нибудь или загрузите картинку меньше.';
+        }
+        return null;
+    }
+
     // ---------- CRUD ----------
 
     /**
@@ -274,19 +372,24 @@ final class Reaction
     public static function create(string $title, int $ownerId, bool $isPublic, int $position, array $upload): array
     {
         $now = time();
-        $res = Db::tx(static function () use ($title, $ownerId, $isPublic, $position, $upload, $now): array {
+        // Хэш считается ДО транзакции: под BEGIN IMMEDIATE мы единственные
+        // писатели и не тратим это время на CPU по байтам картинки.
+        $hash = hash('sha256', (string)$upload['raw']);
+        $res = Db::tx(static function () use ($title, $ownerId, $isPublic, $position, $upload, $now, $hash): array {
             if ($ownerId > 0) {
                 $limit = Settings::reactions()['personal_limit'];
                 $have  = (int)(Db::scalar('SELECT COUNT(*) FROM reactions WHERE owner_id = ?', [$ownerId]) ?? 0);
                 if ($have >= $limit) {
                     return ['error' => 'Достигнут лимит личных реакций: ' . $limit . '.'];
                 }
+                $quotaError = self::quotaError($ownerId, (int)$upload['size']);
+                if ($quotaError !== null) return ['error' => $quotaError];
             }
             Db::run(
-                'INSERT INTO reactions(owner_id, title, ext, size, width, height, is_public, is_visible, position, created_at, updated_at)
-                 VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)',
+                'INSERT INTO reactions(owner_id, title, ext, size, width, height, hash, is_public, is_visible, position, created_at, updated_at)
+                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)',
                 [$ownerId > 0 ? $ownerId : null, $title, $upload['ext'], $upload['size'],
-                 $upload['width'], $upload['height'], $isPublic ? 1 : 0, $position, $now, $now]
+                 $upload['width'], $upload['height'], $hash, $isPublic ? 1 : 0, $position, $now, $now]
             );
             return ['id' => (int)Db::pdo()->lastInsertId()];
         });
@@ -294,7 +397,7 @@ final class Reaction
         $id = (int)$res['id'];
 
         try {
-            Files::put(self::rel($id, $upload['ext']), $upload['raw']);
+            Files::put(self::rel($id, $upload['ext'], $hash), $upload['raw']);
         } catch (\Throwable $e) {
             Db::run('DELETE FROM reactions WHERE id = ?', [$id]);
             error_log('[Reaction] файл не записан: ' . $e->getMessage());
@@ -307,22 +410,26 @@ final class Reaction
 
     /**
      * Правка полей (title/is_public/is_visible/position) и опциональная замена
-     * файла. Новый файл пишется ДО обновления строки; старый (при смене
-     * расширения) удаляется после коммита. Темы, где реакция стоит, бампятся:
-     * у чипов меняются подпись/картинка. Если транзакция не удалась, только
-     * что записанный файл нового расширения убирается — иначе он остался бы
-     * сиротой с живым id, который gcFiles не трогает. При том же расширении
-     * байты уже перезаписаны: откатить их нельзя, строка остаётся прежней.
+     * файла. Новый файл пишется ДО транзакции, но в СВОЁ имя (в имени — хэш
+     * байтов), поэтому живой файл не перезаписывается никогда: при откате
+     * остаются прежние байты и прежняя строка, а новый файл убирается как
+     * сирота. Прежний порядок (перезапись {id}.{ext} до коммита) при откате
+     * оставлял новые байты со старой строкой — размер и картинка расходились
+     * навсегда, а старый адрес ?v= закреплял чужие байты в кэше на год.
+     * Повторная загрузка тех же байтов даёт то же имя: перезапись безвредна.
+     * Старый файл удаляется после коммита; темы, где реакция стоит, бампятся.
      */
     public static function update(int $id, array $fields, ?array $upload = null): array
     {
         $r = self::find($id);
         if ($r === null) return ['ok' => false, 'error' => 'Реакция не найдена.'];
 
-        $oldRel = self::rel($id, $r['ext']);
+        $oldRel = self::rel($id, $r['ext'], $r['hash']);
         $newRel = $oldRel;
+        $hash = null;
         if ($upload !== null) {
-            $newRel = self::rel($id, $upload['ext']);
+            $hash = hash('sha256', (string)$upload['raw']);
+            $newRel = self::rel($id, $upload['ext'], $hash);
             try {
                 Files::put($newRel, $upload['raw']);
             } catch (\Throwable $e) {
@@ -343,11 +450,19 @@ final class Reaction
             $set['size'] = $upload['size'];
             $set['width'] = $upload['width'];
             $set['height'] = $upload['height'];
+            $set['hash'] = $hash;
         }
 
         $topics = self::topicsUsing($id);
+        $ownerId = (int)$r['owner_id'];
+        $addBytes = $upload !== null ? (int)$upload['size'] : 0;
+        $error = null;
         try {
-            Db::tx(static function () use ($id, $set, $topics): void {
+            $error = Db::tx(static function () use ($id, $set, $topics, $ownerId, $addBytes, $upload): ?string {
+                if ($upload !== null) {
+                    $quotaError = self::quotaError($ownerId, $addBytes, $id);
+                    if ($quotaError !== null) return $quotaError;
+                }
                 $parts = [];
                 $params = [];
                 foreach ($set as $col => $value) {
@@ -356,13 +471,13 @@ final class Reaction
                 }
                 $params[] = $id;
                 Db::run('UPDATE reactions SET ' . implode(', ', $parts) . ' WHERE id = ?', $params);
-                foreach ($topics as $t) Db::bumpVersion('topic:' . $t);
+                foreach ($topics as $t) self::bumpTopic($t);
                 ContentVersion::bump();
+                return null;
             });
         } catch (\Throwable $e) {
-            // Строка не обновилась. Файл другого расширения стал бы сиротой
-            // с живым id (gcFiles такое не ловит) — убираем его. При том же
-            // расширении живой файл уже перезаписан: откатить байты нельзя.
+            // Строка не обновилась, прежние байты целы: писали в новое имя.
+            // Новый файл убираем сразу — сиротой с живым id он ждал бы уборки.
             if ($newRel !== $oldRel) {
                 try { Files::deleteFile($newRel); } catch (\Throwable $ignore) {}
             }
@@ -370,7 +485,22 @@ final class Reaction
             return ['ok' => false, 'error' => 'Не удалось сохранить изменения реакции. Попробуйте ещё раз.'];
         }
 
-        if ($newRel !== $oldRel) Files::deleteFile($oldRel);
+        if ($error !== null) {
+            // Отказ правил (квота): строка не изменилась, новый файл — сирота.
+            if ($newRel !== $oldRel) {
+                try { Files::deleteFile($newRel); } catch (\Throwable $ignore) {}
+            }
+            return ['ok' => false, 'error' => $error];
+        }
+
+        if ($newRel !== $oldRel) {
+            // Правка закоммичена: сбой уборки старого файла — не ошибка запроса.
+            try {
+                Files::deleteFile($oldRel);
+            } catch (\Throwable $e) {
+                error_log('[Reaction] старый файл не удалён: ' . $e->getMessage());
+            }
+        }
         return ['ok' => true];
     }
 
@@ -396,10 +526,16 @@ final class Reaction
         $topics = self::topicsUsing($id);
         Db::tx(static function () use ($id, $topics): void {
             Db::run('DELETE FROM reactions WHERE id = ?', [$id]);
-            foreach ($topics as $t) Db::bumpVersion('topic:' . $t);
+            foreach ($topics as $t) self::bumpTopic($t);
             ContentVersion::bump();
         });
-        Files::deleteFile(self::rel($id, $r['ext']));
+        // Строка уже удалена: сбой файловой части не должен превращаться в 500
+        // (отметки сняты каскадом). Файл-сирота с мёртвым id уйдёт в gcFiles().
+        try {
+            Files::deleteFile(self::rel($id, $r['ext'], $r['hash']));
+        } catch (\Throwable $e) {
+            error_log('[Reaction] файл не удалён (уберёт gcFiles): ' . $e->getMessage());
+        }
         return ['ok' => true, 'removed' => $removed];
     }
 
@@ -409,6 +545,19 @@ final class Reaction
         return array_map('intval', array_column(
             Db::rows('SELECT DISTINCT topic_id FROM post_reactions WHERE reaction_id = ?', [$reactionId]), 'topic_id'
         ));
+    }
+
+    /**
+     * Ревизии темы И её раздела — в той же транзакции, что и запись отметки.
+     * Ключ гостевого micro-cache раздела считается от versions('section:id'),
+     * поэтому без этого бампа счётчики в карточках ленты раздела отставали бы
+     * до TTL, тогда как на главной (ContentVersion) и в теме — обновлялись сразу.
+     */
+    private static function bumpTopic(int $topicId): void
+    {
+        Db::bumpVersion('topic:' . $topicId);
+        $sectionId = (int)(Db::scalar('SELECT section_id FROM topics WHERE id = ?', [$topicId]) ?? 0);
+        if ($sectionId > 0) Db::bumpVersion('section:' . $sectionId);
     }
 
     // ---------- Отметки ----------
@@ -438,14 +587,20 @@ final class Reaction
      * снаружи между ними отметку может снять другой запрос.
      *
      * @param (callable(): ?string)|null $guard
+     * @param bool|null $desired желаемое состояние: true — поставить, false — снять,
+     *        null — тумблер. С желаемым состоянием повтор безопасен: сетевой ретрай
+     *        (JS-fallback, «повторить отправку» браузера) не инвертирует результат.
      */
-    public static function toggle(int $topicId, int $postId, int $userId, int $reactionId, ?callable $guard = null): bool|string|null
+    public static function toggle(int $topicId, int $postId, int $userId, int $reactionId, ?callable $guard = null, ?bool $desired = null): bool|string|null
     {
-        return Db::tx(static function () use ($topicId, $postId, $userId, $reactionId, $guard): bool|string|null {
+        return Db::tx(static function () use ($topicId, $postId, $userId, $reactionId, $guard, $desired): bool|string|null {
             $exists = Db::scalar(
                 'SELECT 1 FROM post_reactions WHERE topic_id = ? AND post_id = ? AND user_id = ? AND reaction_id = ?',
                 [$topicId, $postId, $userId, $reactionId]
             ) !== null;
+            // Повтор уже применённого действия — no-op, без бампа ревизий.
+            if ($desired === true && $exists) return true;
+            if ($desired === false && !$exists) return false;
             if ($exists) {
                 Db::run(
                     'DELETE FROM post_reactions WHERE topic_id = ? AND post_id = ? AND user_id = ? AND reaction_id = ?',
@@ -456,6 +611,19 @@ final class Reaction
                 if ($guard !== null) {
                     $error = $guard();
                     if (is_string($error) && $error !== '') return $error;
+                }
+                // Потолок разных реакций на одном сообщении от одного автора
+                // отметок: без него один пользователь навешивал весь каталог
+                // на каждое сообщение (троттлер ограничивал скорость, не итог).
+                $cap = (int)Settings::reactions()['max_per_post'];
+                if ($cap > 0) {
+                    $have = (int)(Db::scalar(
+                        'SELECT COUNT(*) FROM post_reactions WHERE topic_id = ? AND post_id = ? AND user_id = ?',
+                        [$topicId, $postId, $userId]
+                    ) ?? 0);
+                    if ($have >= $cap) {
+                        return 'На одном сообщении можно держать не больше ' . $cap . ' реакций. Снимите какую-нибудь.';
+                    }
                 }
                 try {
                     $n = Db::run(
@@ -468,10 +636,18 @@ final class Reaction
                     if ((string)$e->getCode() === '23000') return null;
                     throw $e;
                 }
-                if ($n === 0) return null;
+                if ($n === 0) {
+                    // OR IGNORE гасит и конфликт PK: отметку успел поставить
+                    // параллельный запрос (или это повтор). «Родителя нет» —
+                    // только если строки действительно нет.
+                    return Db::scalar(
+                        'SELECT 1 FROM post_reactions WHERE topic_id = ? AND post_id = ? AND user_id = ? AND reaction_id = ?',
+                        [$topicId, $postId, $userId, $reactionId]
+                    ) !== null ? true : null;
+                }
                 $added = true;
             }
-            Db::bumpVersion('topic:' . $topicId);
+            self::bumpTopic($topicId);
             ContentVersion::bump();
             return $added;
         });
@@ -570,14 +746,24 @@ final class Reaction
     {
         $key = $topicId . ':' . $postId;
         if (!isset(self::$items[$key])) self::primeForPosts($topicId, [$postId]);
+        $items = self::$items[$key] ?? [];
+        // Порядок — по позиции каталога (как в пикере), а не по id реакции:
+        // иначе новый чип вставлялся в середину ряда и ряд прыгал под курсором.
+        usort($items, static function (array $a, array $b): int {
+            $ra = self::$rows[$a['reaction_id']] ?? null;
+            $rb = self::$rows[$b['reaction_id']] ?? null;
+            $pa = $ra === null ? 0 : (int)$ra['position'];
+            $pb = $rb === null ? 0 : (int)$rb['position'];
+            return $pa <=> $pb ?: $a['reaction_id'] <=> $b['reaction_id'];
+        });
         $out = [];
-        foreach (self::$items[$key] ?? [] as $item) {
+        foreach ($items as $item) {
             $r = self::$rows[$item['reaction_id']] ?? null;
             if ($r === null) continue;
             $out[] = [
                 'id'    => $r['id'],
                 'title' => $r['title'],
-                'url'   => self::url($r['id']),
+                'url'   => self::url($r['id'], self::version($r)),
                 'count' => $item['count'],
                 'mine'  => $item['mine'],
             ];
@@ -587,25 +773,31 @@ final class Reaction
 
     /**
      * Пикер доступных: глобальные (по позиции) → свои (включая приватные) →
-     * чужие (публичные и приватные, новые сверху), всего не больше PICKER_LIMIT.
-     * Приватная чужая реакция видна всем (иконка), но использовать её может
-     * только автор — таким пунктам ставится флаг locked (замок в UI).
+     * чужие ПУБЛИЧНЫЕ (новые сверху), всего не больше PICKER_LIMIT.
+     * Глобальные ограничены квотой PICKER_GLOBAL_QUOTA, свои берут всё
+     * оставшееся место: большой каталог админа не вытесняет личные реакции.
+     * Чужая приватная в пикер не попадает вовсе — она личная: её не показывают
+     * другим ни значком, ни замком. Автор свои приватные видит (второй запрос).
      * Скрытые (is_visible=0) не показываются никому.
      */
     public static function availableFor(int $userId): array
     {
-        if (self::$picker !== null) return self::$picker;
-        $rows = Db::rows('SELECT * FROM reactions WHERE owner_id IS NULL AND is_visible = 1 ORDER BY position ASC, id ASC');
-        if ($userId > 0) {
+        if (self::$picker !== null && self::$pickerFor === $userId) return self::$picker;
+        $rows = Db::rows(
+            'SELECT * FROM reactions WHERE owner_id IS NULL AND is_visible = 1
+              ORDER BY position ASC, id ASC LIMIT ' . self::PICKER_GLOBAL_QUOTA
+        );
+        $left = self::PICKER_LIMIT - count($rows);
+        if ($userId > 0 && $left > 0) {
             $rows = array_merge($rows, Db::rows(
-                'SELECT * FROM reactions WHERE owner_id = ? AND is_visible = 1 ORDER BY id DESC', [$userId]
+                'SELECT * FROM reactions WHERE owner_id = ? AND is_visible = 1 ORDER BY id DESC LIMIT ' . $left, [$userId]
             ));
         }
-        $rows = array_slice($rows, 0, self::PICKER_LIMIT);
         $left = self::PICKER_LIMIT - count($rows);
         if ($left > 0) {
             $rows = array_merge($rows, Db::rows(
                 'SELECT * FROM reactions WHERE owner_id IS NOT NULL AND owner_id <> ? AND is_visible = 1
+                    AND is_public = 1
                   ORDER BY id DESC LIMIT ' . $left, [$userId]
             ));
         }
@@ -615,10 +807,10 @@ final class Reaction
             $out[] = [
                 'id'     => $h['id'],
                 'title'  => $h['title'],
-                'url'    => self::url($h['id']),
-                'locked' => $h['owner_id'] > 0 && !$h['is_public'] && $h['owner_id'] !== $userId,
+                'url'    => self::url($h['id'], self::version($h)),
             ];
         }
+        self::$pickerFor = $userId;
         return self::$picker = $out;
     }
 
@@ -661,13 +853,17 @@ final class Reaction
     // ---------- Уборка файлов-сирот ----------
 
     /**
-     * Файлы без строки в reactions: остаются после удаления аккаунта
-     * (личные реакции уходят FK-каскадом, файлы не знает SQLite). Вызывается
-     * cron-группой «dedup», а не веб-запросом. Проверяется только id: файл
-     * живого id не трогаем (гонка записи при создании/замене), старые
-     * расширения доубирает update()/delete(). Запрос живости id идёт пачками
-     * по 500 — на большом каталоге не упереться в лимит переменных SQLite.
-     * Сайдкаров .lock рядом с картинками нет: замки реакций — из пула.
+     * Уборка файловой части реакций. Вызывается cron-группой «dedup»,
+     * а не веб-запросом. Два правила:
+     *  - id мёртв (аккаунт удалён, личные реакции ушли FK-каскадом) — файл
+     *    сирота, снимаем сразу;
+     *  - id жив — храним только файл текущей версии строки (ext + хэш).
+     *    Прочие файлы того же id — мусор после смены картинки: раньше они
+     *    оставались навсегда, потому что уборка судила по одной живости id.
+     * Сирот убираем сразу, а вот файлы ЖИВОГО id — только если они не свежие
+     * (GC_GRACE_SEC): их прямо сейчас может писать параллельная правка.
+     * Запрос живости идёт пачками по 500 — не упереться в лимит переменных
+     * SQLite. Сайдкаров .lock рядом с картинками нет: замки реакций из пула.
      */
     public static function gcFiles(): int
     {
@@ -675,7 +871,7 @@ final class Reaction
         if (!is_dir($dir)) return 0;
         $byId = [];
         foreach (@scandir($dir) ?: [] as $name) {
-            if (preg_match('/^(\d+)\.(png|jpg|jpeg|webp|gif)$/', $name, $m) === 1) {
+            if (preg_match('/^(\d+)(?:-[0-9a-f]{16})?\.(png|jpg|jpeg|webp|gif)$/', $name, $m) === 1) {
                 $byId[(int)$m[1]][] = 'reactions/' . $name;
             }
         }
@@ -683,14 +879,28 @@ final class Reaction
         $alive = [];
         foreach (array_chunk(array_keys($byId), 500) as $chunk) {
             $in = implode(',', array_fill(0, count($chunk), '?'));
-            foreach (Db::rows('SELECT id FROM reactions WHERE id IN (' . $in . ')', $chunk) as $r) {
-                $alive[(int)$r['id']] = true;
+            foreach (Db::rows('SELECT id, ext, hash FROM reactions WHERE id IN (' . $in . ')', $chunk) as $r) {
+                $alive[(int)$r['id']] = self::rel((int)$r['id'], (string)$r['ext'], (string)$r['hash']);
             }
         }
+        $grace = time() - self::GC_GRACE_SEC;
         $removed = 0;
         foreach ($byId as $id => $rels) {
-            if (isset($alive[$id])) continue;
+            $current = $alive[$id] ?? null;
             foreach ($rels as $rel) {
+                if ($current === null) {
+                    // Мёртвый id — сирота, убираем сразу: живой строки у файла
+                    // нет и появиться она уже не может (id не переиспользуется).
+                    if (Files::deleteFile($rel)) $removed++;
+                    continue;
+                }
+                if ($rel === $current) continue;
+                // Файл живого id другой версии: мусор после смены картинки,
+                // но только если он не свежий — сейчас его может писать
+                // параллельная правка, у неё mtime всегда новый.
+                clearstatcache(true, STORAGE_PATH . '/' . $rel);
+                $mtime = @filemtime(STORAGE_PATH . '/' . $rel);
+                if ($mtime !== false && $mtime > $grace) continue;
                 if (Files::deleteFile($rel)) $removed++;
             }
         }

@@ -142,6 +142,14 @@ final class Settings
     public const REACT_PERSONAL_MIN     = 0;
     public const REACT_PERSONAL_MAX     = 100;
     public const REACT_DEFAULT_PERSONAL = 10;
+    /** Сколько разных реакций один пользователь может держать на одном сообщении (0 — без лимита). */
+    public const REACT_PER_POST_MIN     = 0;
+    public const REACT_PER_POST_MAX     = 100;
+    public const REACT_DEFAULT_PER_POST = 10;
+    /** Квота диска на пользователя для личных реакций, КБ (0 — без лимита). */
+    public const REACT_QUOTA_MIN        = 0;
+    public const REACT_QUOTA_MAX        = 102400;
+    public const REACT_DEFAULT_QUOTA    = 2048;
 
     public const ATT_DEFAULT_MAX_FILE_MB  = 5;
     public const ATT_DEFAULT_MAX_TOTAL_MB = 25;
@@ -544,6 +552,8 @@ final class Settings
             'max_height'     => self::clamp((int)($data['max_height'] ?? self::REACT_DEFAULT_HEIGHT), self::REACT_DIM_MIN, self::REACT_DIM_MAX),
             'formats'        => $formats,
             'personal_limit' => self::clamp((int)($data['personal_limit'] ?? self::REACT_DEFAULT_PERSONAL), self::REACT_PERSONAL_MIN, self::REACT_PERSONAL_MAX),
+            'max_per_post'   => self::clamp((int)($data['max_per_post'] ?? self::REACT_DEFAULT_PER_POST), self::REACT_PER_POST_MIN, self::REACT_PER_POST_MAX),
+            'personal_quota_kb' => self::clamp((int)($data['personal_quota_kb'] ?? self::REACT_DEFAULT_QUOTA), self::REACT_QUOTA_MIN, self::REACT_QUOTA_MAX),
         ];
     }
 
