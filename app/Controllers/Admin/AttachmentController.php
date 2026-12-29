@@ -4,9 +4,7 @@ declare(strict_types=1);
 namespace App\Controllers\Admin;
 
 use App\Core\Request;
-use App\Core\Session;
 use App\Models\Attachment;
-use App\Models\ModerationLog;
 use App\Models\Settings;
 
 /**
@@ -19,6 +17,9 @@ use App\Models\Settings;
  * устройство хранилища, а не опция. Настройка только одна — dedup_probe
  * (отправлять ли байты повторно, если файл уже есть). Она читается с
  * дефолтом в ТЕКУЩЕЕ значение: старая форма без этого поля не выключит её.
+ *
+ * Механика формы настроек (чтение полей, диапазоны, отказ, лог) общая
+ * для разделов и живёт в SettingsForm; здесь остаются политики раздела.
  */
 final class AttachmentController extends BaseController
 {
@@ -48,87 +49,69 @@ final class AttachmentController extends BaseController
         $current = Settings::attachments();
 
         $fields = [
-            'enabled'          => Request::input('enabled') === '1',
-            'max_file_mb'      => (int)Request::input('max_file_mb', (string)Settings::ATT_DEFAULT_MAX_FILE_MB),
-            'max_total_mb'     => (int)Request::input('max_total_mb', (string)Settings::ATT_DEFAULT_MAX_TOTAL_MB),
-            'max_files'        => (int)Request::input('max_files', (string)Settings::ATT_DEFAULT_MAX_FILES),
+            'enabled'          => SettingsForm::bool('enabled'),
+            'max_file_mb'      => SettingsForm::int('max_file_mb', (string)Settings::ATT_DEFAULT_MAX_FILE_MB),
+            'max_total_mb'     => SettingsForm::int('max_total_mb', (string)Settings::ATT_DEFAULT_MAX_TOTAL_MB),
+            'max_files'        => SettingsForm::int('max_files', (string)Settings::ATT_DEFAULT_MAX_FILES),
             'extensions'       => Settings::normalizeExtensions(Request::input('extensions', '')),
-            'thumbs'           => Request::input('thumbs') === '1',
-            'thumb_width'      => (int)Request::input('thumb_width', '240'),
-            'thumb_height'     => (int)Request::input('thumb_height', '160'),
-            'image_max_width'  => (int)Request::input('image_max_width', '1920'),
-            'image_max_height' => (int)Request::input('image_max_height', '1080'),
-            'resize_width'     => (int)Request::input('resize_width', '1280'),
-            'resize_height'    => (int)Request::input('resize_height', '720'),
-            'dedup_probe'      => Request::input('dedup_probe', !empty($current['dedup_probe']) ? '1' : '0') === '1',
+            'thumbs'           => SettingsForm::bool('thumbs'),
+            'thumb_width'      => SettingsForm::int('thumb_width', '240'),
+            'thumb_height'     => SettingsForm::int('thumb_height', '160'),
+            'image_max_width'  => SettingsForm::int('image_max_width', '1920'),
+            'image_max_height' => SettingsForm::int('image_max_height', '1080'),
+            'resize_width'     => SettingsForm::int('resize_width', '1280'),
+            'resize_height'    => SettingsForm::int('resize_height', '720'),
+            'dedup_probe'      => SettingsForm::bool('dedup_probe', false, !empty($current['dedup_probe']) ? '1' : '0'),
         ];
 
-        $errors = [];
-        if ($fields['max_file_mb'] < Settings::ATT_MIN_FILE_MB || $fields['max_file_mb'] > Settings::ATT_MAX_FILE_MB) {
-            $errors[] = 'Размер одного файла: укажите число МБ от ' . Settings::ATT_MIN_FILE_MB . ' до ' . Settings::ATT_MAX_FILE_MB . '.';
-        }
-        if ($fields['max_total_mb'] < Settings::ATT_MIN_FILE_MB || $fields['max_total_mb'] > Settings::ATT_MAX_TOTAL_MB) {
-            $errors[] = 'Суммарный размер: укажите число МБ от ' . Settings::ATT_MIN_FILE_MB . ' до ' . Settings::ATT_MAX_TOTAL_MB . '.';
-        }
-        if ($fields['max_total_mb'] >= Settings::ATT_MIN_FILE_MB && $fields['max_total_mb'] < $fields['max_file_mb']) {
-            $errors[] = 'Суммарный размер не может быть меньше размера одного файла.';
-        }
-        if ($fields['max_files'] < Settings::ATT_MIN_FILES || $fields['max_files'] > Settings::ATT_MAX_FILES) {
-            $errors[] = 'Количество файлов: укажите число от ' . Settings::ATT_MIN_FILES . ' до ' . Settings::ATT_MAX_FILES . '.';
-        }
-        if ($fields['extensions'] === []) {
-            $errors[] = 'Укажите хотя бы один разрешённый формат (например: jpg, png, pdf, zip).';
-        }
-        foreach ([
+        $errors = SettingsForm::collect(array_merge([
+            SettingsForm::rangeError($fields['max_file_mb'], 'Размер одного файла', Settings::ATT_MIN_FILE_MB, Settings::ATT_MAX_FILE_MB, 'МБ'),
+            SettingsForm::rangeError($fields['max_total_mb'], 'Суммарный размер', Settings::ATT_MIN_FILE_MB, Settings::ATT_MAX_TOTAL_MB, 'МБ'),
+            // Межполевое правило — только для суммарного в допустимом диапазоне:
+            // иначе сообщения о диапазоне достаточно.
+            ($fields['max_total_mb'] >= Settings::ATT_MIN_FILE_MB && $fields['max_total_mb'] < $fields['max_file_mb'])
+                ? 'Суммарный размер не может быть меньше размера одного файла.' : null,
+            SettingsForm::rangeError($fields['max_files'], 'Количество файлов', Settings::ATT_MIN_FILES, Settings::ATT_MAX_FILES),
+            $fields['extensions'] === [] ? 'Укажите хотя бы один разрешённый формат (например: jpg, png, pdf, zip).' : null,
+        ], SettingsForm::pixels($fields, [
             'thumb_width' => 'Ширина миниатюры', 'thumb_height' => 'Высота миниатюры',
             'image_max_width' => 'Максимальная ширина изображения', 'image_max_height' => 'Максимальная высота изображения',
             'resize_width' => 'Ширина уменьшения', 'resize_height' => 'Высота уменьшения',
-        ] as $key => $label) {
-            if ($fields[$key] < Settings::ATT_DIM_MIN || $fields[$key] > Settings::ATT_DIM_MAX) {
-                $errors[] = $label . ': укажите число пикселей от ' . Settings::ATT_DIM_MIN . ' до ' . Settings::ATT_DIM_MAX . '.';
-            }
-        }
+        ], Settings::ATT_DIM_MIN, Settings::ATT_DIM_MAX)));
 
         if ($errors) {
-            foreach ($errors as $error) Session::flash('error', $error);
-            $old = $fields;
-            $old['extensions'] = implode(', ', $fields['extensions']);
+            $old = SettingsForm::joined($fields, 'extensions');
             $old['dedup_probe'] = $fields['dedup_probe'] ? '1' : '0';
-            Session::flashOld($old + ['form' => 'attachments', 'tab' => Request::input('tab', 'main')]);
-            redirect('/admin/attachments');
+            SettingsForm::reject(
+                $errors,
+                $old + ['form' => 'attachments', 'tab' => Request::input('tab', 'main')],
+                '/admin/attachments'
+            );
         }
 
         Settings::saveAttachments($fields);
 
-        $logCurrent = $current;
-        $logCurrent['extensions'] = implode(', ', $current['extensions']);
-        $logFields = $fields;
-        $logFields['extensions'] = implode(', ', $fields['extensions']);
-
-        $changes = ModerationLog::diff($logCurrent, $logFields, [
-            'enabled'          => 'вложения включены',
-            'max_file_mb'      => 'размер одного файла, МБ',
-            'max_total_mb'     => 'суммарный размер, МБ',
-            'max_files'        => 'количество файлов',
-            'extensions'       => 'разрешённые форматы',
-            'thumbs'           => 'миниатюры',
-            'thumb_width'      => 'ширина миниатюры',
-            'thumb_height'     => 'высота миниатюры',
-            'image_max_width'  => 'макс. ширина изображения',
-            'image_max_height' => 'макс. высота изображения',
-            'resize_width'     => 'ширина уменьшения',
-            'resize_height'    => 'высота уменьшения',
-            'dedup_probe'      => 'пробник по хэшу (без передачи байтов)',
-        ]);
-
-        ModerationLog::record(
+        SettingsForm::saved(
+            SettingsForm::joined($current, 'extensions'),
+            SettingsForm::joined($fields, 'extensions'),
+            [
+                'enabled'          => 'вложения включены',
+                'max_file_mb'      => 'размер одного файла, МБ',
+                'max_total_mb'     => 'суммарный размер, МБ',
+                'max_files'        => 'количество файлов',
+                'extensions'       => 'разрешённые форматы',
+                'thumbs'           => 'миниатюры',
+                'thumb_width'      => 'ширина миниатюры',
+                'thumb_height'     => 'высота миниатюры',
+                'image_max_width'  => 'макс. ширина изображения',
+                'image_max_height' => 'макс. высота изображения',
+                'resize_width'     => 'ширина уменьшения',
+                'resize_height'    => 'высота уменьшения',
+                'dedup_probe'      => 'пробник по хэшу (без передачи байтов)',
+            ],
             'attachment.settings',
-            $changes === [] ? 'Настройки вложений сохранены без изменений' : 'Настройки вложений: ' . implode('; ', $changes),
-            0,
-            $logFields
+            'Настройки вложений',
+            '/admin/attachments'
         );
-
-        Session::flash('success', 'Настройки вложений сохранены.');
-        redirect('/admin/attachments');
     }
 }

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Controllers\Admin;
 
+use App\Controllers\ReactionForm;
 use App\Core\Paginator;
 use App\Core\Request;
 use App\Core\Session;
@@ -17,11 +18,17 @@ use App\Models\Settings;
  * Сохранение — в лог модерации; настройки бампают ContentVersion.
  * Страницы раздела — только чтение: файлы-сироты дочистает cron-группа
  * «dedup» (Reaction::gcFiles), побочного удаления файлов на GET нет.
+ *
+ * Механика формы каталога (название, приём файла, позиция, отказы) общая с
+ * личными реакциями пользователя и живёт в App\Controllers\ReactionForm;
+ * здесь остаются политики админки: право admin.content, position/is_visible,
+ * имена форм, адреса возврата и записи лога модерации.
+ *
+ * Механика формы настроек (чтение полей, диапазоны, отказ, лог) общая
+ * для разделов и живёт в SettingsForm; здесь остаются политики раздела.
  */
 final class ReactionController extends BaseController
 {
-    private const ENCODING_ERROR = 'Текст содержит недопустимые символы: ожидается корректный UTF-8 без управляющих символов.';
-
     public function index(): void
     {
         $this->requirePermission('admin.content');
@@ -42,64 +49,54 @@ final class ReactionController extends BaseController
         // Только POST: снятый чекбокс в POST отсутствует, а input() подмешал бы
         // $_GET и включил реакции ссылкой ?enabled=1 вопреки форме.
         $fields = [
-            'enabled'        => Request::post('enabled') === '1',
-            'allow_self'     => Request::post('allow_self') === '1',
-            'max_file_kb'    => (int)Request::post('max_file_kb', (string)$current['max_file_kb']),
-            'max_width'      => (int)Request::post('max_width', (string)$current['max_width']),
-            'max_height'     => (int)Request::post('max_height', (string)$current['max_height']),
+            'enabled'        => SettingsForm::bool('enabled', true),
+            'allow_self'     => SettingsForm::bool('allow_self', true),
+            'max_file_kb'    => SettingsForm::int('max_file_kb', (string)$current['max_file_kb'], true),
+            'max_width'      => SettingsForm::int('max_width', (string)$current['max_width'], true),
+            'max_height'     => SettingsForm::int('max_height', (string)$current['max_height'], true),
             'formats'        => Settings::normalizeReactionFormats(Request::postArray('formats')),
-            'personal_limit' => (int)Request::post('personal_limit', (string)$current['personal_limit']),
-            'max_per_post'   => (int)Request::post('max_per_post', (string)$current['max_per_post']),
-            'personal_quota_kb' => (int)Request::post('personal_quota_kb', (string)$current['personal_quota_kb']),
+            'personal_limit' => SettingsForm::int('personal_limit', (string)$current['personal_limit'], true),
+            'max_per_post'   => SettingsForm::int('max_per_post', (string)$current['max_per_post'], true),
+            'personal_quota_kb' => SettingsForm::int('personal_quota_kb', (string)$current['personal_quota_kb'], true),
         ];
 
-        $errors = [];
-        if ($fields['max_file_kb'] < Settings::REACT_MIN_KB || $fields['max_file_kb'] > Settings::REACT_MAX_KB) {
-            $errors[] = 'Размер файла: укажите число КБ от ' . Settings::REACT_MIN_KB . ' до ' . Settings::REACT_MAX_KB . '.';
-        }
-        foreach (['max_width' => 'Максимальная ширина', 'max_height' => 'Максимальная высота'] as $key => $label) {
-            if ($fields[$key] < Settings::REACT_DIM_MIN || $fields[$key] > Settings::REACT_DIM_MAX) {
-                $errors[] = $label . ': укажите число пикселей от ' . Settings::REACT_DIM_MIN . ' до ' . Settings::REACT_DIM_MAX . '.';
-            }
-        }
-        if ($fields['formats'] === []) $errors[] = 'Отметьте хотя бы один разрешённый формат изображения.';
-        if ($fields['personal_limit'] < Settings::REACT_PERSONAL_MIN || $fields['personal_limit'] > Settings::REACT_PERSONAL_MAX) {
-            $errors[] = 'Личные реакции: укажите число от ' . Settings::REACT_PERSONAL_MIN . ' до ' . Settings::REACT_PERSONAL_MAX . '.';
-        }
-        if ($fields['max_per_post'] < Settings::REACT_PER_POST_MIN || $fields['max_per_post'] > Settings::REACT_PER_POST_MAX) {
-            $errors[] = 'Реакций на сообщение: укажите число от ' . Settings::REACT_PER_POST_MIN . ' до ' . Settings::REACT_PER_POST_MAX . '.';
-        }
-        if ($fields['personal_quota_kb'] < Settings::REACT_QUOTA_MIN || $fields['personal_quota_kb'] > Settings::REACT_QUOTA_MAX) {
-            $errors[] = 'Квота личных реакций: укажите число КБ от ' . Settings::REACT_QUOTA_MIN . ' до ' . Settings::REACT_QUOTA_MAX . '.';
-        }
+        $errors = SettingsForm::collect(array_merge(
+            [SettingsForm::rangeError($fields['max_file_kb'], 'Размер файла', Settings::REACT_MIN_KB, Settings::REACT_MAX_KB, 'КБ')],
+            SettingsForm::pixels($fields, [
+                'max_width' => 'Максимальная ширина', 'max_height' => 'Максимальная высота',
+            ], Settings::REACT_DIM_MIN, Settings::REACT_DIM_MAX),
+            [
+                $fields['formats'] === [] ? 'Отметьте хотя бы один разрешённый формат изображения.' : null,
+                SettingsForm::rangeError($fields['personal_limit'], 'Личные реакции', Settings::REACT_PERSONAL_MIN, Settings::REACT_PERSONAL_MAX),
+                SettingsForm::rangeError($fields['max_per_post'], 'Реакций на сообщение', Settings::REACT_PER_POST_MIN, Settings::REACT_PER_POST_MAX),
+                SettingsForm::rangeError($fields['personal_quota_kb'], 'Квота личных реакций', Settings::REACT_QUOTA_MIN, Settings::REACT_QUOTA_MAX, 'КБ'),
+            ]
+        ));
 
         if ($errors) {
-            foreach ($errors as $error) Session::flash('error', $error);
-            $old = $fields;
-            $old['formats'] = implode(', ', $fields['formats']);
-            Session::flashOld(array_merge($old, ['form' => 'reactions']));
-            redirect('/admin/reactions');
+            SettingsForm::reject(
+                $errors,
+                array_merge(SettingsForm::joined($fields, 'formats'), ['form' => 'reactions']),
+                '/admin/reactions'
+            );
         }
 
         Settings::saveReactions($fields);
 
-        $before = $current;
-        $before['formats'] = implode(', ', $current['formats']);
-        $after = $fields;
-        $after['formats'] = implode(', ', $fields['formats']);
-        $changes = ModerationLog::diff($before, $after, [
-            'enabled' => 'реакции включены', 'allow_self' => 'реакции на свои сообщения',
-            'max_file_kb' => 'размер файла, КБ', 'max_width' => 'макс. ширина, px',
-            'max_height' => 'макс. высота, px', 'formats' => 'разрешённые форматы',
-            'personal_limit' => 'лимит личных реакций',
-            'max_per_post' => 'реакций на сообщение', 'personal_quota_kb' => 'квота личных реакций, КБ',
-        ]);
-        ModerationLog::record('reaction.settings',
-            $changes === [] ? 'Настройки реакций сохранены без изменений' : 'Настройки реакций: ' . implode('; ', $changes),
-            0, $after);
-
-        Session::flash('success', 'Настройки реакций сохранены.');
-        redirect('/admin/reactions');
+        SettingsForm::saved(
+            SettingsForm::joined($current, 'formats'),
+            SettingsForm::joined($fields, 'formats'),
+            [
+                'enabled' => 'реакции включены', 'allow_self' => 'реакции на свои сообщения',
+                'max_file_kb' => 'размер файла, КБ', 'max_width' => 'макс. ширина, px',
+                'max_height' => 'макс. высота, px', 'formats' => 'разрешённые форматы',
+                'personal_limit' => 'лимит личных реакций',
+                'max_per_post' => 'реакций на сообщение', 'personal_quota_kb' => 'квота личных реакций, КБ',
+            ],
+            'reaction.settings',
+            'Настройки реакций',
+            '/admin/reactions'
+        );
     }
 
     // ---------- Каталог (и модерация личных) ----------
@@ -109,31 +106,20 @@ final class ReactionController extends BaseController
         $this->requirePermission('admin.content');
         $s = Settings::reactions();
 
-        $title = trim(Request::postText('title'));
-        $position = max(0, min(1000, (int)Request::post('position', '0')));
-        $errors = [];
-        if (Request::invalidText() !== []) $errors[] = self::ENCODING_ERROR;
-        $titleError = Reaction::titleError($title);
-        if ($titleError !== null) $errors[] = $titleError;
-        $upload = null;
-        $file = $_FILES['file'] ?? null;
-        if (!is_array($file) || (int)($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
-            $errors[] = 'Выберите изображение реакции.';
-        } else {
-            $upload = Reaction::validateUpload($file, $s);
-            if (empty($upload['ok'])) $errors[] = (string)$upload['error'];
-        }
+        [$title, $errors] = ReactionForm::title();
+        $position = ReactionForm::position();
+        $file = ReactionForm::upload($s, true);
+        if ($file['error'] !== null) $errors[] = $file['error'];
+
         if ($errors) {
-            foreach ($errors as $error) Session::flash('error', $error);
-            Session::flashOld(['form' => 'reaction_new', 'title' => $title, 'position' => $position]);
-            redirect('/admin/reactions');
+            ReactionForm::reject($errors, [
+                'form' => 'reaction_new', 'title' => $title, 'position' => $position,
+            ], '/admin/reactions');
         }
 
+        $upload = $file['upload'];
         $result = Reaction::create($title, 0, true, $position, $upload);
-        if (empty($result['ok'])) {
-            Session::flash('error', (string)$result['error']);
-            redirect('/admin/reactions');
-        }
+        if (empty($result['ok'])) ReactionForm::saveFailed((string)$result['error'], '/admin/reactions');
         ModerationLog::record('reaction.create', 'Реакция «' . $title . '» добавлена в каталог', 0,
             ['reaction_id' => (int)$result['id'], 'ext' => $upload['ext'], 'size' => $upload['size']]);
         Session::flash('success', 'Реакция добавлена.');
@@ -155,40 +141,29 @@ final class ReactionController extends BaseController
         if ($r === null) $this->abort(404, 'Реакция не найдена.');
         $s = Settings::reactions();
 
-        $title = trim(Request::postText('title'));
-        $errors = [];
-        if (Request::invalidText() !== []) $errors[] = self::ENCODING_ERROR;
-        $titleError = Reaction::titleError($title);
-        if ($titleError !== null) $errors[] = $titleError;
+        [$title, $errors] = ReactionForm::title();
         $fields = [
             'title' => $title,
-            'position' => max(0, min(1000, (int)Request::post('position', (string)$r['position']))),
+            'position' => ReactionForm::position((string)$r['position']),
             'is_visible' => Request::post('is_visible') === '1',
         ];
-        $upload = null;
-        $file = $_FILES['file'] ?? null;
-        if (is_array($file) && (int)($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
-            $upload = Reaction::validateUpload($file, $s);
-            if (empty($upload['ok'])) $errors[] = (string)$upload['error'];
-        }
+        $file = ReactionForm::upload($s, false);
+        if ($file['error'] !== null) $errors[] = $file['error'];
+
+        $editUrl = '/admin/reactions/' . $r['id'] . '/edit';
         if ($errors) {
-            foreach ($errors as $error) Session::flash('error', $error);
             // Не теряем введённое: форма правки читает old() для title/position/is_visible.
-            Session::flashOld([
+            ReactionForm::reject($errors, [
                 'form' => 'reaction_edit',
                 'title' => $title,
                 'position' => $fields['position'],
                 'is_visible' => $fields['is_visible'] ? '1' : '0',
-            ]);
-            redirect('/admin/reactions/' . $r['id'] . '/edit');
+            ], $editUrl);
         }
 
-        $result = Reaction::update($r['id'], $fields, $upload);
-        if (empty($result['ok'])) {
-            Session::flash('error', (string)$result['error']);
-            redirect('/admin/reactions/' . $r['id'] . '/edit');
-        }
-        ModerationLog::record('reaction.update', 'Реакция «' . $title . '» изменена' . ($upload !== null ? ' (заменён файл)' : ''),
+        $result = Reaction::update($r['id'], $fields, $file['upload']);
+        if (empty($result['ok'])) ReactionForm::saveFailed((string)$result['error'], $editUrl);
+        ModerationLog::record('reaction.update', 'Реакция «' . $title . '» изменена' . ($file['upload'] !== null ? ' (заменён файл)' : ''),
             0, ['reaction_id' => $r['id'], 'owner_id' => $r['owner_id']]);
         Session::flash('success', 'Реакция обновлена.');
         redirect($this->back($r));

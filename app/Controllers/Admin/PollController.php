@@ -4,8 +4,6 @@ declare(strict_types=1);
 namespace App\Controllers\Admin;
 
 use App\Core\Request;
-use App\Core\Session;
-use App\Models\ModerationLog;
 use App\Models\Settings;
 
 /**
@@ -19,6 +17,9 @@ use App\Models\Settings;
  *
  * Выключение блокирует создание и правку опросов; голосование в существующих
  * опросах продолжается до их срока, удаление доступно всегда.
+ *
+ * Механика формы настроек (чтение полей, диапазоны, отказ, лог) общая
+ * для разделов и живёт в SettingsForm; здесь остаются политики раздела.
  */
 final class PollController extends BaseController
 {
@@ -37,48 +38,13 @@ final class PollController extends BaseController
         $this->requirePermission('admin.content');
         $current = Settings::polls();
 
-        $minOptions       = (int)Request::input('min_options', (string)$current['min_options']);
-        $maxOptions       = (int)Request::input('max_options', (string)$current['max_options']);
-        $questionMin      = (int)Request::input('question_min_length', (string)$current['question_min_length']);
-        $questionMax      = (int)Request::input('question_max_length', (string)$current['question_max_length']);
-        $optionMin        = (int)Request::input('option_min_length', (string)$current['option_min_length']);
-        $optionMax        = (int)Request::input('option_max_length', (string)$current['option_max_length']);
+        $minOptions       = SettingsForm::int('min_options', (string)$current['min_options']);
+        $maxOptions       = SettingsForm::int('max_options', (string)$current['max_options']);
+        $questionMin      = SettingsForm::int('question_min_length', (string)$current['question_min_length']);
+        $questionMax      = SettingsForm::int('question_max_length', (string)$current['question_max_length']);
+        $optionMin        = SettingsForm::int('option_min_length', (string)$current['option_min_length']);
+        $optionMax        = SettingsForm::int('option_max_length', (string)$current['option_max_length']);
         $durationsRaw     = trim((string)Request::input('durations', implode(', ', $current['durations'])));
-
-        $errors = [];
-        if ($minOptions < Settings::POLL_MIN_OPTIONS || $minOptions > Settings::POLL_MAX_OPTIONS) {
-            $errors[] = 'Минимум вариантов ответа: укажите число от '
-                . Settings::POLL_MIN_OPTIONS . ' до ' . Settings::POLL_MAX_OPTIONS . '.';
-        }
-        if ($maxOptions < Settings::POLL_MIN_OPTIONS || $maxOptions > Settings::POLL_MAX_OPTIONS) {
-            $errors[] = 'Максимум вариантов ответа: укажите число от '
-                . Settings::POLL_MIN_OPTIONS . ' до ' . Settings::POLL_MAX_OPTIONS . '.';
-        }
-        if ($minOptions > $maxOptions) {
-            $errors[] = 'Минимум вариантов ответа не может превышать максимум.';
-        }
-        if ($questionMin < Settings::POLL_MIN_QUESTION || $questionMin > Settings::POLL_MAX_QUESTION) {
-            $errors[] = 'Минимальная длина вопроса: укажите число символов от '
-                . Settings::POLL_MIN_QUESTION . ' до ' . Settings::POLL_MAX_QUESTION . '.';
-        }
-        if ($questionMax < Settings::POLL_MIN_QUESTION || $questionMax > Settings::POLL_MAX_QUESTION) {
-            $errors[] = 'Максимальная длина вопроса: укажите число символов от '
-                . Settings::POLL_MIN_QUESTION . ' до ' . Settings::POLL_MAX_QUESTION . '.';
-        }
-        if ($questionMin > $questionMax) {
-            $errors[] = 'Минимальная длина вопроса не может превышать максимальную.';
-        }
-        if ($optionMin < Settings::POLL_MIN_OPTION || $optionMin > Settings::POLL_MAX_OPTION) {
-            $errors[] = 'Минимальная длина варианта ответа: укажите число символов от '
-                . Settings::POLL_MIN_OPTION . ' до ' . Settings::POLL_MAX_OPTION . '.';
-        }
-        if ($optionMax < Settings::POLL_MIN_OPTION || $optionMax > Settings::POLL_MAX_OPTION) {
-            $errors[] = 'Максимальная длина варианта ответа: укажите число символов от '
-                . Settings::POLL_MIN_OPTION . ' до ' . Settings::POLL_MAX_OPTION . '.';
-        }
-        if ($optionMin > $optionMax) {
-            $errors[] = 'Минимальная длина варианта ответа не может превышать максимальную.';
-        }
 
         // Длительности: целые минуты через запятую/пробел/точку с запятой.
         $tokens = preg_split('/[\s,;]+/', $durationsRaw) ?: [];
@@ -92,19 +58,26 @@ final class PollController extends BaseController
                 $invalid[] = $token;
             }
         }
-        if ($valid === []) {
-            $errors[] = 'Длительность голосования: перечислите хотя бы одно значение в минутах (0 — бессрочно).';
-        }
-        if ($invalid !== []) {
-            $errors[] = 'Длительность голосования: недопустимые значения «' . implode('», «', $invalid)
-                . '» — целые минуты от 0 до ' . Settings::POLL_MAX_DURATION . '.';
-        }
-        if (count($valid) > Settings::POLL_MAX_DURATIONS) {
-            $errors[] = 'Длительность голосования: не больше ' . Settings::POLL_MAX_DURATIONS . ' значений.';
-        }
+
+        $errors = SettingsForm::collect([
+            SettingsForm::rangeError($minOptions, 'Минимум вариантов ответа', Settings::POLL_MIN_OPTIONS, Settings::POLL_MAX_OPTIONS),
+            SettingsForm::rangeError($maxOptions, 'Максимум вариантов ответа', Settings::POLL_MIN_OPTIONS, Settings::POLL_MAX_OPTIONS),
+            $minOptions > $maxOptions ? 'Минимум вариантов ответа не может превышать максимум.' : null,
+            SettingsForm::rangeError($questionMin, 'Минимальная длина вопроса', Settings::POLL_MIN_QUESTION, Settings::POLL_MAX_QUESTION, 'символов'),
+            SettingsForm::rangeError($questionMax, 'Максимальная длина вопроса', Settings::POLL_MIN_QUESTION, Settings::POLL_MAX_QUESTION, 'символов'),
+            $questionMin > $questionMax ? 'Минимальная длина вопроса не может превышать максимальную.' : null,
+            SettingsForm::rangeError($optionMin, 'Минимальная длина варианта ответа', Settings::POLL_MIN_OPTION, Settings::POLL_MAX_OPTION, 'символов'),
+            SettingsForm::rangeError($optionMax, 'Максимальная длина варианта ответа', Settings::POLL_MIN_OPTION, Settings::POLL_MAX_OPTION, 'символов'),
+            $optionMin > $optionMax ? 'Минимальная длина варианта ответа не может превышать максимальную.' : null,
+            $valid === [] ? 'Длительность голосования: перечислите хотя бы одно значение в минутах (0 — бессрочно).' : null,
+            $invalid !== [] ? 'Длительность голосования: недопустимые значения «' . implode('», «', $invalid)
+                . '» — целые минуты от 0 до ' . Settings::POLL_MAX_DURATION . '.' : null,
+            count($valid) > Settings::POLL_MAX_DURATIONS
+                ? 'Длительность голосования: не больше ' . Settings::POLL_MAX_DURATIONS . ' значений.' : null,
+        ]);
 
         $fields = [
-            'enabled'             => Request::input('enabled') === '1',
+            'enabled'             => SettingsForm::bool('enabled'),
             'min_options'         => $minOptions,
             'max_options'         => $maxOptions,
             'question_min_length' => $questionMin,
@@ -115,40 +88,34 @@ final class PollController extends BaseController
         ];
 
         if ($errors) {
-            foreach ($errors as $error) Session::flash('error', $error);
             // durations в old — исходная строка, чтобы админ видел свой ввод.
-            Session::flashOld(array_merge($fields, ['form' => 'polls', 'durations' => $durationsRaw]));
-            redirect('/admin/polls');
+            SettingsForm::reject(
+                $errors,
+                array_merge($fields, ['form' => 'polls', 'durations' => $durationsRaw]),
+                '/admin/polls'
+            );
         }
 
         Settings::savePolls($fields);
 
-        $before = $current;
-        $before['durations'] = implode(', ', $current['durations']);
-        $after = $fields;
-        $after['durations'] = implode(', ', $fields['durations']);
-
-        $changes = ModerationLog::diff($before, $after, [
-            'enabled'             => 'опросы включены',
-            'min_options'         => 'минимум вариантов ответа',
-            'max_options'         => 'максимум вариантов ответа',
-            'question_min_length' => 'минимальная длина вопроса',
-            'question_max_length' => 'максимальная длина вопроса',
-            'option_min_length'   => 'минимальная длина варианта ответа',
-            'option_max_length'   => 'максимальная длина варианта ответа',
-            'durations'           => 'длительности голосования, мин',
-        ]);
-
-        ModerationLog::record(
+        // В context — исходные поля (длительности массивом), в diff — строки.
+        SettingsForm::saved(
+            SettingsForm::joined($current, 'durations'),
+            SettingsForm::joined($fields, 'durations'),
+            [
+                'enabled'             => 'опросы включены',
+                'min_options'         => 'минимум вариантов ответа',
+                'max_options'         => 'максимум вариантов ответа',
+                'question_min_length' => 'минимальная длина вопроса',
+                'question_max_length' => 'максимальная длина вопроса',
+                'option_min_length'   => 'минимальная длина варианта ответа',
+                'option_max_length'   => 'максимальная длина варианта ответа',
+                'durations'           => 'длительности голосования, мин',
+            ],
             'content.settings',
-            $changes === []
-                ? 'Настройки опросов сохранены без изменений'
-                : 'Настройки опросов: ' . implode('; ', $changes),
-            0,
+            'Настройки опросов',
+            '/admin/polls',
             $fields
         );
-
-        Session::flash('success', 'Настройки опросов сохранены.');
-        redirect('/admin/polls');
     }
 }
