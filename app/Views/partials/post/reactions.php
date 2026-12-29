@@ -5,8 +5,8 @@
  * перехватывает submit и обновляет чипы из JSON; без JS — обычный POST).
  * Без права reaction.use — неинтерактивные span: сервер тумблер отклонит,
  * предлагать его не нужно. Гость — клик открывает окно входа (data-auth-open,
- * как везде на форуме). Приватная чужая реакция видна, но помечена замком:
- * использовать её может только автор.
+ * как везде на форуме). Чужих приватных реакций в пикере нет вовсе — их
+ * отсекает модель; иконки уже стоящих отметок рисуются как обычно.
  *
  * @var array       $topic
  * @var array       $post
@@ -26,7 +26,7 @@ $loginUrl = url('/login');
 ?>
 <div class="flex flex-wrap items-center gap-2 px-4 pb-4" data-reactions
      data-action="<?= e($action) ?>" data-return="<?= e($return) ?>" data-csrf-url="<?= e(url('/auth/csrf')) ?>">
-    <span class="flex flex-wrap items-center gap-2" data-reaction-chips>
+    <span class="flex flex-wrap items-center gap-2" data-reaction-chips aria-live="polite">
         <?php foreach ($panel['items'] as $item): ?>
             <?php if ($isGuest): ?>
                 <a class="reaction-chip" href="<?= e($loginUrl) ?>" data-auth-open="login" title="<?= e($item['title']) ?>">
@@ -38,6 +38,7 @@ $loginUrl = url('/login');
                     <?= csrf_field() ?>
                     <input type="hidden" name="reaction_id" value="<?= (int)$item['id'] ?>">
                     <input type="hidden" name="return_to" value="<?= e($return) ?>">
+                    <input type="hidden" name="desired" value="<?= $item['mine'] ? 'off' : 'on' ?>">
                     <button type="submit" class="reaction-chip<?= $item['mine'] ? ' is-mine' : '' ?>"
                             aria-pressed="<?= $item['mine'] ? 'true' : 'false' ?>" title="<?= e($item['title']) ?>">
                         <img src="<?= e($item['url']) ?>" alt="<?= e($item['title']) ?>" width="20" height="20" loading="lazy">
@@ -60,23 +61,15 @@ $loginUrl = url('/login');
                 <summary class="reaction-chip" title="Добавить реакцию"><i class="fa-regular fa-face-smile" aria-hidden="true"></i>+</summary>
                 <div class="reaction-picker__pop">
                     <?php foreach ($panel['picker'] as $r): ?>
-                        <?php $locked = !empty($r['locked']); $itemTitle = e($r['title']) . ($locked ? ' — приватная, только автор' : ''); ?>
-                        <?php if ($isGuest): ?>
-                            <a class="reaction-picker__item<?= $locked ? ' is-locked' : '' ?>" href="<?= e($loginUrl) ?>" data-auth-open="login" title="<?= $itemTitle ?>">
+                        <form method="post" action="<?= e($action) ?>" data-reaction-form>
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="reaction_id" value="<?= (int)$r['id'] ?>">
+                            <input type="hidden" name="return_to" value="<?= e($return) ?>">
+                            <input type="hidden" name="desired" value="on">
+                            <button type="submit" class="reaction-picker__item" title="<?= e($r['title']) ?>">
                                 <img src="<?= e($r['url']) ?>" alt="<?= e($r['title']) ?>" width="24" height="24" loading="lazy">
-                                <?php if ($locked): ?><i class="fa-solid fa-lock reaction-picker__lock" aria-hidden="true"></i><?php endif; ?>
-                            </a>
-                        <?php else: ?>
-                            <form method="post" action="<?= e($action) ?>" data-reaction-form>
-                                <?= csrf_field() ?>
-                                <input type="hidden" name="reaction_id" value="<?= (int)$r['id'] ?>">
-                                <input type="hidden" name="return_to" value="<?= e($return) ?>">
-                                <button type="submit" class="reaction-picker__item<?= $locked ? ' is-locked' : '' ?>" title="<?= $itemTitle ?>">
-                                    <img src="<?= e($r['url']) ?>" alt="<?= e($r['title']) ?>" width="24" height="24" loading="lazy">
-                                    <?php if ($locked): ?><i class="fa-solid fa-lock reaction-picker__lock" aria-hidden="true"></i><?php endif; ?>
-                                </button>
-                            </form>
-                        <?php endif; ?>
+                            </button>
+                        </form>
                     <?php endforeach; ?>
                 </div>
             </details>
