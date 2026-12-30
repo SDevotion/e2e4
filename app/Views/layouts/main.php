@@ -96,6 +96,10 @@ $siteName   = $isAdmin ? 'Админка' : 'Форум';
         ]) ?>
     <?php endif; ?>
 
+    <?php if ($needReactions): ?>
+        <?= \App\Core\View::partial('partials/reactions/modal') ?>
+    <?php endif; ?>
+
 <?php endif; ?>
 
 <footer class="border-t border-zinc-200">
