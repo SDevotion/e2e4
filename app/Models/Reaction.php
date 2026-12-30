@@ -41,6 +41,11 @@ use App\Core\Paginator;
  * приватность закрывает обнаружение и использование, а не картинку: подмена
  * значка сломала бы чипы, а состав отметок она не меняет.
  *
+ * Право reaction.personal управляет и использованием: после отзыва свои
+ * личные реакции не попадают в пикер и не ставятся (availableFor/usableBy),
+ * а список «Мои реакции» остаётся доступным для просмотра. Стоящие отметки
+ * не трогаются: снять свою можно всегда.
+ *
  * Стриппинг метаданных и сканирование анимации — в App\Core\ImageMeta
  * (общий байтовый компонент с Attachment, без GD и без I/O). Анимация
  * GIF/WebP сохраняется, превышение размеров — отказ, а не ресайз.
@@ -636,8 +641,10 @@ final class Reaction
     }
 
     /**
-     * Пикер доступных: глобальные (по позиции) → свои (включая приватные) →
-     * чужие ПУБЛИЧНЫЕ (новые сверху), всего не больше PICKER_LIMIT.
+     * Пикер доступных: глобальные (по позиции) → свои (включая приватные,
+     * только с правом reaction.personal) → чужие ПУБЛИЧНЫЕ (новые сверху),
+     * всего не больше PICKER_LIMIT. Отзыв права убирает свои личные из
+     * пикера: использовать их после отзыва тоже нельзя (usableBy).
      * Глобальные ограничены квотой PICKER_GLOBAL_QUOTA, свои берут всё
      * оставшееся место: большой каталог админа не вытесняет личные реакции.
      * Чужая приватная в пикер не попадает вовсе — она личная: её не показывают
@@ -652,7 +659,7 @@ final class Reaction
               ORDER BY position ASC, id ASC LIMIT ' . self::PICKER_GLOBAL_QUOTA
         );
         $left = self::PICKER_LIMIT - count($rows);
-        if ($userId > 0 && $left > 0) {
+        if ($userId > 0 && $left > 0 && self::personalAllowed($userId)) {
             $rows = array_merge($rows, Db::rows(
                 'SELECT * FROM reactions WHERE owner_id = ? AND is_visible = 1 ORDER BY id DESC LIMIT ' . $left, [$userId]
             ));
@@ -747,11 +754,33 @@ final class Reaction
         return $items;
     }
 
-    /** Доступность реакции для постановки (сервер — единственный арбитр). */
+    /**
+     * Доступность реакции для постановки (сервер — единственный арбитр).
+     * Глобальная — всем; чужая личная — только публичная; СВОЯ личная —
+     * лишь с правом reaction.personal: отзыв права закрывает и использование
+     * своих реакций (в пикере их тоже нет). Снятие своей отметки этот метод
+     * не проверяет — оно разрешено всегда (правила постановки, не снятия).
+     */
     public static function usableBy(array $r, int $userId): bool
     {
         if (empty($r['is_visible'])) return false;
-        return (int)$r['owner_id'] === 0 || !empty($r['is_public']) || (int)$r['owner_id'] === $userId;
+        $owner = (int)$r['owner_id'];
+        if ($owner === 0) return true;
+        if ($owner === $userId) return self::personalAllowed($userId);
+        return !empty($r['is_public']);
+    }
+
+    /**
+     * Право reaction.personal для произвольного пользователя. В веб-запросе
+     * это обычно смотрящий (Auth::user() без чтения БД); в тестах/фоне id
+     * может не совпадать с сессией — берём строку users. Заблокированный и
+     * несуществующий аккаунт права не имеют (Gate вернёт false).
+     */
+    private static function personalAllowed(int $userId): bool
+    {
+        if ($userId <= 0) return false;
+        $user = Auth::id() === $userId ? Auth::user() : User::find($userId);
+        return Gate::allows($user, 'reaction.personal');
     }
 
     // ---------- Файлы (ReactionFiles) ----------
