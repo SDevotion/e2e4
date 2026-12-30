@@ -44,7 +44,7 @@ final class PollController extends BaseController
         $questionMax      = SettingsForm::int('question_max_length', (string)$current['question_max_length']);
         $optionMin        = SettingsForm::int('option_min_length', (string)$current['option_min_length']);
         $optionMax        = SettingsForm::int('option_max_length', (string)$current['option_max_length']);
-        $durationsRaw     = trim((string)Request::input('durations', implode(', ', $current['durations'])));
+        $durationsRaw     = trim((string)Request::post('durations', implode(', ', $current['durations'])));
 
         // Длительности: целые минуты через запятую/пробел/точку с запятой.
         $tokens = preg_split('/[\s,;]+/', $durationsRaw) ?: [];

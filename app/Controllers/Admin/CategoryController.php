@@ -144,9 +144,9 @@ final class CategoryController extends BaseController
     private function validated(): array
     {
         $fields = [
-            'title'       => trim(Request::text('title')),
-            'description' => trim(Request::text('description')),
-            'position'    => (int)Request::input('position', '0'),
+            'title'       => trim(Request::postText('title')),
+            'description' => trim(Request::postText('description')),
+            'position'    => (int)Request::post('position', '0'),
         ];
         $errors = [];
         if (mb_strlen($fields['title']) < 2 || mb_strlen($fields['title']) > 100) $errors[] = 'Название: от 2 до 100 символов.';

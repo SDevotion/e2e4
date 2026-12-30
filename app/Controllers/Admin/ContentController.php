@@ -33,10 +33,10 @@ final class ContentController extends BaseController
         $current = Settings::content();
 
         $fields = [
-            'hot_enabled'  => Request::input('hot_enabled') === '1',
-            'hot_window'   => (int)Request::input('hot_window', (string)Settings::HOT_DEFAULT_WINDOW),
-            'hot_posts'    => (int)Request::input('hot_posts', (string)Settings::HOT_DEFAULT_POSTS),
-            'hot_duration' => (int)Request::input('hot_duration', (string)Settings::HOT_DEFAULT_DURATION),
+            'hot_enabled'  => Request::post('hot_enabled') === '1',
+            'hot_window'   => (int)Request::post('hot_window', (string)Settings::HOT_DEFAULT_WINDOW),
+            'hot_posts'    => (int)Request::post('hot_posts', (string)Settings::HOT_DEFAULT_POSTS),
+            'hot_duration' => (int)Request::post('hot_duration', (string)Settings::HOT_DEFAULT_DURATION),
         ];
 
         $errors = [];

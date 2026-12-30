@@ -53,7 +53,7 @@ final class AttachmentController extends BaseController
             'max_file_mb'      => SettingsForm::int('max_file_mb', (string)Settings::ATT_DEFAULT_MAX_FILE_MB),
             'max_total_mb'     => SettingsForm::int('max_total_mb', (string)Settings::ATT_DEFAULT_MAX_TOTAL_MB),
             'max_files'        => SettingsForm::int('max_files', (string)Settings::ATT_DEFAULT_MAX_FILES),
-            'extensions'       => Settings::normalizeExtensions(Request::input('extensions', '')),
+            'extensions'       => Settings::normalizeExtensions(Request::post('extensions', '')),
             'thumbs'           => SettingsForm::bool('thumbs'),
             'thumb_width'      => SettingsForm::int('thumb_width', '240'),
             'thumb_height'     => SettingsForm::int('thumb_height', '160'),
@@ -61,7 +61,7 @@ final class AttachmentController extends BaseController
             'image_max_height' => SettingsForm::int('image_max_height', '1080'),
             'resize_width'     => SettingsForm::int('resize_width', '1280'),
             'resize_height'    => SettingsForm::int('resize_height', '720'),
-            'dedup_probe'      => SettingsForm::bool('dedup_probe', false, !empty($current['dedup_probe']) ? '1' : '0'),
+            'dedup_probe'      => SettingsForm::bool('dedup_probe', !empty($current['dedup_probe']) ? '1' : '0'),
         ];
 
         $errors = SettingsForm::collect(array_merge([
@@ -84,6 +84,7 @@ final class AttachmentController extends BaseController
             $old['dedup_probe'] = $fields['dedup_probe'] ? '1' : '0';
             SettingsForm::reject(
                 $errors,
+                // tab — состояние вида (GET-чтение), не поле мутации: из query допустимо.
                 $old + ['form' => 'attachments', 'tab' => Request::input('tab', 'main')],
                 '/admin/attachments'
             );

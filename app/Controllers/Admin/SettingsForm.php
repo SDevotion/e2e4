@@ -16,27 +16,30 @@ use App\Models\ModerationLog;
  * ЧЕГО ЗДЕСЬ НЕТ намеренно — политик, которые у разделов РАЗНЫЕ:
  *  - состав полей и их дефолты (реакции/опросы/сообщения берут текущие
  *    настройки, вложения — константы Settings::ATT_DEFAULT_*);
- *  - источник значения: $postOnly=true — только POST (реакции), false —
- *    Request::input(), где query участвует для отсутствующего в POST поля;
  *  - порядок проверок, межполевые правила и состав flashOld (у вложений
  *    есть вкладка tab, у опросов в old уходит ИСХОДНАЯ строка durations);
  *  - действие лога (у опросов content.settings — отдельного действия в
  *    реестре нет) и что именно кладётся в context.
  * Порядок ошибок задаёт вызывающий: collect() лишь отбрасывает пустые
  * проверки, ничего не переставляя.
+ *
+ * Источник значения — ТОЛЬКО POST (Request::post): query не участвует в
+ * мутациях ни для одного раздела; снятый чекбокс в POST отсутствует и не
+ * может быть включён ссылкой ?enabled=1. Дефолт отсутствующего поля задаёт
+ * вызывающий (текущие настройки или константы раздела).
  */
 final class SettingsForm
 {
-    /** Целое поле формы; $default — строка, как в HTTP-запросе. */
-    public static function int(string $key, string $default, bool $postOnly = false): int
+    /** Целое поле формы только из POST; $default — строка, как в HTTP-запросе. */
+    public static function int(string $key, string $default): int
     {
-        return (int)($postOnly ? Request::post($key, $default) : Request::input($key, $default));
+        return (int)Request::post($key, $default);
     }
 
-    /** Чекбокс: снятый в POST отсутствует, поэтому «включено» — ровно '1'. */
-    public static function bool(string $key, bool $postOnly = false, string $default = ''): bool
+    /** Чекбокс только из POST: снятый в POST отсутствует, «включено» — ровно '1'. */
+    public static function bool(string $key, string $default = ''): bool
     {
-        return ($postOnly ? Request::post($key, $default) : Request::input($key, $default)) === '1';
+        return Request::post($key, $default) === '1';
     }
 
     /**

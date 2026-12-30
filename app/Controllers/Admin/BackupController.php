@@ -33,9 +33,9 @@ final class BackupController extends BaseController
     public function update(): void
     {
         $this->requirePermission('admin.access');
-        $enabled = Request::input('enabled') === '1';
-        $keep    = (int)Request::input('keep', '7');
-        $period  = (int)Request::input('period_hours', '24');
+        $enabled = Request::post('enabled') === '1';
+        $keep    = (int)Request::post('keep', '7');
+        $period  = (int)Request::post('period_hours', '24');
         $errors = [];
         if ($keep < Settings::BACKUP_KEEP_MIN || $keep > Settings::BACKUP_KEEP_MAX) {
             $errors[] = 'Число копий: от ' . Settings::BACKUP_KEEP_MIN . ' до ' . Settings::BACKUP_KEEP_MAX . '.';
@@ -44,7 +44,7 @@ final class BackupController extends BaseController
             $errors[] = 'Период: от ' . Settings::BACKUP_PERIOD_MIN_H . ' до ' . Settings::BACKUP_PERIOD_MAX_H . ' часов.';
         }
         $include = [];
-        foreach (Settings::BACKUP_CATEGORIES as $key => $meta) $include[$key] = Request::input('include_' . $key) === '1';
+        foreach (Settings::BACKUP_CATEGORIES as $key => $meta) $include[$key] = Request::post('include_' . $key) === '1';
         $fields = ['enabled' => $enabled, 'keep' => $keep, 'period_hours' => $period, 'include' => $include];
         if ($errors) {
             foreach ($errors as $error) Session::flash('error', $error);

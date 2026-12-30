@@ -46,18 +46,17 @@ final class ReactionController extends BaseController
         $this->requirePermission('admin.content');
         $current = Settings::reactions();
 
-        // Только POST: снятый чекбокс в POST отсутствует, а input() подмешал бы
-        // $_GET и включил реакции ссылкой ?enabled=1 вопреки форме.
+        // Источник полей — только POST (SettingsForm): query не участвует.
         $fields = [
-            'enabled'        => SettingsForm::bool('enabled', true),
-            'allow_self'     => SettingsForm::bool('allow_self', true),
-            'max_file_kb'    => SettingsForm::int('max_file_kb', (string)$current['max_file_kb'], true),
-            'max_width'      => SettingsForm::int('max_width', (string)$current['max_width'], true),
-            'max_height'     => SettingsForm::int('max_height', (string)$current['max_height'], true),
+            'enabled'        => SettingsForm::bool('enabled'),
+            'allow_self'     => SettingsForm::bool('allow_self'),
+            'max_file_kb'    => SettingsForm::int('max_file_kb', (string)$current['max_file_kb']),
+            'max_width'      => SettingsForm::int('max_width', (string)$current['max_width']),
+            'max_height'     => SettingsForm::int('max_height', (string)$current['max_height']),
             'formats'        => Settings::normalizeReactionFormats(Request::postArray('formats')),
-            'personal_limit' => SettingsForm::int('personal_limit', (string)$current['personal_limit'], true),
-            'max_per_post'   => SettingsForm::int('max_per_post', (string)$current['max_per_post'], true),
-            'personal_quota_kb' => SettingsForm::int('personal_quota_kb', (string)$current['personal_quota_kb'], true),
+            'personal_limit' => SettingsForm::int('personal_limit', (string)$current['personal_limit']),
+            'max_per_post'   => SettingsForm::int('max_per_post', (string)$current['max_per_post']),
+            'personal_quota_kb' => SettingsForm::int('personal_quota_kb', (string)$current['personal_quota_kb']),
         ];
 
         $errors = SettingsForm::collect(array_merge(

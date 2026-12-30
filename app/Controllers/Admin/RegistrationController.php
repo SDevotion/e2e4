@@ -42,7 +42,7 @@ final class RegistrationController extends BaseController
         $this->requirePermission('admin.users');
         $current = Settings::registration();
 
-        $method = Request::input('method', 'simple');
+        $method = Request::post('method', 'simple');
         if (!isset(Settings::REG_METHODS[$method])) $method = 'simple';
 
         if ($method === 'full' && !Settings::mailReady()) {
@@ -85,7 +85,7 @@ final class RegistrationController extends BaseController
         $this->requirePermission('admin.users');
         $current = Settings::registration();
 
-        $raw = preg_split('/[\s,;]+/', Request::text('blocked_domains')) ?: [];
+        $raw = preg_split('/[\s,;]+/', Request::postText('blocked_domains')) ?: [];
         $domains = [];
         $invalid = [];
         foreach ($raw as $entry) {
@@ -112,7 +112,7 @@ final class RegistrationController extends BaseController
             foreach ($errors as $error) Session::flash('error', $error);
             Session::flashOld([
                 'form'            => 'domains',
-                'blocked_domains' => Request::text('blocked_domains'),
+                'blocked_domains' => Request::postText('blocked_domains'),
             ]);
             redirect('/admin/registration/domains');
         }
@@ -157,11 +157,11 @@ final class RegistrationController extends BaseController
         $current = Settings::registrationParams();
 
         $chars    = Request::postArray('name_chars');
-        $nameMin  = (int)Request::input('name_min', (string)$current['name_min']);
-        $nameMax  = (int)Request::input('name_max', (string)$current['name_max']);
-        $passMin  = (int)Request::input('pass_min', (string)$current['pass_min']);
-        $passMax  = (int)Request::input('pass_max', (string)$current['pass_max']);
-        $actHours = (int)Request::input('activation_hours', (string)$current['activation_hours']);
+        $nameMin  = (int)Request::post('name_min', (string)$current['name_min']);
+        $nameMax  = (int)Request::post('name_max', (string)$current['name_max']);
+        $passMin  = (int)Request::post('pass_min', (string)$current['pass_min']);
+        $passMax  = (int)Request::post('pass_max', (string)$current['pass_max']);
+        $actHours = (int)Request::post('activation_hours', (string)$current['activation_hours']);
 
         // Только известные группы символов; пустой набор недопустим.
         $selected = [];

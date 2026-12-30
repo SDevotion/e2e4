@@ -161,10 +161,10 @@ final class SectionController extends BaseController
     private function validated(): array
     {
         $fields = [
-            'category_id' => (int)Request::input('category_id', '0'),
-            'title'       => trim(Request::text('title')),
-            'description' => trim(Request::text('description')),
-            'position'    => (int)Request::input('position', '0'),
+            'category_id' => (int)Request::post('category_id', '0'),
+            'title'       => trim(Request::postText('title')),
+            'description' => trim(Request::postText('description')),
+            'position'    => (int)Request::post('position', '0'),
         ];
         $errors = [];
         if (Category::find($fields['category_id']) === null) $errors[] = 'Выберите существующую категорию.';

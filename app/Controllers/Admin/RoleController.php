@@ -38,9 +38,9 @@ final class RoleController extends BaseController
     {
         $this->requirePermission('admin.roles');
 
-        $name     = strtolower(trim(Request::input('name')));
-        $label    = trim(Request::text('label'));
-        $position = (int)Request::input('position', '0');
+        $name     = strtolower(trim(Request::post('name')));
+        $label    = trim(Request::postText('label'));
+        $position = (int)Request::post('position', '0');
         $permissions = Gate::normalize(Request::postArray('perm'));
 
         if (Request::invalidText() !== []) {
@@ -91,8 +91,8 @@ final class RoleController extends BaseController
         $role = Role::find((int)$id);
         if (!$role) $this->abort(404, 'Роль не найдена.');
 
-        $label    = trim(Request::text('label'));
-        $position = (int)Request::input('position', '0');
+        $label    = trim(Request::postText('label'));
+        $position = (int)Request::post('position', '0');
         $permissions = Gate::normalize(Request::postArray('perm'), (string)$role['name']);
 
         if (Request::invalidText() !== []) {

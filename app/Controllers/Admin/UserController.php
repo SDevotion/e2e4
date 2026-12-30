@@ -45,7 +45,7 @@ final class UserController extends BaseController
         $this->requirePermission('admin.users');
         $user = $this->findTarget($id);
 
-        $role = Request::input('role');
+        $role = Request::post('role');
         if (Role::findByName($role) === null) {
             $this->formFail(['Неизвестная роль.']);
         }
@@ -132,7 +132,7 @@ final class UserController extends BaseController
     {
         $this->requirePermission('admin.users');
         $user = $this->findTarget($id);
-        $mode = Request::input('mode', 'anonymize');
+        $mode = Request::post('mode', 'anonymize');
 
         [$actorId, $actorName] = ModerationLog::actor();
 

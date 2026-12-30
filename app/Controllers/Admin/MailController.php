@@ -37,19 +37,19 @@ final class MailController extends BaseController
         $this->requirePermission('admin.mail');
         $current = Settings::mail();
 
-        $password = Request::text('password');
+        $password = Request::postText('password');
         if ($password === '') $password = $current['password']; // пустое поле — пароль не менять
 
         $fields = [
-            'enabled'    => Request::input('enabled') === '1',
-            'host'       => trim(Request::input('host')),
-            'port'       => (int)Request::input('port', '465'),
-            'encryption' => Request::input('encryption', 'ssl'),
-            'username'   => trim(Request::text('username')),
+            'enabled'    => Request::post('enabled') === '1',
+            'host'       => trim(Request::post('host')),
+            'port'       => (int)Request::post('port', '465'),
+            'encryption' => Request::post('encryption', 'ssl'),
+            'username'   => trim(Request::postText('username')),
             'password'   => $password,
-            'from_email' => trim(Request::input('from_email')),
-            'from_name'  => trim(Request::text('from_name')),
-            'site_url'   => rtrim(trim(Request::text('site_url')), '/'),
+            'from_email' => trim(Request::post('from_email')),
+            'from_name'  => trim(Request::postText('from_name')),
+            'site_url'   => rtrim(trim(Request::postText('site_url')), '/'),
         ];
         if (!isset(Settings::ENCRYPTIONS[$fields['encryption']])) $fields['encryption'] = 'ssl';
 
@@ -127,7 +127,7 @@ final class MailController extends BaseController
         $this->requirePermission('admin.mail');
         $this->throttle('mail.test', 3, 600, '/admin/mail', (string)Auth::id());
 
-        $to = trim(Request::input('test_email'));
+        $to = trim(Request::post('test_email'));
         if (!filter_var($to, FILTER_VALIDATE_EMAIL)) {
             Session::flash('error', 'Укажите корректный адрес получателя.');
             Session::flashOld(['test_email' => $to]);
