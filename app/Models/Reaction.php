@@ -52,6 +52,10 @@ use App\Core\Paginator;
  *    намеренно: они единственные владеют per-request снапшотами ($items/$rows/
  *    $picker), которые тест-раннер сбрасывает через flush() по именам.
  * Методы каталога и файлов ниже — тонкие обёртки: вызывающие не меняются.
+ *
+ * Состав отметок для интерфейса: в агрегатах чипов 'users' — первые TIP_USERS
+ * имён (тултип при наведении), полный состав с ролями — detailsForPost()
+ * (модалка «Реакции»). Оба чтения публичные: счётчики и так видны всем.
  */
 final class Reaction
 {
@@ -68,6 +72,12 @@ final class Reaction
      * оставшееся место — не меньше PICKER_LIMIT - PICKER_GLOBAL_QUOTA слотов.
      */
     private const PICKER_GLOBAL_QUOTA = 60;
+
+    /**
+     * Сколько имён показываем в тултипе чипа. Остальные прячутся за ссылку
+     * «и ещё N человек…» — она открывает модалку с полным составом.
+     */
+    public const TIP_USERS = 3;
 
     private const MIME = [
         'png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
@@ -128,7 +138,7 @@ final class Reaction
      * Путь картинки. В имени — префикс хэша байтов: файл НЕИЗМЕНЯЕМ, замена
      * картинки даёт новое имя. Поэтому живой файл никогда не перезаписывается
      * (откат транзакции оставляет лишь сироту, а не чужие байты под старым
-     * адресом), а две параллельные правки не мешают друг другу.
+     * адресом), а две параллельных правки не мешают друг другу.
      * Пустой хэш — строка без колонки hash: прежнее имя {id}.{ext}.
      */
     public static function rel(int $id, string $ext, string $hash = ''): string
@@ -446,10 +456,12 @@ final class Reaction
                 'reaction_id' => (int)$r['reaction_id'],
                 'count'       => (int)$r['cnt'],
                 'mine'        => (int)$r['mine'] > 0,
+                'users'       => [],
             ];
             $ids[(int)$r['reaction_id']] = true;
         }
         self::loadRows(array_keys($ids));
+        if ($ids !== []) self::loadTipNames($topicId, $postIds);
     }
 
     /**
@@ -489,10 +501,12 @@ final class Reaction
                 'reaction_id' => (int)$r['reaction_id'],
                 'count'       => (int)$r['cnt'],
                 'mine'        => (int)$r['mine'] > 0,
+                'users'       => [],
             ];
             $ids[(int)$r['reaction_id']] = true;
         }
         self::loadRows(array_keys($ids));
+        if ($ids !== []) self::loadTipNamesPairs(array_values($todo));
     }
 
     /** @param int[] $ids */
@@ -503,6 +517,82 @@ final class Reaction
         $in = implode(',', array_fill(0, count($ids), '?'));
         foreach (Db::rows('SELECT * FROM reactions WHERE id IN (' . $in . ')', $ids) as $r) {
             self::$rows[(int)$r['id']] = self::hydrate($r);
+        }
+    }
+
+    /**
+     * Первые TIP_USERS имён на каждый чип страницы — одним запросом с
+     * ROW_NUMBER() (SQLite ≥ 3.25, PHP ≥ 8.1 несёт новее). Порядок — как
+     * ставились отметки (created_at, затем user_id при равных секундах).
+     *
+     * Имена собираются в карту и записываются по ЯВНОМУ индексу
+     * self::$items[$key][$i]. Ссылочный foreach здесь запрещён:
+     * `foreach (self::$items[$key] ?? [] as &$item)` итерирует КОПИЮ —
+     * `??` возвращает значение, а не переменную, — и имена терялись молча.
+     * @param int[] $postIds
+     */
+    private static function loadTipNames(int $topicId, array $postIds): void
+    {
+        $in = implode(',', array_fill(0, count($postIds), '?'));
+        $rows = Db::rows(
+            'SELECT t.post_id, t.reaction_id, u.username
+               FROM (SELECT post_id, reaction_id, user_id,
+                            ROW_NUMBER() OVER (PARTITION BY post_id, reaction_id
+                                               ORDER BY created_at ASC, user_id ASC) AS rn
+                       FROM post_reactions WHERE topic_id = ? AND post_id IN (' . $in . ')) t
+               JOIN users u ON u.id = t.user_id
+              WHERE t.rn <= ' . self::TIP_USERS . '
+              ORDER BY t.post_id, t.reaction_id, t.rn',
+            array_merge([$topicId], $postIds)
+        );
+        $names = [];
+        foreach ($rows as $r) {
+            $names[(int)$r['post_id']][(int)$r['reaction_id']][] = (string)$r['username'];
+        }
+        foreach ($names as $pid => $byReaction) {
+            $key = $topicId . ':' . $pid;
+            foreach (self::$items[$key] ?? [] as $i => $item) {
+                $list = $byReaction[$item['reaction_id']] ?? null;
+                if ($list !== null) self::$items[$key][$i]['users'] = $list;
+            }
+        }
+    }
+
+    /**
+     * То же для ленты: пары (topic_id, post_id) разных тем, один запрос.
+     * Запись — по явному индексу, без ссылочного foreach по выражению
+     * (см. loadTipNames: `??` отдаёт копию, ссылки в неё не доезжают).
+     * @param array<int, array{0:int,1:int}> $pairs
+     */
+    private static function loadTipNamesPairs(array $pairs): void
+    {
+        $conds = [];
+        $params = [];
+        foreach ($pairs as [$t, $pid]) {
+            $conds[] = '(topic_id = ? AND post_id = ?)';
+            $params[] = $t;
+            $params[] = $pid;
+        }
+        $rows = Db::rows(
+            'SELECT t.topic_id, t.post_id, t.reaction_id, u.username
+               FROM (SELECT topic_id, post_id, reaction_id, user_id,
+                            ROW_NUMBER() OVER (PARTITION BY topic_id, post_id, reaction_id
+                                               ORDER BY created_at ASC, user_id ASC) AS rn
+                       FROM post_reactions WHERE ' . implode(' OR ', $conds) . ') t
+               JOIN users u ON u.id = t.user_id
+              WHERE t.rn <= ' . self::TIP_USERS . '
+              ORDER BY t.topic_id, t.post_id, t.reaction_id, t.rn',
+            $params
+        );
+        $names = [];
+        foreach ($rows as $r) {
+            $names[(int)$r['topic_id'] . ':' . (int)$r['post_id']][(int)$r['reaction_id']][] = (string)$r['username'];
+        }
+        foreach ($names as $key => $byReaction) {
+            foreach (self::$items[$key] ?? [] as $i => $item) {
+                $list = $byReaction[$item['reaction_id']] ?? null;
+                if ($list !== null) self::$items[$key][$i]['users'] = $list;
+            }
         }
     }
 
@@ -538,6 +628,8 @@ final class Reaction
                 'url'   => self::url($r['id'], self::version($r)),
                 'count' => $item['count'],
                 'mine'  => $item['mine'],
+                // Первые TIP_USERS имён для тултипа; полный состав — detailsForPost().
+                'users' => $item['users'] ?? [],
             ];
         }
         return $out;
@@ -613,6 +705,46 @@ final class Reaction
             'can_use' => $canUse,
             'guest'   => $guest,
         ];
+    }
+
+    /**
+     * Состав отметок сообщения для модалки «Реакции»: слева те же чипы, что
+     * под сообщением (порядок каталога, счётчики), справа полный список
+     * пользователей каждой реакции в порядке постановки. В отличие от
+     * itemViews(), где 'users' — первые TIP_USERS имён для тултипа, здесь
+     * 'users' — полные карточки: id, username, роль (ключ и подпись из roles),
+     * готовый стиль аватара (avatar_style — единый источник цвета с author.php).
+     *
+     * Чтение публичное: счётчики видны всем, приватность реакции ограничивает
+     * использование, а не показ состава отметок. Один запрос на все реакции
+     * сообщения (без N+1); roleLabel мемоизирован Gate на запрос.
+     */
+    public static function detailsForPost(int $topicId, int $postId): array
+    {
+        $items = self::itemsFresh($topicId, $postId);
+        if ($items === []) return [];
+        $rows = Db::rows(
+            'SELECT pr.reaction_id, u.id, u.username, u.role
+               FROM post_reactions pr JOIN users u ON u.id = pr.user_id
+              WHERE pr.topic_id = ? AND pr.post_id = ?
+              ORDER BY pr.created_at ASC, pr.user_id ASC',
+            [$topicId, $postId]
+        );
+        $users = [];
+        foreach ($rows as $r) {
+            $users[(int)$r['reaction_id']][] = [
+                'id'         => (int)$r['id'],
+                'username'   => (string)$r['username'],
+                'role'       => (string)$r['role'],
+                'role_label' => Gate::roleLabel((string)$r['role']),
+                'avatar'     => avatar_style((string)$r['username']),
+            ];
+        }
+        foreach ($items as &$item) {
+            $item['users'] = $users[$item['id']] ?? [];
+        }
+        unset($item);
+        return $items;
     }
 
     /** Доступность реакции для постановки (сервер — единственный арбитр). */
