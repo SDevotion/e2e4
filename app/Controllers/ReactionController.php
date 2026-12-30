@@ -37,6 +37,9 @@ use App\Models\Settings;
  * Механика формы (название, приём файла, отказы) общая с админкой и живёт в
  * App\Controllers\ReactionForm; здесь остаются политики личных реакций:
  * лимит количества, троттлинг, is_public и адреса возврата.
+ *
+ * Состав отметок для модалки «Реакции» — details(): публичное чтение (как
+ * счётчики), ответ всегда JSON, окно живёт только в JS.
  */
 final class ReactionController extends Controller
 {
@@ -123,6 +126,26 @@ final class ReactionController extends Controller
         if (Request::wantsJson()) $this->formFail($errors);
         foreach ($errors as $error) Session::flash('error', $error);
         redirect($returnTo);
+    }
+
+    // ---------- Состав отметок (модалка «Реакции») ----------
+
+    /**
+     * JSON для модального окна: все реакции сообщения и пользователи, которые
+     * их поставили. Чтение публичное — счётчики и так видны всем, поэтому
+     * право reaction.use не требуется и гость тоже получает состав. Выключенные
+     * реакции закрывают и его (как раздачу картинок). Окно живёт только в JS,
+     * ответ всегда JSON; GET без мутаций — CSRF не нужен, сессия не трогается.
+     */
+    public function details(string $topicId, string $postId): void
+    {
+        $topicId = (int)$topicId;
+        $postId  = (int)$postId;
+        if (!Settings::reactions()['enabled']) $this->abort(404, 'Реакции отключены администратором.');
+        if (Db::scalar('SELECT 1 FROM posts WHERE topic_id = ? AND id = ?', [$topicId, $postId]) === null) {
+            $this->abort(404, 'Сообщение не найдено.');
+        }
+        $this->json(['ok' => true, 'items' => Reaction::detailsForPost($topicId, $postId)]);
     }
 
     // ---------- Раздача файла ----------
