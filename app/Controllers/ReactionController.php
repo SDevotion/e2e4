@@ -40,6 +40,11 @@ use App\Models\Settings;
  *
  * Состав отметок для модалки «Реакции» — details(): публичное чтение (как
  * счётчики), ответ всегда JSON, окно живёт только в JS.
+ *
+ * Право reaction.personal — полный CRUD своих личных реакций: создание,
+ * правка, удаление И использование (пикер/тумблер). После отзыва права
+ * владельцу остаётся только просмотр списка «Мои реакции»; удалить реакцию
+ * может администратор. Стоящие отметки реакции не трогаются.
  */
 final class ReactionController extends Controller
 {
@@ -85,6 +90,9 @@ final class ReactionController extends Controller
             $r = Reaction::find($reactionId);
             if ($r === null) return 'Реакция не найдена.';
             if (!Reaction::usableBy($r, $userId)) {
+                if ((int)$r['owner_id'] === $userId && (int)$r['owner_id'] > 0 && !empty($r['is_visible'])) {
+                    return 'Право «Личные реакции» отозвано — свои реакции использовать нельзя.';
+                }
                 return ($r['owner_id'] > 0 && !$r['is_public'])
                     ? 'Это приватная реакция — использовать её может только автор.'
                     : 'Эта реакция сейчас недоступна.';
@@ -232,7 +240,15 @@ final class ReactionController extends Controller
 
     public function mine(): void
     {
-        $s = $this->requirePersonal();
+        // Просмотр списка доступен и после отзыва reaction.personal: владелец
+        // видит свои реакции, но CRUD закрыт (canManage). Выключенные реакции
+        // закрывают страницу целиком, как и раньше.
+        $this->requireAuth();
+        $s = Settings::reactions();
+        if (!$s['enabled']) {
+            Session::flash('error', 'Реакции отключены администратором.');
+            redirect('/');
+        }
         $rows = Reaction::personalFor(Auth::id());
         // Счётчики только своих реакций — одним GROUP BY по списку id.
         $usage = Reaction::usageCounts(array_column($rows, 'id'));
@@ -240,6 +256,7 @@ final class ReactionController extends Controller
         $this->view('reactions/index', [
             'title' => 'Мои реакции', 'reactions' => $rows, 'usage' => $usage,
             'limit' => $s['personal_limit'], 'settings' => $s,
+            'canManage' => Gate::allows(Auth::user(), 'reaction.personal'),
         ]);
     }
 
@@ -315,6 +332,8 @@ final class ReactionController extends Controller
 
     public function delete(string $id): void
     {
+        // Удаление — часть CRUD под reaction.personal: после отзыва права
+        // владелец только смотрит список; убрать реакцию может администратор.
         $this->requirePersonal();
         $r = $this->ownReaction((int)$id);
         $result = Reaction::delete($r['id']);
