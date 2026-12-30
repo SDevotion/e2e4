@@ -11,3 +11,27 @@
 .reaction-picker__item:hover { background: #f4f4f5; text-decoration: none; }
 .reaction-picker__item img { width: 24px; height: 24px; object-fit: contain; }
 .reaction-hint { flex-basis: 100%; font-size: .7rem; line-height: 1rem; color: #dc2626; }
+
+/* Тултип чипа реакции: один плавающий элемент на body (reactions.js).
+   position: fixed — карточки ленты overflow-hidden, внутри чипа тултип
+   обрезался бы. z-index выше пикера (60), ниже top-layer <dialog>. */
+.reaction-tooltip { position: fixed; z-index: 70; display: flex; align-items: flex-start; gap: .625rem; max-width: 320px; padding: .625rem .75rem; background: #27272a; color: #fafafa; border-radius: .625rem; box-shadow: 0 8px 24px rgba(0,0,0,.25); font-size: .75rem; line-height: 1.125rem; }
+.reaction-tooltip[hidden] { display: none; }
+.reaction-tooltip img { width: 40px; height: 40px; object-fit: contain; flex-shrink: 0; }
+.reaction-tooltip span { min-width: 0; overflow-wrap: anywhere; }
+.reaction-tooltip a { color: #7dd3fc; text-decoration: none; }
+.reaction-tooltip a:hover { text-decoration: underline; }
+.reaction-tooltip::after { content: ""; position: absolute; top: 100%; left: var(--tip-arrow-x, 50%); margin-left: -6px; border: 6px solid transparent; border-top-color: #27272a; }
+.reaction-tooltip.is-below::after { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: #27272a; }
+
+/* Модалка «Реакции»: слева реакции сообщения, справа пользователи. */
+.reaction-details__item { display: flex; align-items: center; gap: .5rem; width: 100%; padding: .375rem .5rem; border: 0; border-radius: .5rem; background: transparent; font-size: .75rem; line-height: 1.25rem; color: rgba(0,0,0,.75); cursor: pointer; text-align: left; }
+.reaction-details__item:hover { background: #f4f4f5; }
+.reaction-details__item.is-active { background: #f4f4f5; font-weight: 500; }
+.reaction-details__item img { width: 24px; height: 24px; object-fit: contain; flex-shrink: 0; }
+.reaction-user { display: flex; align-items: center; gap: .625rem; padding: .375rem .5rem; }
+.reaction-user__avatar { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; color: #fff; font-size: 13px; font-weight: 700; flex-shrink: 0; }
+.reaction-user__meta { display: flex; flex-direction: column; min-width: 0; }
+.reaction-user__name { font-size: .75rem; line-height: 1.125rem; font-weight: 600; color: rgba(0,0,0,.75); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reaction-user__name:hover { color: #eab308; text-decoration: none; }
+.reaction-user__role { font-size: .7rem; line-height: 1rem; color: rgba(0,0,0,.5); }
