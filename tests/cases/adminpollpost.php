@@ -26,9 +26,8 @@ use App\Models\User;
  *    видел свой ввод), а в context лога — нормализованный массив;
  *  - у сообщений два сообщения об ошибке несут хвост «(0 — без минимума)»
  *    и «(0 — бессрочно)»;
- *  - оба раздела читают Request::input(): query участвует, но ТОЛЬКО для
- *    поля, отсутствующего в POST (input читает $_POST[key] ?? $_GET[key]),
- *    а дефолт отсутствующего поля берётся из ТЕКУЩИХ настроек.
+ *  - оба раздела читают только POST (SettingsForm): query в мутации не
+ *    участвует вовсе, а дефолт отсутствующего поля берётся из ТЕКУЩИХ настроек.
  */
 
 function ppAdmin(?array $permissions = null): void
@@ -198,23 +197,24 @@ test('админ-опросы: частичный мусор в длительн
     assertSame($before, Settings::polls(), 'валидные значения рядом с мусором не сохраняются');
 });
 
-test('админ-опросы: дефолт отсутствующего поля — текущие настройки, query участвует', function () {
+test('админ-опросы: дефолт отсутствующего поля — текущие настройки, query игнорируется', function () {
     ppAdmin();
     Settings::savePolls(array_merge(Settings::polls(), ['min_options' => 4, 'max_options' => 8]));
     resetLocalSnapshots();
+    $before = Settings::polls();
     $form = ppPollForm();
-    // Query участвует ТОЛЬКО для поля, отсутствующего в POST: input() читает
-    // $_POST[key] ?? $_GET[key], поэтому POST всегда приоритетнее.
+    // Мутация читает только POST: отсутствующее поле берёт дефолт из текущих
+    // настроек, query не подмешивается даже для отсутствующего в POST поля.
     unset($form['min_options'], $form['max_options'], $form['option_max_length']);
     $r = ppSend('adminpolls', $form, ['get' => ['option_max_length' => '150']]);
     if ($r === []) return;
     $s = Settings::polls();
     assertSame(4, $s['min_options'], 'дефолт — текущее значение');
     assertSame(8, $s['max_options']);
-    assertSame(150, $s['option_max_length'], 'input() берёт query, когда поля нет в POST');
+    assertSame($before['option_max_length'], $s['option_max_length'], 'query не задаёт значение отсутствующему полю');
 
     ppSend('adminpolls', ppPollForm(['option_max_length' => '100']), ['get' => ['option_max_length' => '150']]);
-    assertSame(100, Settings::polls()['option_max_length'], 'POST приоритетнее query');
+    assertSame(100, Settings::polls()['option_max_length'], 'значение задаёт POST, query игнорируется');
 });
 
 test('админ-опросы: без права admin.content — 403', function () {
@@ -306,22 +306,23 @@ test('админ-сообщения: edit_window = 0 допустим (бесс�
     assertSame(0, Settings::posts()['edit_window']);
 });
 
-test('админ-сообщения: дефолт отсутствующего поля — текущие настройки, query участвует', function () {
+test('админ-сообщения: дефолт отсутствующего поля — текущие настройки, query игнорируется', function () {
     ppAdmin();
     Settings::savePosts(array_merge(Settings::posts(), ['max_length' => 12345, 'excerpt_length' => 321]));
     resetLocalSnapshots();
+    $before = Settings::posts();
     $form = ppPostForm();
-    // Как и у опросов: query работает только для отсутствующего в POST поля.
+    // Как и у опросов: мутация читает только POST, query не участвует вовсе.
     unset($form['max_length'], $form['excerpt_length'], $form['edit_window']);
     $r = ppSend('posts', $form, ['get' => ['edit_window' => '45']]);
     if ($r === []) return;
     $s = Settings::posts();
     assertSame(12345, $s['max_length'], 'дефолт — текущее значение');
     assertSame(321, $s['excerpt_length']);
-    assertSame(45, $s['edit_window'], 'input() берёт query, когда поля нет в POST');
+    assertSame($before['edit_window'], $s['edit_window'], 'query не задаёт значение отсутствующему полю');
 
     ppSend('posts', ppPostForm(['edit_window' => '15']), ['get' => ['edit_window' => '45']]);
-    assertSame(15, Settings::posts()['edit_window'], 'POST приоритетнее query');
+    assertSame(15, Settings::posts()['edit_window'], 'значение задаёт POST, query игнорируется');
 });
 
 test('админ-сообщения: без права admin.content — 403', function () {

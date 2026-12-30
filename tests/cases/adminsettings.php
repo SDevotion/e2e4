@@ -19,8 +19,7 @@ use App\Models\User;
  * flashOld и содержимое лога модерации.
  *
  * ВАЖНО: два контроллера похожи, но НЕ одинаковы, и это зафиксировано ниже:
- *  - реакции читают Request::post() (query не участвует), вложения —
- *    Request::input() (query подмешивается);
+ *  - оба контроллера читают только POST (query в мутации не участвует);
  *  - реакции берут дефолт отсутствующего поля из ТЕКУЩИХ настроек,
  *    вложения — из КОНСТАНТ Settings::ATT_DEFAULT_*;
  *  - у вложений есть межполевое правило и вкладка (tab) в flashOld.
@@ -294,17 +293,18 @@ test('админ-вложения: dedup_probe без поля сохраняе�
     assertFalse(Settings::attachments()['dedup_probe'], 'старая форма без поля не включает пробник');
 });
 
-test('админ-вложения: значения из query участвуют (Request::input) — отличие от реакций', function () {
+test('админ-вложения: query не задаёт значения мутации; вкладка tab — GET-чтение', function () {
     asAdmin();
     $form = asAttachmentForm();
     unset($form['max_files']);
     $r = asPost('adminattachments', $form, ['get' => ['max_files' => '12', 'tab' => 'images']]);
     if ($r === []) return;
-    assertSame(12, Settings::attachments()['max_files'], 'input() подмешивает query — зафиксировано как есть');
+    assertSame(Settings::ATT_DEFAULT_MAX_FILES, Settings::attachments()['max_files'],
+        'query не задаёт лимит — дефолт из константы, как у прочих отсутствующих полей');
 
     $bad = asPost('adminattachments', asAttachmentForm(['max_files' => '999']), ['get' => ['tab' => 'images']]);
     assertTrue(($bad['flash']['error'] ?? []) !== []);
-    assertSame('images', $bad['old']['tab'], 'вкладка из query возвращается в форму');
+    assertSame('images', $bad['old']['tab'], 'вкладка — состояние вида (GET), возвращается в форму');
 });
 
 test('админ-вложения: без права admin.content — 403', function () {

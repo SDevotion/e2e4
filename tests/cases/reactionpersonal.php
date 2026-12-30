@@ -7,6 +7,7 @@ use App\Core\Gate;
 use App\Models\Post;
 use App\Models\Reaction;
 use App\Models\Role;
+use App\Models\Settings;
 use App\Models\Topic;
 use App\Models\User;
 
@@ -91,6 +92,13 @@ test('реакции: тумблер после отзыва — свою лич
     $s = rpdLogin(['reaction.use' => true], 'rpdtoggle');
     $uid = (int)$s['user_id'];
     [$rid, $tid, $pid] = rpdSeed($uid);
+    // Сообщение принадлежит тому же пользователю: без allow_self guard отказал
+    // бы раньше («реагировать на свои сообщения запрещено»), не дойдя до
+    // проверки права личных реакций — и тест мерил бы не тот отказ.
+    $cfg = Settings::reactions();
+    $cfg['allow_self'] = true;
+    Settings::saveReactions($cfg);
+
     $body = ['reaction_id' => (string)$rid, 'return_to' => '/topic/' . $tid, 'desired' => 'on'];
     $on = rpdCall('toggle', $s, ['args' => [(string)$tid, (string)$pid], 'post' => $body]);
     if ($on === []) return;
