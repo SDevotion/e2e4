@@ -8,6 +8,10 @@
  * как везде на форуме). Чужих приватных реакций в пикере нет вовсе — их
  * отсекает модель; иконки уже стоящих отметок рисуются как обычно.
  *
+ * Тултип при наведении/фокусе рисует reactions.js из data-reaction-tip чипа
+ * (иконка, название, счётчик, первые имена) — одинаково для всех трёх видов
+ * чипов. data-details-url блока — адрес модалки состава отметок.
+ *
  * @var array       $topic
  * @var array       $post
  * @var string|null $returnTo необязательный адрес возврата (лента шлёт корень темы)
@@ -23,13 +27,27 @@ $page   = max(1, (int)($_GET['page'] ?? 1));
 $action = url('/topic/' . $topicId . '/post/' . $postId . '/react');
 $return = $returnTo ?? topic_url($topicId, $page, 'post-' . $postId);
 $loginUrl = url('/login');
+$detailsUrl = url('/topic/' . $topicId . '/post/' . $postId . '/reactions');
+// Данные тултипа — JSON в атрибуте: json_encode делает строку целостной,
+// e() экранирует её для HTML-атрибута (двойной контекст, как confirm_attr).
+$tipAttr = static function (array $item): string {
+    return e(json_encode([
+        'id'    => (int)$item['id'],
+        'title' => (string)$item['title'],
+        'url'   => (string)$item['url'],
+        'count' => (int)$item['count'],
+        'users' => array_values($item['users'] ?? []),
+    ], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE));
+};
 ?>
 <div class="flex flex-wrap items-center gap-2 px-4 pb-4" data-reactions
-     data-action="<?= e($action) ?>" data-return="<?= e($return) ?>" data-csrf-url="<?= e(url('/auth/csrf')) ?>">
+     data-action="<?= e($action) ?>" data-return="<?= e($return) ?>" data-csrf-url="<?= e(url('/auth/csrf')) ?>"
+     data-details-url="<?= e($detailsUrl) ?>">
     <span class="flex flex-wrap items-center gap-2" data-reaction-chips aria-live="polite">
         <?php foreach ($panel['items'] as $item): ?>
             <?php if ($isGuest): ?>
-                <a class="reaction-chip" href="<?= e($loginUrl) ?>" data-auth-open="login" title="<?= e($item['title']) ?>">
+                <a class="reaction-chip" href="<?= e($loginUrl) ?>" data-auth-open="login" title="<?= e($item['title']) ?>"
+                   data-reaction-tip="<?= $tipAttr($item) ?>">
                     <img src="<?= e($item['url']) ?>" alt="<?= e($item['title']) ?>" width="20" height="20" loading="lazy">
                     <span><?= (int)$item['count'] ?></span>
                 </a>
@@ -40,13 +58,15 @@ $loginUrl = url('/login');
                     <input type="hidden" name="return_to" value="<?= e($return) ?>">
                     <input type="hidden" name="desired" value="<?= $item['mine'] ? 'off' : 'on' ?>">
                     <button type="submit" class="reaction-chip<?= $item['mine'] ? ' is-mine' : '' ?>"
-                            aria-pressed="<?= $item['mine'] ? 'true' : 'false' ?>" title="<?= e($item['title']) ?>">
+                            aria-pressed="<?= $item['mine'] ? 'true' : 'false' ?>" title="<?= e($item['title']) ?>"
+                            data-reaction-tip="<?= $tipAttr($item) ?>">
                         <img src="<?= e($item['url']) ?>" alt="<?= e($item['title']) ?>" width="20" height="20" loading="lazy">
                         <span><?= (int)$item['count'] ?></span>
                     </button>
                 </form>
             <?php else: ?>
-                <span class="reaction-chip<?= $item['mine'] ? ' is-mine' : '' ?>" title="<?= e($item['title']) ?>">
+                <span class="reaction-chip<?= $item['mine'] ? ' is-mine' : '' ?>" title="<?= e($item['title']) ?>"
+                      data-reaction-tip="<?= $tipAttr($item) ?>">
                     <img src="<?= e($item['url']) ?>" alt="<?= e($item['title']) ?>" width="20" height="20" loading="lazy">
                     <span><?= (int)$item['count'] ?></span>
                 </span>
