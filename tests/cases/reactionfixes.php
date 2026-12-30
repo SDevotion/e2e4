@@ -5,6 +5,7 @@ use App\Core\Db;
 use App\Core\Request;
 use App\Models\Post;
 use App\Models\Reaction;
+use App\Models\Role;
 use App\Models\Topic;
 
 /**
@@ -45,6 +46,9 @@ test('reactions: большой глобальный каталог не выт�
     $up = reactionFixesUpload();
     for ($i = 1; $i <= 80; $i++) Reaction::create('Глобальная ' . $i, 0, true, $i, $up);
     $own = (int)Reaction::create('Моя', $uid, true, 0, $up)['id'];
+    // Свои личные в пикере — только с правом reaction.personal.
+    Role::create('rfxpersonal', 'Личные реакции', 1, ['reaction.personal' => true]);
+    Db::run('UPDATE users SET role = ? WHERE id = ?', ['rfxpersonal', $uid]);
 
     Reaction::flush();
     $ids = array_column(Reaction::availableFor($uid), 'id');
