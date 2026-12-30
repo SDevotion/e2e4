@@ -99,6 +99,8 @@ $router->post('/topic/{id}/poll/delete', 'PollController@delete');
 // Тумблер под сообщением (fetch+JSON, без JS — форма с редиректом), раздача
 // картинок из закрытого storage и страницы личных реакций пользователя.
 $router->post('/topic/{topicId}/post/{postId}/react', 'ReactionController@toggle');
+// Состав отметок сообщения для модалки «Реакции» (публичное чтение, JSON).
+$router->get('/topic/{topicId}/post/{postId}/reactions', 'ReactionController@details');
 $router->get('/reaction/{id}/file',                   'ReactionController@file');
 $router->get('/reactions',             'ReactionController@mine');
 $router->get('/reactions/new',         'ReactionController@create');
