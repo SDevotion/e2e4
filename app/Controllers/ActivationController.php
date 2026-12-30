@@ -34,7 +34,7 @@ final class ActivationController extends Controller
         if (Auth::check()) redirect('/');
         $this->throttle('activation.resend', 3, 3600, '/activate');
 
-        $email = trim(Request::input('email'));
+        $email = trim(Request::post('email'));
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
             $this->formFail(['Некорректный e-mail.'], ['email' => $email]);
         }

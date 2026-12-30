@@ -40,9 +40,9 @@ final class ProfileController extends Controller
         $this->throttle('profile.update', 10, 300, '/profile', (string)Auth::id());
 
         // Имя и e-mail из формы не принимаются: они неизменяемы.
-        $location = trim(Request::text('location'));
-        $website  = trim(Request::text('website'));
-        $about    = trim(Request::text('about'));
+        $location = trim(Request::postText('location'));
+        $website  = trim(Request::postText('website'));
+        $about    = trim(Request::postText('about'));
 
         // Раньше невалидный UTF-8 в этих полях обнулял файл пользователя
         if (Request::invalidText() !== []) {
@@ -80,10 +80,11 @@ final class ProfileController extends Controller
         $this->throttle('profile.password', 5, 900, '/profile', (string)Auth::id());
         $user = Auth::user();
 
-        // Пароли читаются сырыми: они хэшируются и в JSON не попадают
-        $current = Request::input('current_password');
-        $password = Request::input('password');
-        $confirm  = Request::input('password_confirm');
+        // Пароли читаются сырыми и только из POST: они хэшируются и в JSON
+        // не попадают; query не должен подменять поля формы мутации.
+        $current = Request::post('current_password');
+        $password = Request::post('password');
+        $confirm  = Request::post('password_confirm');
 
         $errors = [];
         if (!password_verify($current, (string)$user['password_hash'])) $errors[] = 'Текущий пароль указан неверно.';

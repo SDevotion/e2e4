@@ -83,8 +83,8 @@ final class ModerationController extends Controller
             $this->abort(403, 'Недостаточно прав для восстановления сообщений.');
         }
 
-        $topicId = (int)Request::input('topic_id');
-        $postId  = (int)Request::input('post_id');
+        $topicId = (int)Request::post('topic_id');
+        $postId  = (int)Request::post('post_id');
 
         $row = Post::restore($topicId, $postId);
         if ($row === null) {

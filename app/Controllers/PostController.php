@@ -50,8 +50,8 @@ final class PostController extends Controller
         $this->throttle('post.edit', 20, 60, $editUrl, (string)Auth::id());
 
         $isFirst = Post::isFirst((int)$topicId, (int)$postId);
-        $title = trim(Request::text('title'));
-        $body  = rtrim(Request::text('body'));
+        $title = trim(Request::postText('title'));
+        $body  = rtrim(Request::postText('body'));
 
         // Проверка кодировки до любой записи: раньше именно правка заголовка
         // с невалидным UTF-8 обнуляла файл темы
@@ -190,7 +190,7 @@ final class PostController extends Controller
         }
         $this->throttle('post.edit', 20, 60, '/topic/' . $topicId . '/post/' . $postId . '/edit', (string)Auth::id());
 
-        $file = Request::input('file');
+        $file = Request::post('file');
         $body = ContentRevision::get((int)$topicId, (int)$postId, $file);
         $histUrl = '/topic/' . $topicId . '/post/' . $postId . '/history';
         if ($body === null) {

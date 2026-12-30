@@ -26,8 +26,8 @@ use App\Models\Settings;
  * {ok:false, miss:true} — клиент отправляет файл обычным путём.
  *
  * Раздача проверяет ДВА контура: право attachment.view и видимость объекта-
- * владельца. Путь берётся из Attachment::filePath() — блоб по хэшу либо
- * legacy-файл.
+ * владельца. Путь берётся из Attachment::filePath() — контент-адресуемый
+ * блоб по хэшу; legacy-фолбэка нет.
  *
  * v6.5 (perf): раздача может делегироваться веб-серверу — APP_XACCEL_PREFIX
  * (nginx X-Accel-Redirect) или APP_XSENDFILE (Apache mod_xsendfile); оба
@@ -119,7 +119,7 @@ final class AttachmentController extends Controller
 
         if (Request::wantsJson()) $this->json(['ok' => true]);
 
-        $return = Request::input('return_to', '/');
+        $return = Request::post('return_to', '/');
         if (preg_match('~^/topic/\d+(\?page=\d+)?(#post-\d+)?$~', $return) !== 1) $return = '/';
         Session::flash('success', 'Вложение удалено.');
         redirect($return);
@@ -144,7 +144,7 @@ final class AttachmentController extends Controller
         if (!$this->attachmentVisible($a)) $this->abort(404, 'Вложение не найдено.');
 
         $useThumb = $thumb && !empty($a['thumb']);
-        // Путь с учётом дедупликации: блоб по хэшу или legacy-файл на id.
+        // Путь с учётом дедупликации: контент-адресуемый блоб по хэшу.
         $rel = Attachment::filePath($a, $useThumb);
         if ($rel === null && $useThumb) $rel = Attachment::filePath($a, false);
         if ($rel === null) $this->abort(404, 'Файл вложения отсутствует.');

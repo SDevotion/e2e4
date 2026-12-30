@@ -67,7 +67,7 @@ final class ReportController extends Controller
             $this->formFail(['Нельзя пожаловаться на собственный контент.']);
         }
 
-        $reason = trim(Request::text('reason'));
+        $reason = trim(Request::postText('reason'));
 
         // Раньше невалидный UTF-8 в причине приводил к молчаливой потере жалобы
         if (Request::invalidText() !== []) {

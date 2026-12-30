@@ -124,30 +124,30 @@ final class TopicController extends Controller
         $this->requirePermission('post.create');
         $this->requirePermission('topic.create');
 
-        $returnTo = self::composerReturnTo(Request::input('return_to', '/'));
+        $returnTo = self::composerReturnTo(Request::post('return_to', '/'));
         $this->throttle('topic.create', 5, 300, $returnTo, (string)Auth::id());
 
-        $sectionId = (int)Request::input('section_id', '0');
+        $sectionId = (int)Request::post('section_id', '0');
         $section   = Section::find($sectionId);
 
         $flags = [
-            'is_pinned' => can('topic.pin') && Request::input('is_pinned') === '1',
-            'is_closed' => can('topic.close') && Request::input('is_closed') === '1',
-            'is_news'   => can('topic.news') && Request::input('is_news') === '1',
+            'is_pinned' => can('topic.pin') && Request::post('is_pinned') === '1',
+            'is_closed' => can('topic.close') && Request::post('is_closed') === '1',
+            'is_news'   => can('topic.news') && Request::post('is_news') === '1',
         ];
         $oldExtra = [
             'composer'   => '1',
             'section_id' => (string)$sectionId,
-            'is_pinned'  => Request::input('is_pinned'),
-            'is_closed'  => Request::input('is_closed'),
-            'is_news'    => Request::input('is_news'),
+            'is_pinned'  => Request::post('is_pinned'),
+            'is_closed'  => Request::post('is_closed'),
+            'is_news'    => Request::post('is_news'),
         ];
 
         if (!$section) {
             Session::flash('error', 'Выберите раздел для публикации.');
             Session::flashOld($oldExtra + [
-                'title' => trim(Request::text('title')),
-                'body'  => rtrim(Request::text('body')),
+                'title' => trim(Request::postText('title')),
+                'body'  => rtrim(Request::postText('body')),
             ]);
             redirect($returnTo);
         }
@@ -157,8 +157,8 @@ final class TopicController extends Controller
 
     private function publish(array $section, string $errorRedirect, array $oldExtra, array $flags = []): never
     {
-        $title = trim(Request::text('title'));
-        $body  = rtrim(Request::text('body'));
+        $title = trim(Request::postText('title'));
+        $body  = rtrim(Request::postText('body'));
 
         if (Request::invalidText() !== []) {
             Session::flash('error', PostInput::ENCODING_ERROR);
@@ -167,11 +167,11 @@ final class TopicController extends Controller
         }
 
         $pollInput = Request::postArray('poll');
-        $wantPoll  = Request::input('poll_enabled') === '1' && can('poll.create');
+        $wantPoll  = Request::post('poll_enabled') === '1' && can('poll.create');
         $pollData  = null;
 
-        $scheduleInput = Request::input('publish_at');
-        $wantSchedule  = Request::input('schedule_enabled') === '1' && can('scheduled.create');
+        $scheduleInput = Request::post('publish_at');
+        $wantSchedule  = Request::post('schedule_enabled') === '1' && can('scheduled.create');
         $publishAt     = null;
 
         $errors = PostInput::validate($title, $body, true);
@@ -272,14 +272,14 @@ final class TopicController extends Controller
             redirect('/topic/' . $topic['id']);
         }
 
-        $body = rtrim(Request::text('body'));
+        $body = rtrim(Request::postText('body'));
 
         if (Request::invalidText() !== []) {
             Session::flash('error', PostInput::ENCODING_ERROR);
             Session::flashOld([
                 'body' => $body,
-                'schedule_enabled' => Request::input('schedule_enabled'),
-                'publish_at'       => Request::input('publish_at'),
+                'schedule_enabled' => Request::post('schedule_enabled'),
+                'publish_at'       => Request::post('publish_at'),
             ]);
             redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
         }
@@ -290,15 +290,15 @@ final class TopicController extends Controller
             Session::flashOld([
                 // Ответ обрезает тело до лимита; создание темы возвращает целиком.
                 'body' => mb_strlen($body) > Post::maxBody() ? mb_substr($body, 0, Post::maxBody()) : $body,
-                'schedule_enabled' => Request::input('schedule_enabled'),
-                'publish_at'       => Request::input('publish_at'),
+                'schedule_enabled' => Request::post('schedule_enabled'),
+                'publish_at'       => Request::post('publish_at'),
             ]);
             redirect(topic_url((int)$id, Post::pages((int)$id), 'reply'));
         }
 
         // Отложенная публикация ответа (picker в форме ответа).
-        $scheduleInput = Request::input('publish_at');
-        if (Request::input('schedule_enabled') === '1' && can('scheduled.create')) {
+        $scheduleInput = Request::post('publish_at');
+        if (Request::post('schedule_enabled') === '1' && can('scheduled.create')) {
             $publishAt = ScheduledTopic::parseTime($scheduleInput);
             $timeError = ScheduledTopic::timeError($publishAt);
             if ($timeError !== null) {
@@ -358,7 +358,7 @@ final class TopicController extends Controller
         $topic = Topic::find((int)$id);
         if (!$topic) $this->abort(404, 'Тема не найдена.');
 
-        $sectionId = (int)Request::input('section_id', '0');
+        $sectionId = (int)Request::post('section_id', '0');
         $section = Section::find($sectionId);
         if (!$section) {
             Session::flash('error', 'Раздел не найден.');

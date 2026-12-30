@@ -73,8 +73,8 @@ final class AuthController extends Controller
             $this->throttleDeny((int)$ipState['retry'], '/login');
         }
 
-        $username = trim(Request::input('username'));
-        $password = Request::input('password');
+        $username = trim(Request::post('username'));
+        $password = Request::post('password');
 
         if ($username === '' || $password === '') {
             $this->formFail(['Заполните все поля.'], ['username' => $username]);
@@ -124,7 +124,7 @@ final class AuthController extends Controller
         RateLimiter::clear('login.account', $account);
         Auth::login($user);
         // «Запомнить меня»: постоянная cookie поверх сессионного входа.
-        if (Request::input('remember') === '1') {
+        if (Request::post('remember') === '1') {
             RememberMe::issue((int)$user['id']);
         }
         Session::flash('success', 'С возвращением, ' . $user['username'] . '!');
@@ -164,10 +164,10 @@ final class AuthController extends Controller
     {
         $this->throttle('register', 3, 3600, '/register');
 
-        $username = trim(Request::input('username'));
-        $email    = trim(Request::input('email'));
-        $password = Request::input('password');
-        $confirm  = Request::input('password_confirm');
+        $username = trim(Request::post('username'));
+        $email    = trim(Request::post('email'));
+        $password = Request::post('password');
+        $confirm  = Request::post('password_confirm');
 
         $params = Settings::registrationParams();
         $errors = [];
@@ -264,7 +264,7 @@ final class AuthController extends Controller
         Session::forget('intended');
         if ($intended !== '') return $intended;
 
-        $return = Request::input('return');
+        $return = Request::post('return');
         $base = Request::basePath();
         if ($base !== '' && str_starts_with($return, $base)) {
             $return = substr($return, strlen($base));

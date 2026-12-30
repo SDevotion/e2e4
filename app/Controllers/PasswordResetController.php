@@ -35,7 +35,7 @@ final class PasswordResetController extends Controller
     {
         $this->throttle('reset.request', 3, 3600, '/forgot-password');
 
-        $email = trim(Request::input('email'));
+        $email = trim(Request::post('email'));
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
             $this->formFail(['Некорректный e-mail.'], ['email' => $email]);
         }
@@ -95,8 +95,8 @@ final class PasswordResetController extends Controller
         }
         $this->throttle('reset.perform', 5, 900, '/reset-password/' . $token);
 
-        $password = Request::input('password');
-        $confirm  = Request::input('password_confirm');
+        $password = Request::post('password');
+        $confirm  = Request::post('password_confirm');
 
         $errors = Settings::passwordLengthErrors($password);
         if ($password !== $confirm)   $errors[] = 'Пароли не совпадают.';

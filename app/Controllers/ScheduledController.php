@@ -81,8 +81,8 @@ final class ScheduledController extends Controller
 
         // Отложенный ответ: правятся только текст и время выхода.
         if (ScheduledTopic::isPost($item)) {
-            $body          = rtrim(Request::text('body'));
-            $scheduleInput = Request::input('publish_at');
+            $body          = rtrim(Request::postText('body'));
+            $scheduleInput = Request::post('publish_at');
             $publishAt     = ScheduledTopic::parseTime($scheduleInput);
 
             $errors = [];
@@ -136,16 +136,16 @@ final class ScheduledController extends Controller
             redirect($this->returnTo());
         }
 
-        $title     = trim(Request::text('title'));
-        $body      = rtrim(Request::text('body'));
-        $sectionId = (int)Request::input('section_id', '0');
+        $title     = trim(Request::postText('title'));
+        $body      = rtrim(Request::postText('body'));
+        $sectionId = (int)Request::post('section_id', '0');
         $section   = Section::find($sectionId);
 
-        $scheduleInput = Request::input('publish_at');
+        $scheduleInput = Request::post('publish_at');
         $publishAt     = ScheduledTopic::parseTime($scheduleInput);
 
         $pollInput  = Request::postArray('poll');
-        $wantPoll   = Request::input('poll_enabled') === '1';
+        $wantPoll   = Request::post('poll_enabled') === '1';
         $pollData   = $item['poll'] ?? null;
         $pollErrors = [];
         // При выключенных опросах черновик опроса сохраняется как есть
@@ -180,9 +180,9 @@ final class ScheduledController extends Controller
                 'publish_at'   => $scheduleInput,
                 'poll_enabled' => $wantPoll ? '1' : '0',
                 'poll'         => $pollInput,
-                'is_pinned'    => Request::input('is_pinned'),
-                'is_closed'    => Request::input('is_closed'),
-                'is_news'      => Request::input('is_news'),
+                'is_pinned'    => Request::post('is_pinned'),
+                'is_closed'    => Request::post('is_closed'),
+                'is_news'      => Request::post('is_news'),
             ]);
             redirect($back);
         }
@@ -193,9 +193,9 @@ final class ScheduledController extends Controller
             'title'      => $title,
             'body'       => $body,
             'poll'       => $pollData,
-            'is_pinned'  => can('topic.pin') ? Request::input('is_pinned') === '1' : !empty($item['is_pinned']),
-            'is_closed'  => can('topic.close') ? Request::input('is_closed') === '1' : !empty($item['is_closed']),
-            'is_news'    => can('topic.news') ? Request::input('is_news') === '1' : !empty($item['is_news']),
+            'is_pinned'  => can('topic.pin') ? Request::post('is_pinned') === '1' : !empty($item['is_pinned']),
+            'is_closed'  => can('topic.close') ? Request::post('is_closed') === '1' : !empty($item['is_closed']),
+            'is_news'    => can('topic.news') ? Request::post('is_news') === '1' : !empty($item['is_news']),
             'publish_at' => (int)$publishAt,
             'attachments' => $attachmentIds,
         ];
@@ -326,7 +326,7 @@ final class ScheduledController extends Controller
 
     private function returnTo(): string
     {
-        $value = Request::input('return_to', '/scheduled');
+        $value = Request::post('return_to', '/scheduled');
         return preg_match('#^/(?:scheduled|moderation/scheduled)$#', $value) === 1 ? $value : '/scheduled';
     }
 }
