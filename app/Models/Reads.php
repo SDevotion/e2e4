@@ -50,6 +50,18 @@ use App\Core\Paginator;
  * теме, вместо countUnread(), который обязан досчитать все темы. Точный
  * countUnread() остаётся без изменений: markAll, список /unread и тесты
  * сверяют его с total страницы.
+ *
+ * v6.8 (perf): нижняя граница скана — «пол прочитанного» (scan floor).
+ * Худший случай hasUnread/countUnread — читатель-ветеран, который прочитал
+ * ВСЁ поштучно и ни разу не нажал «отметить всё»: baseline = 0, поэтому
+ * скан обходил ВСЕ темы форума на каждый запрос шапки (O(всех тем)).
+ * Теперь, когда скан не нашёл непрочитанного, мы доказали «прочитано всё
+ * до текущего момента» и запоминаем этот момент служебной меткой
+ * (meta, ключ reads:scan:{userId}). Следующие запросы сканируют только
+ * темы, тронутые после неё, — обычно единицы. Метка — ПОДСКАЗКА, а не
+ * данные: её потеря (или сброс) лишь возвращает полный скан, ответ не
+ * меняется. Пишется она только при реальном продвижении границы, то есть
+ * один раз на «дочитал всё», а не на каждый GET.
  */
 final class Reads
 {
@@ -58,6 +70,14 @@ final class Reads
 
     /** @var array<int, int> per-request baseline пользователя */
     private static array $baselines = [];
+
+    /**
+     * Префикс служебной метки «прочитано всё до ts» в таблице meta.
+     * Отдельно от read_baseline намеренно: baseline — пользовательская
+     * отметка «прочитано всё» (её ставит markAll и видит выдача), а эта
+     * метка — восстановимая подсказка оптимизации скана.
+     */
+    private const SCAN_KEY = 'reads:scan:';
 
     private static function versionKey(int $userId): string
     {
@@ -131,6 +151,72 @@ final class Reads
 
         $ts = (int)(Db::scalar('SELECT ts FROM read_baseline WHERE user_id = ?', [$userId]) ?? 0);
         return self::$baselines[$userId] = $ts;
+    }
+
+    /**
+     * Служебная метка «прочитано всё до ts» (0 — метки нет).
+     * Читается из meta точечно по PK; per-request снапшот не заводим,
+     * чтобы не добавлять состояние в сброс между запросами/тестами.
+     */
+    private static function scanHint(int $userId): int
+    {
+        $hint = (int)(Db::metaGet(self::SCAN_KEY . $userId) ?? 0);
+        if ($hint <= 0) return 0;
+
+        // Страховка: метка осмысленна только пока у читателя есть отметки
+        // или baseline. Если их нет вовсе (метки сняли в обход модели —
+        // бенчмарк, ручная чистка), подсказка устарела: снимаем её и
+        // возвращаемся к полному точному скану. Проба — один проход по PK.
+        if (self::baseline($userId) === 0
+            && Db::scalar('SELECT 1 FROM reads WHERE user_id = ? LIMIT 1', [$userId]) === null) {
+            Db::run('DELETE FROM meta WHERE key = ?', [self::SCAN_KEY . $userId]);
+            return 0;
+        }
+
+        return $hint;
+    }
+
+    /**
+     * Нижняя граница скана непрочитанного: максимум из пользовательского
+     * baseline и доказанной метки. Темы не старше неё прочитаны — их можно
+     * не просматривать. Семантика условия непрочитанного не меняется.
+     */
+    private static function scanFloor(int $userId, int $hint): int
+    {
+        return max(self::baseline($userId), $hint);
+    }
+
+    /**
+     * Продвижение метки после скана, не нашедшего непрочитанного.
+     *
+     * Граница берётся как time() - 1: сообщение, созданное в ТЕКУЩУЮ секунду
+     * после скана, имеет last_post_at = time() > границы и останется видимым
+     * (то же правило границы секунды, что у markAll). Запись происходит
+     * только когда граница реально уходит вперёд и её не перекрывает
+     * baseline, — то есть один раз на «дочитал всё», а не на каждый GET.
+     *
+     * Инвариант: все темы с last_post_at <= метки прочитаны. Его сохраняют
+     * все записи меток: mark двигает отметку только вперёд; markAll ставит
+     * baseline не ниже метки; pruneStale убирает метки лишь у тем не новее
+     * baseline; gcOrphans — у удалённых тем. Восстановление сообщения из
+     * корзины поднимает last_post_id у темы со СТАРЫМ last_post_at, поэтому
+     * Post::restore сбрасывает метки разом (forgetScanFloors).
+     */
+    private static function advanceScanHint(int $userId, int $prevHint, int $floor): void
+    {
+        if ($floor <= $prevHint || $floor <= self::baseline($userId)) return;
+        Db::metaSet(self::SCAN_KEY . $userId, (string)$floor);
+    }
+
+    /**
+     * Сброс подсказки у ВСЕХ пользователей. Нужен, когда тема может стать
+     * непрочитанной, не сдвигая last_post_at вперёд (восстановление
+     * сообщения из корзины). Операция редкая, стоимость — один DELETE по
+     * префиксу ключа; после сброса первый скан снова полный и точный.
+     */
+    public static function forgetScanFloors(): void
+    {
+        Db::run('DELETE FROM meta WHERE key LIKE \'' . self::SCAN_KEY . '%\'');
     }
 
     public static function watermark(int $userId, int $topicId): int
@@ -211,6 +297,8 @@ final class Reads
                  ON CONFLICT(user_id) DO UPDATE SET ts = excluded.ts',
                 [$userId, $baseline]
             );
+            // Подсказка скана больше не нужна: baseline её перекрывает.
+            Db::run('DELETE FROM meta WHERE key = ?', [self::SCAN_KEY . $userId]);
             Db::bumpVersion(self::versionKey($userId));
         });
 
@@ -230,10 +318,13 @@ final class Reads
     {
         if ($userId <= 0) return 0;
 
-        return (int)(Db::scalar(
-            self::unreadSql('COUNT(*)'),
-            [$userId, self::baseline($userId)]
-        ) ?? 0);
+        $hint  = self::scanHint($userId);
+        $floor = self::scanFloor($userId, $hint);
+
+        $count = (int)(Db::scalar(self::unreadSql('COUNT(*)'), [$userId, $floor]) ?? 0);
+        if ($count === 0) self::advanceScanHint($userId, $hint, time() - 1);
+
+        return $count;
     }
 
     /**
@@ -252,10 +343,17 @@ final class Reads
     {
         if ($userId <= 0) return false;
 
-        return Db::scalar(
+        $hint  = self::scanHint($userId);
+        $floor = self::scanFloor($userId, $hint);
+
+        if (Db::scalar(
             self::unreadSql('1') . ' ORDER BY t.last_post_at DESC LIMIT 1',
-            [$userId, self::baseline($userId)]
-        ) !== null;
+            [$userId, $floor]
+        ) !== null) return true;
+
+        // Непрочитанного нет — доказали «прочитано всё до сейчас».
+        self::advanceScanHint($userId, $hint, time() - 1);
+        return false;
     }
 
     public static function forgetForUser(int $userId): void
@@ -264,6 +362,7 @@ final class Reads
         Db::tx(static function () use ($userId): void {
             Db::run('DELETE FROM reads WHERE user_id = ?', [$userId]);
             Db::run('DELETE FROM read_baseline WHERE user_id = ?', [$userId]);
+            Db::run('DELETE FROM meta WHERE key = ?', [self::SCAN_KEY . $userId]);
             Db::bumpVersion(self::versionKey($userId));
         });
 
@@ -275,12 +374,14 @@ final class Reads
         if ($userId <= 0) return Paginator::paginate([], $page);
 
         $baseline = self::baseline($userId);
-        $params   = [$userId, $baseline];
-
-        // Ленивая уборка меток исчезнувших/прочитанных по baseline тем.
+        $hint     = self::scanHint($userId);
+        // Уборка идёт по baseline (она удаляет метки), а скан — по полу
+        // прочитанного: подсказка ничего не удаляет, только сужает просмотр.
         self::pruneStale($userId, $baseline);
 
-        $total = (int)(Db::scalar(self::unreadSql('COUNT(*)'), $params) ?? 0);
+        $params = [$userId, self::scanFloor($userId, $hint)];
+        $total  = (int)(Db::scalar(self::unreadSql('COUNT(*)'), $params) ?? 0);
+        if ($total === 0) self::advanceScanHint($userId, $hint, time() - 1);
         $pages = max(1, (int)ceil($total / Paginator::PER_PAGE));
         $page  = min(max(1, $page), $pages);
         $limit = Paginator::PER_PAGE;

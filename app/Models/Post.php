@@ -452,6 +452,11 @@ final class Post
             Db::run('UPDATE topics SET post_seq = MAX(post_seq, ?) WHERE id = ?', [$postId, $topicId]);
             Attachment::restoreFromTrash($topicId, $postId);
             PostTrash::restoreMarks($topicId, $postId, $marks);
+            // Восстановление поднимает last_post_id темы, не сдвигая её
+            // last_post_at вперёд (refreshAfterDelete берёт отметку самого
+            // сообщения). Тема может стать непрочитанной «в прошлом»,
+            // поэтому подсказки пола прочитанного сбрасываются у всех.
+            Reads::forgetScanFloors();
             Db::bumpVersion('topic:' . $topicId);
             ContentVersion::bump();
             return true;
