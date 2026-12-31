@@ -31,6 +31,10 @@ namespace App\Core;
  * изменений даром, хэш подтверждает совпадение без полного сравнения.
  * v6.3 (perf, F15): set() принимает только массивы; скаляр — полный no-op
  * (раньше он оседал в per-request мемо, создавая фантомное «попадание»).
+ *
+ * v6.12 (perf): set() принимает необязательный TTL. Гостевой micro-cache
+ * живёт 60 с, а строка лежала в таблице 600 с — мёртвый HTML копился вдесятеро
+ * дольше, чем был нужен. Владелец кэша задаёт свой срок, и мусор уходит вовремя.
  */
 final class Cache
 {
@@ -112,14 +116,22 @@ final class Cache
         return self::$local[$key] = $value;
     }
 
-    public static function set(string $key, mixed $value): void
+    /**
+     * Запись значения. $ttl — свой срок жизни в секундах (null — общий
+     * ENTRY_TTL). Нужен владельцам с коротким сроком (micro-cache страниц):
+     * иначе их мёртвые значения лежат в таблице втрое-вдесятеро дольше,
+     * чем считаются живыми, и раздувают БД/бэкапы.
+     */
+    public static function set(string $key, mixed $value, ?int $ttl = null): void
     {
         // Кэшируются только массивы (F15): скаляр не создаёт фантом в local-мемо.
         if (!is_array($value)) return;
 
+        $ttl = ($ttl !== null && $ttl > 0) ? $ttl : self::ENTRY_TTL;
+
         self::$local[$key] = $value;
 
-        if (self::driver() === 'apcu') { apcu_store($key, $value, self::ENTRY_TTL); return; }
+        if (self::driver() === 'apcu') { apcu_store($key, $value, $ttl); return; }
 
         $blob = serialize($value);
         $hash = sha1($blob);
@@ -139,7 +151,7 @@ final class Cache
             'INSERT INTO cache(key, grp, value, value_hash, expires_at) VALUES(?, ?, ?, ?, ?)
              ON CONFLICT(key) DO UPDATE SET grp = excluded.grp, value = excluded.value,
                 value_hash = excluded.value_hash, expires_at = excluded.expires_at',
-            [$key, self::groupForKey($key), $blob, $hash, $now + self::ENTRY_TTL]
+            [$key, self::groupForKey($key), $blob, $hash, $now + $ttl]
         );
     }
 
@@ -253,6 +265,7 @@ final class Cache
             $parts = explode(':', $rest, 3);
             return isset($parts[1]) && $parts[1] !== '' ? 'log:' . $parts[1] : '';
         }
+        if (str_starts_with($rest, 'http:'))         return 'http';
         if (str_starts_with($rest, 'queue:pending:')) return 'log:queue';
         if (str_starts_with($rest, 'authors:top:'))   return 'authors';
         if (str_starts_with($rest, 'live:') || str_starts_with($rest, 'feed:')) return 'agg';

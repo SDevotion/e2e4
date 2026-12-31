@@ -32,6 +32,20 @@ namespace App\Core;
  * unlink файла замка между проверкой flock и удалением дал бы двух владельцев
  * на разных inode. StorageGC::gcHttpLocks() снят вместе с TTL-эвристикой.
  *
+ * v6.12 (perf): ключ записи АДРЕСНЫЙ, ревизия контента лежит в значении.
+ * Раньше ревизия входила в ключ, поэтому каждая публикация создавала НОВУЮ
+ * строку кэша, а прежняя оставалась мусором до TTL таблицы (600 с). Замерено:
+ * 60 визитов гостя на главную с публикацией между ними — 59 промахов, 59 строк
+ * по ~61 КБ (3.5 МБ), и все они мертвы для micro-cache сразу после выхода новой
+ * ревизии, но лежат в БД ещё 600 с. На живом форуме это десятки МБ мёртвого HTML
+ * per адрес: раздувание файла БД и бэкапов, вытеснение рабочих страниц из
+ * 8-МБ page cache и лишние write-транзакции единственного писателя.
+ * Теперь ключ постоянен для «адрес + страница», а ревизия сравнивается при
+ * чтении: новая запись ПЕРЕЗАПИСЫВАЕТ прежнюю (UPSERT по тому же ключу), мусор
+ * не создаётся вовсе. Инвалидация остаётся мгновенной (ревизия не совпала —
+ * промах), изоляция адресов и правило F7 сохранены: ревизия фиксируется на
+ * промахе, а не в конце рендера. Строка живёт в таблице ровно TTL micro-cache.
+ *
  *  - Micro-cache только для гостей без session-cookie: GET '/'|'/section/{id}'|'/topic/{id}'.
  *  - ETag/304 для всех GET-200 HTML; авторизованным — private, no-cache.
  */
@@ -48,11 +62,19 @@ final class HttpCache
     private static int $notModified = 0;
 
     /**
-     * Ключ, под которым будет сохранён результат текущего рендера. Фиксируется
-     * на промахе serveHit() (версия до чтения данных) и потребляется finalize().
+     * Адресный ключ, под которым будет сохранён результат текущего рендера.
+     * Фиксируется на промахе serveHit() и потребляется finalize().
      * @var string|null
      */
     private static ?string $renderKey = null;
+
+    /**
+     * Ревизия контента, зафиксированная на промахе (правило F7). Запись,
+     * пришедшая во время рендера, сдвинет текущую ревизию — сохранённое тело
+     * останется под СТАРОЙ и читатели его не увидят (промах по ревизии).
+     * @var string|null
+     */
+    private static ?string $renderScope = null;
 
     public static function eligible(): bool
     {
@@ -64,11 +86,14 @@ final class HttpCache
         return $path === '/' || preg_match('#^/(section|topic)/\d+$#', $path) === 1;
     }
 
+    /**
+     * Адресный ключ: постоянен для «адрес + страница», ревизия в него НЕ входит.
+     * Благодаря этому новая запись перезаписывает прежнюю, а не плодит строки.
+     */
     private static function key(): string
     {
         $page = max(1, (int)($_GET['page'] ?? 1));
-        $path = Request::path();
-        return Cache::prefix() . ':http:' . self::scopeVersion($path) . ':' . md5($path . '|p=' . $page);
+        return Cache::prefix() . ':http:' . md5(Request::path() . '|p=' . $page);
     }
 
     /**
@@ -144,20 +169,25 @@ final class HttpCache
     {
         if (!self::eligible()) return false;
 
-        $key = self::key();
+        $key   = self::key();
+        $scope = self::scopeVersion(Request::path());
         $entry = Cache::get($key);
-        if (!is_array($entry) || (int)($entry['expires'] ?? 0) < time()) {
+        if (!is_array($entry)
+            || (string)($entry['scope'] ?? '') !== $scope
+            || (int)($entry['expires'] ?? 0) < time()) {
             self::$misses++;
-            // Промах: фиксируем ключ (версию) до чтения данных контроллером (F7).
+            // Промах: фиксируем адрес и ревизию до чтения данных контроллером (F7).
             // Повторный промах после захвата замка перезафиксирует более свежую
-            // версию — рендер начнётся после неё, значит тело ей соответствует.
-            self::$renderKey = $key;
+            // ревизию — рендер начнётся после неё, значит тело ей соответствует.
+            self::$renderKey   = $key;
+            self::$renderScope = $scope;
             return false;
         }
 
         self::$hits++;
         // Отдаём из кэша — запись в finalize не понадобится.
         self::$renderKey = null;
+        self::$renderScope = null;
         $etag = (string)$entry['etag'];
         if (!headers_sent()) {
             header('ETag: ' . $etag);
@@ -175,10 +205,12 @@ final class HttpCache
 
     public static function finalize(string $body, bool $cacheable): void
     {
-        // Ключ записи — зафиксированный на промахе (F7); если промаха не было
-        // (прямой вызов finalize), falls back на текущий ключ — прежнее поведение.
-        $storeKey = self::$renderKey;
+        // Адрес и ревизия — зафиксированные на промахе (F7); если промаха не
+        // было (прямой вызов finalize), берём текущие — прежнее поведение.
+        $storeKey   = self::$renderKey ?? self::key();
+        $storeScope = self::$renderScope ?? self::scopeVersion(Request::path());
         self::$renderKey = null;
+        self::$renderScope = null;
 
         $status = http_response_code();
         if ($status !== 200) {
@@ -205,11 +237,12 @@ final class HttpCache
         }
 
         if ($cacheable && !self::hasSetCookie()) {
-            Cache::set($storeKey ?? self::key(), [
+            Cache::set($storeKey, [
+                'scope'   => $storeScope,
                 'body'    => $body,
                 'etag'    => $etag,
                 'expires' => time() + self::TTL,
-            ]);
+            ], self::TTL);
         }
         echo $body;
     }
