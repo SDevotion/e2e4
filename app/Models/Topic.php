@@ -348,27 +348,54 @@ final class Topic
         return $topic;
     }
 
+    /**
+     * Пересчёт сводки темы после удаления/восстановления сообщения.
+     *
+     * v6.10 (perf): сводка считается SQL-агрегатами, а не проходом по всему
+     * журналу сообщений в PHP. Раньше Post::rows() грузил ВСЕ сообщения темы
+     * на каждое удаление одного сообщения: в мегатопике на 20k сообщений это
+     * ~16 МБ массивов и ~30 мс под write-локом единственного писателя — и так
+     * на каждое модераторское действие (и на каждую тему в каскаде user.purge).
+     * Теперь: COUNT по покрывающему PK, последнее сообщение — ORDER BY id DESC
+     * LIMIT 1, кольцо горячести — N отметок окна по idx_posts_created.
+     * Память O(1) вместо O(сообщений темы).
+     *
+     * Чтения идут ВНУТРИ транзакции: BEGIN IMMEDIATE сериализует её с
+     * параллельным удалением, иначе снимок разошёлся бы с записью.
+     */
     public static function refreshAfterDelete(int $topicId): void
     {
         $topic = Db::tx(static function () use ($topicId): ?array {
-            // Чтение сообщений — ВНУТРИ транзакции: BEGIN IMMEDIATE сериализует
-            // её с параллельным удалением, иначе снимок разошёлся бы с записью.
-            $rows = Post::rows($topicId);
-            $last = $rows !== [] ? $rows[count($rows) - 1] : null;
+            $now   = time();
+            $count = (int)(Db::scalar('SELECT COUNT(*) FROM posts WHERE topic_id = ?', [$topicId]) ?? 0);
+            $last  = $count > 0
+                ? Db::row(
+                    'SELECT id, author_id, created_at FROM posts WHERE topic_id = ? ORDER BY id DESC LIMIT 1',
+                    [$topicId]
+                )
+                : null;
 
             $row = Db::row('SELECT * FROM topics WHERE id = ?', [$topicId]);
             if ($row === null) return null;
             $data = self::hydrate($row);
 
-            $data['posts_count']          = count($rows);
+            $data['posts_count']          = $count;
             $data['last_post_at']         = $last ? (int)$last['created_at'] : (int)$data['created_at'];
             $data['last_post_user_id']    = $last ? (int)$last['author_id'] : (int)$data['author_id'];
             $data['last_post_id']         = $last ? (int)$last['id'] : 0;
             $data['last_post_author_id']  = $last ? (int)$last['author_id'] : 0;
             $data['last_post_created_at'] = $last ? (int)$last['created_at'] : 0;
-            $data['last_post_page']       = $last ? intdiv(max(0, count($rows) - 1), Paginator::PER_PAGE) + 1 : 0;
+            $data['last_post_page']       = $last ? intdiv(max(0, $count - 1), Paginator::PER_PAGE) + 1 : 0;
 
-            HotTopics::rebuild($data, $rows, time());
+            // Кольцо горячести: N самых свежих отметок окна — те же, что
+            // прежний проход по журналу с сортировкой и срезом хвоста.
+            // Отметки берёт idx_posts_created (topic_id, created_at), поэтому
+            // читается не весь журнал, а только хвост окна.
+            $rules = HotTopics::rules();
+            $sql = 'SELECT created_at FROM posts WHERE topic_id = ? AND created_at > ? ORDER BY created_at DESC';
+            // posts <= 0 — «без нормы»: прежний срез -0 отдавал всё окно.
+            if ((int)$rules['posts'] > 0) $sql .= ' LIMIT ' . (int)$rules['posts'];
+            HotTopics::rebuild($data, Db::rows($sql, [$topicId, $now - (int)$rules['window']]), $now);
             self::save($data);
             self::bump($topicId, (int)$data['section_id']);
             // last_post_at мог уехать НАЗАД — метки прочитанного старше него
