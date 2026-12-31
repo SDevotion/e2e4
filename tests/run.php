@@ -170,6 +170,7 @@ function resetState(): void
     setStatic(HttpCache::class, 'misses', 0);
     setStatic(HttpCache::class, 'notModified', 0);
     setStatic(HttpCache::class, 'renderKey', null);
+    setStatic(HttpCache::class, 'renderScope', null);
 
     $_GET = $_POST = $_COOKIE = [];
     $_SESSION = [];
