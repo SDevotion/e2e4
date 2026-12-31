@@ -128,6 +128,7 @@ function resetLocalSnapshots(): void
     setStatic(\App\Models\Attachment::class, 'topicLoaded', []);
     setStatic(\App\Models\Attachment::class, 'asks', []);
     setStatic(\App\Models\Poll::class, 'defs', []);
+    setStatic(\App\Models\Poll::class, 'votes', []);
     // Auth мемоизирует пользователя на запрос; без сброса он переживает снос
     // хранилища и отдаёт устаревший массив в следующий тест с тем же user_id.
     setStatic(\App\Core\Auth::class, 'cached', null);
