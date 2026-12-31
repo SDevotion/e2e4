@@ -37,7 +37,13 @@ use App\Core\Db;
  * БД по 15 раз. Снапшот ЖИВЁТ ТОЛЬКО внутри запроса и сбрасывается на любой
  * записи опроса. find() остаётся всегда свежим: определение правят и в обход
  * модели (импортёр), а тесты это проверяют. Персональные поля панели
- * (мой голос, права) не кэшируются вовсе.
+ * (мой голос, права) не кэшируются между запросами.
+ *
+ * v6.6 (perf): «мой голос» ленты греется пакетно (primeVotesForTopics) — один
+ * IN-запрос на страницу вместо запроса на каждую тему с опросом. Снапшот
+ * голосов per-request, ключён пользователем, сбрасывается любой записью опроса
+ * вместе с определениями. Запись (vote/revoke) по-прежнему читает prev свежим
+ * запросом внутри транзакции: дельты счётчиков считаются от актуального голоса.
  *
  * Архивная сторона (этап E.4) вынесена в PollSnapshots: снапшот голосов
  * перед сбросом/удалением и retention. Вызов идёт из replace/forget внутри
@@ -76,6 +82,14 @@ final class Poll
 
     /** @var array<int, array|null> topicId => определение опроса (на запрос); null — опроса нет */
     private static array $defs = [];
+
+    /**
+     * @var array<int, array<int, array<int,int>>> userId => topicId => отметки
+     * пользователя (на запрос). [] — голоса нет (тоже запоминается, чтобы
+     * панель не ходила в БД повторно). ТОЛЬКО читающий путь панели; vote()/
+     * revoke() читают прежний голос свежим запросом внутри транзакции.
+     */
+    private static array $votes = [];
 
     /** @return array<string, mixed> */
     private static function hydrate(array $r): array
@@ -134,6 +148,46 @@ final class Poll
         }
     }
 
+    /**
+     * Прогрев «моего голоса» для списка тем одним запросом (лента вошедшего).
+     * Раньше панель каждой темы с опросом делала точечный SELECT poll_votes —
+     * до 15 запросов на страницу; теперь один IN-запрос по PK (topic_id, user_id).
+     * Отсутствие голоса тоже запоминается ([]), чтобы панель не переспрашивала.
+     * Гость (userId <= 0) — no-op: панель ему голос не читает вовсе.
+     * Снапшот живёт только внутри запроса и сбрасывается любой записью опроса
+     * (forgetDefs) — как снапшот определений.
+     * @param array<int,int> $topicIds
+     */
+    public static function primeVotesForTopics(array $topicIds, int $userId): void
+    {
+        if ($userId <= 0) return;
+
+        $ids = [];
+        foreach ($topicIds as $topicId) {
+            $topicId = (int)$topicId;
+            if ($topicId > 0 && !array_key_exists($topicId, self::$votes[$userId] ?? [])) $ids[$topicId] = true;
+        }
+        if ($ids === []) return;
+
+        $ids = array_keys($ids);
+        $in  = implode(',', array_fill(0, count($ids), '?'));
+        $seen = [];
+        foreach (Db::rows(
+            'SELECT topic_id, options FROM poll_votes WHERE user_id = ? AND topic_id IN (' . $in . ')',
+            array_merge([$userId], $ids)
+        ) as $r) {
+            $tid = (int)$r['topic_id'];
+            $opt = json_decode((string)$r['options'], true);
+            $opt = array_values(array_map('intval', is_array($opt) ? $opt : []));
+            sort($opt);
+            self::$votes[$userId][$tid] = $opt;
+            $seen[$tid] = true;
+        }
+        foreach ($ids as $tid) {
+            if (!isset($seen[$tid])) self::$votes[$userId][$tid] = [];
+        }
+    }
+
     /** Определение из снапшота запроса; иначе — точечное чтение с прогревом. */
     private static function definition(int $topicId): ?array
     {
@@ -143,10 +197,16 @@ final class Poll
         return self::$defs[$topicId] = self::find($topicId);
     }
 
-    /** Сброс снапшота определений: вызывается на любой записи опроса. */
+    /**
+     * Сброс снапшотов определений и «моих голосов»: вызывается на любой записи
+     * опроса (create/replace/forget/vote/revoke). Голоса обязаны сбрасываться
+     * вместе с определениями: счётчики и отметка пользователя меняются одной
+     * транзакцией, панель после записи должна читать свежее.
+     */
     private static function forgetDefs(): void
     {
         self::$defs = [];
+        self::$votes = [];
     }
 
     /** Есть ли у темы опрос (для значка в ленте и меню сообщения). */
@@ -497,7 +557,7 @@ final class Poll
         if ($poll === null) return null;
 
         $userId = Auth::id();
-        $my     = $userId > 0 ? self::userVote($topicId, $userId) : [];
+        $my     = $userId > 0 ? self::panelVote($topicId, $userId) : [];
         $counts = (array)($poll['counts'] ?? []);
         $total  = array_sum(array_map('intval', $counts));
 
@@ -565,12 +625,29 @@ final class Poll
             ? 'один вариант'
             : 'до ' . (int)$poll['max_choices'] . ' вариантов';
 
-        return count((array)$poll['options']) . ' вариантов, ' . $type
-            . ', ' . mb_strtolower(self::durationLabel((int)$poll['duration']))
-            . ', снятие голоса: ' . (empty($poll['allow_revoke']) ? 'нет' : 'да');
+        return count((array)$poll['options']) . ' вариантов, ' . $type . ', '
+            . mb_strtolower(self::durationLabel((int)$poll['duration'])) . ', '
+            . 'снятие голоса: ' . (empty($poll['allow_revoke']) ? 'нет' : 'да');
     }
 
-    /** Отметки пользователя, отсортированные по возрастанию. */
+    /**
+     * «Мой голос» для панели: снапшот запроса (прогретый пакетно лентой),
+     * иначе точечное чтение с мемоизацией. Только читающий путь.
+     */
+    private static function panelVote(int $topicId, int $userId): array
+    {
+        if (array_key_exists($topicId, self::$votes[$userId] ?? [])) {
+            return self::$votes[$userId][$topicId];
+        }
+        return self::$votes[$userId][$topicId] = self::userVote($topicId, $userId);
+    }
+
+    /**
+     * Отметки пользователя, отсортированные по возрастанию. ВСЕГДА свежее
+     * чтение: vote()/revoke() берут отсюда prev внутри BEGIN IMMEDIATE —
+     * applyCounts считает дельты от него, кэш здесь дал бы дрейф счётчиков
+     * при параллельном голосовании из другой вкладки/процесса.
+     */
     private static function userVote(int $topicId, int $userId): array
     {
         $raw = Db::scalar('SELECT options FROM poll_votes WHERE topic_id = ? AND user_id = ?', [$topicId, $userId]);

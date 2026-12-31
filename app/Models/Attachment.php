@@ -431,10 +431,21 @@ final class Attachment
     /**
      * Привязка черновиков к опубликованному сообщению.
      * Лимиты «на сообщение» учитывают уже привязанные файлы.
+     *
+     * v6.7 (perf): пустой список — выход ДО транзакции. Большинство сообщений
+     * публикуется без вложений, а прежний код и для них брал BEGIN IMMEDIATE
+     * (чтение состава файла + пустой цикл + n=0): лишний захват единственного
+     * писателя на каждый ответ. Результат тот же — 0, без записи и без бампа
+     * ревизии темы; неположительные id отсекаются здесь, а не внутри цикла.
      */
     public static function bind(array $ids, int $userId, int $topicId, int $postId, int $scheduledId = 0): int
     {
-        $ids = array_values(array_unique(array_map('intval', $ids)));
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', $ids),
+            static fn (int $id): bool => $id > 0
+        )));
+        if ($ids === []) return 0;
+
         [$maxFiles, $maxTotal] = self::limits();
 
         $n = Db::tx(static function () use ($ids, $userId, $topicId, $postId, $scheduledId, $maxFiles, $maxTotal): int {

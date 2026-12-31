@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Core\Auth;
 use App\Core\Db;
 use App\Core\Paginator;
 use App\Core\RenderCache;
@@ -54,6 +55,11 @@ use App\Core\ViewCounter;
  * last_post_at остаются живыми. Стартовые сообщения новостных тем страницы
  * берутся одним запросом (firstPosts) и прогревают тот же батч
  * primeExcerpts/primeForPosts — без N+1.
+ *
+ * v6.6 (perf): «мой голос» опросов вошедшего греется пакетно
+ * (Poll::primeVotesForTopics) — один IN-запрос на страницу вместо запроса
+ * на каждую тему с опросом. Гость и страница без опросов — без добавленных
+ * запросов. Персональные права панели по-прежнему не батчатся.
  */
 final class Feed
 {
@@ -276,6 +282,18 @@ final class Feed
         Post::primeExcerpts($pairs);
         Attachment::primeForPosts($pairs);
         Poll::primeForTopics(array_keys($topicIds));
+
+        // «Мой голос» вошедшего — одним запросом на темы с опросом страницы.
+        // Poll::exists берёт уже прогретые определения (включая «опроса нет»),
+        // поэтому фильтр не стоит запросов; страница без опросов — no-op.
+        $viewerId = Auth::id();
+        if ($viewerId > 0) {
+            $pollTopics = [];
+            foreach (array_keys($topicIds) as $tid) {
+                if (Poll::exists($tid)) $pollTopics[] = $tid;
+            }
+            if ($pollTopics !== []) Poll::primeVotesForTopics($pollTopics, $viewerId);
+        }
 
         return [
             'users'    => $users,

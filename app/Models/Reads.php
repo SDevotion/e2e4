@@ -79,6 +79,51 @@ final class Reads
         return self::$maps[$userId] = $map;
     }
 
+    /**
+     * Метки прочитанного ТОЛЬКО по темам страницы (лента/раздел/непрочитанные).
+     * В отличие от map() не грузит всю историю читателя: O(размера страницы)
+     * вместо O(всех прочитанных тем пользователя) на каждый просмотр списка.
+     * Полная карта map() остаётся для вызывающих, которым нужен весь срез.
+     *
+     * Если полная карта уже загружена на этом запросе — срез берётся из неё
+     * (лишнего запроса нет, mark() её поддерживает). Частичный срез НЕ кладётся
+     * в self::$maps: watermark() считает загруженную карту полной, и частичная
+     * дала бы ложные нули по незагруженным темам.
+     *
+     * @param array<int,int> $topicIds
+     * @return array<int,int> topicId => last_post_id (только найденные метки)
+     */
+    public static function mapFor(int $userId, array $topicIds): array
+    {
+        if ($userId <= 0) return [];
+
+        $ids = [];
+        foreach ($topicIds as $topicId) {
+            $topicId = (int)$topicId;
+            if ($topicId > 0) $ids[$topicId] = true;
+        }
+        if ($ids === []) return [];
+        $ids = array_keys($ids);
+
+        if (isset(self::$maps[$userId])) {
+            $out = [];
+            foreach ($ids as $topicId) {
+                if (isset(self::$maps[$userId][$topicId])) $out[$topicId] = self::$maps[$userId][$topicId];
+            }
+            return $out;
+        }
+
+        $in  = implode(',', array_fill(0, count($ids), '?'));
+        $out = [];
+        foreach (Db::rows(
+            'SELECT topic_id, last_post_id FROM reads WHERE user_id = ? AND topic_id IN (' . $in . ')',
+            array_merge([$userId], $ids)
+        ) as $row) {
+            $out[(int)$row['topic_id']] = (int)$row['last_post_id'];
+        }
+        return $out;
+    }
+
     public static function baseline(int $userId): int
     {
         if ($userId <= 0) return 0;
