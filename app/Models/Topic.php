@@ -428,26 +428,21 @@ final class Topic
             // Тела сообщений — в корзину темы строкой trash_topics (этап 4B-2),
             // затем topic.purge дочистит. Ключ корзины прежний, поэтому payload
             // задачи не меняется; файловый каталог больше не создаётся.
+            // Сам снапшот строится в транзакции каскада ниже (v6.11).
             $trashKey = 'topic_' . $id . '_' . bin2hex(random_bytes(4));
-            $bodies = Db::rows('SELECT id, body FROM posts WHERE topic_id = ? ORDER BY id', [$id]);
 
             // БД-часть каскада — ОДНА транзакция: опрос (Poll::forget — чистая
             // БД-операция, вложенность savepoint'ом), корзина, сообщения, тема,
             // просмотры. Раньше Poll::forget коммитился отдельно ДО этой tx, и
             // сбой tx оставлял тему живой, но уже без опроса (частичный сбой).
-            Db::tx(static function () use ($id, $topic, $trashKey, $bodies): void {
+            Db::tx(static function () use ($id, $topic, $trashKey): void {
                 Poll::forget($id);
 
-                if ($bodies !== []) {
-                    $rows = [];
-                    foreach ($bodies as $b) {
-                        $rows[] = ['id' => (int)$b['id'], 'body' => (string)$b['body']];
-                    }
-                    Db::run(
-                        'INSERT INTO trash_topics(trash_key, topic_id, bodies, deleted_at) VALUES(?, ?, ?, ?)',
-                        [$trashKey, $id, json_encode($rows, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), time()]
-                    );
-                }
+                // Снапшот тел собирает SQLite внутри этой же транзакции
+                // (TopicTrash::snapshotBodies) — тела не читаются в память PHP
+                // и не могут разойтись с удаляемыми строками. Пустая тема
+                // записи корзины не создаёт.
+                TopicTrash::snapshotBodies($id, $trashKey);
                 Db::run('DELETE FROM posts WHERE topic_id = ?', [$id]);
                 Db::run('DELETE FROM topics WHERE id = ?', [$id]);
                 Db::run('DELETE FROM views WHERE topic_id = ?', [$id]);
