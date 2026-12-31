@@ -156,3 +156,37 @@ test('метки без baseline работают как раньше', function
     assertSame([3 => 7], Reads::map(5));
     assertSame(7, Reads::watermark(5, 3));
 });
+
+test('mapFor: срез меток только по темам страницы, полная карта не грузится', function () {
+    seedForum();
+    $t1 = Topic::create(1, 10, 'A');
+    $p1 = Post::create((int)$t1['id'], 10, 'x');
+    Topic::onNewPost((int)$t1['id'], 10, (int)$p1['id']);
+    $t2 = Topic::create(1, 10, 'B');
+    $p2 = Post::create((int)$t2['id'], 10, 'y');
+    Topic::onNewPost((int)$t2['id'], 10, (int)$p2['id']);
+
+    Reads::mark(99, (int)$t1['id'], (int)$p1['id']);
+    Reads::mark(99, (int)$t2['id'], (int)$p2['id']);
+
+    // Запрошена одна тема + несуществующая: в срезе только найденная метка.
+    assertSame([(int)$t1['id'] => (int)$p1['id']], Reads::mapFor(99, [(int)$t1['id'], 777]));
+    assertSame([], Reads::mapFor(0, [(int)$t1['id']]));
+    assertSame([], Reads::mapFor(99, []));
+
+    // Частичный срез не отравляет watermark и полную карту по другой теме.
+    assertSame((int)$p2['id'], Reads::watermark(99, (int)$t2['id']));
+    assertSame(2, count(Reads::map(99)));
+});
+
+test('mapFor: срез из уже загруженной полной карты видит последующий mark', function () {
+    seedForum();
+    $t = Topic::create(1, 10, 'A');
+    $p = Post::create((int)$t['id'], 10, 'x');
+    Topic::onNewPost((int)$t['id'], 10, (int)$p['id']);
+    Reads::mark(99, (int)$t['id'], (int)$p['id']);
+
+    Reads::map(99); // полная карта загружена на этом запросе
+    Reads::mark(99, (int)$t['id'], (int)$p['id'] + 5);
+    assertSame([(int)$t['id'] => (int)$p['id'] + 5], Reads::mapFor(99, [(int)$t['id']]));
+});
