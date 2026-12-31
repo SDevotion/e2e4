@@ -62,6 +62,18 @@ use App\Core\Paginator;
  * данные: её потеря (или сброс) лишь возвращает полный скан, ответ не
  * меняется. Пишется она только при реальном продвижении границы, то есть
  * один раз на «дочитал всё», а не на каждый GET.
+ *
+ * v6.9 (perf): уборка меток на /unread стала условной по ЭПОХЕ. Проба
+ * «есть ли что убирать» обходила ВСЕ метки читателя (O(истории)) на каждый
+ * GET /unread — у ветерана с 20k меток это ~5 мс, 98% стоимости страницы.
+ * Устаревшая метка может появиться только двумя способами: тема удалена
+ * (Topic::delete) либо её last_post_at уехал назад (Topic::refreshAfterDelete
+ * после удаления/восстановления сообщения). Оба пути бампают ревизию
+ * Reads::STALE_KEY. Пока ревизия и baseline читателя не менялись с прошлой
+ * уборки, убирать нечего — проба не выполняется вовсе (два точечных чтения
+ * по ключу вместо скана). Контракт прежний: после листания устаревших меток
+ * не остаётся; маркер — восстановимая подсказка, его потеря лишь возвращает
+ * полную пробу.
  */
 final class Reads
 {
@@ -78,6 +90,21 @@ final class Reads
      * метка — восстановимая подсказка оптимизации скана.
      */
     private const SCAN_KEY = 'reads:scan:';
+
+    /**
+     * Ревизия «могли появиться устаревшие метки». Бампается ТОЛЬКО там, где
+     * метка прочитанного может стать устаревшей: удаление темы и откат её
+     * last_post_at назад (Topic::delete / Topic::refreshAfterDelete). Создание
+     * сообщений ревизию не двигает — иначе проба снова стала бы горячей.
+     * Публична намеренно: бампают её модели темы, а читает Reads.
+     */
+    public const STALE_KEY = 'reads:stale';
+
+    /**
+     * Префикс маркера последней уборки меток читателя в meta.
+     * Значение — «ревизия:baseline»: смена любого из двух делает пробу нужной.
+     */
+    private const PRUNE_KEY = 'reads:prune:';
 
     private static function versionKey(int $userId): string
     {
@@ -299,6 +326,9 @@ final class Reads
             );
             // Подсказка скана больше не нужна: baseline её перекрывает.
             Db::run('DELETE FROM meta WHERE key = ?', [self::SCAN_KEY . $userId]);
+            // Метки после markAll заведомо свежие (только граничные темы) —
+            // проба уборки не нужна до следующей смены эпохи.
+            Db::metaSet(self::PRUNE_KEY . $userId, Db::version(self::STALE_KEY) . ':' . $baseline);
             Db::bumpVersion(self::versionKey($userId));
         });
 
@@ -363,6 +393,7 @@ final class Reads
             Db::run('DELETE FROM reads WHERE user_id = ?', [$userId]);
             Db::run('DELETE FROM read_baseline WHERE user_id = ?', [$userId]);
             Db::run('DELETE FROM meta WHERE key = ?', [self::SCAN_KEY . $userId]);
+            Db::run('DELETE FROM meta WHERE key = ?', [self::PRUNE_KEY . $userId]);
             Db::bumpVersion(self::versionKey($userId));
         });
 
@@ -402,11 +433,23 @@ final class Reads
 
     /**
      * Уборка меток удалённых тем и тем старше baseline — при листании
-     * непрочитанного (прежнее поведение). Сначала read-only проверка:
-     * если убирать нечего, записи в БД не происходит.
+     * непрочитанного (контракт прежний: после листания устаревших меток нет).
+     *
+     * v6.9: проба выполняется только когда эпоха уборки изменилась — ревизия
+     * STALE_KEY (удаление темы / откат last_post_at) или baseline читателя.
+     * В обычной жизни между двумя визитами /unread ничего не удаляют, и
+     * скан всех меток не нужен: два точечных чтения по ключу вместо O(истории).
+     * Маркера нет (первый визит, чистка meta) — проба выполняется, как раньше.
+     *
+     * Запись маркера — одна на эпоху, а не на каждый GET; когда убирать
+     * нечего, самих меток не трогаем. Маркер — подсказка: его потеря стоит
+     * одной полной пробы, но не меняет ни выдачу, ни состав меток.
      */
     private static function pruneStale(int $userId, int $baseline): void
     {
+        $stamp = Db::version(self::STALE_KEY) . ':' . $baseline;
+        if (Db::metaGet(self::PRUNE_KEY . $userId) === $stamp) return;
+
         $has = Db::scalar(
             'SELECT 1 FROM reads r
               WHERE r.user_id = ?
@@ -414,17 +457,21 @@ final class Reads
               LIMIT 1',
             [$userId, $baseline]
         );
-        if ($has === null) return;
 
-        Db::run(
-            'DELETE FROM reads
-              WHERE user_id = ?
-                AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.id = reads.topic_id AND t.last_post_at > ?)',
-            [$userId, $baseline]
-        );
+        if ($has !== null) {
+            Db::run(
+                'DELETE FROM reads
+                  WHERE user_id = ?
+                    AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.id = reads.topic_id AND t.last_post_at > ?)',
+                [$userId, $baseline]
+            );
 
-        // Карта меток изменилась — снапшот запроса больше не годится.
-        unset(self::$maps[$userId]);
+            // Карта меток изменилась — снапшот запроса больше не годится.
+            unset(self::$maps[$userId]);
+        }
+
+        // Эпоха обработана: до следующего удаления/baseline проба не нужна.
+        Db::metaSet(self::PRUNE_KEY . $userId, $stamp);
     }
 
     /**

@@ -371,6 +371,10 @@ final class Topic
             HotTopics::rebuild($data, $rows, time());
             self::save($data);
             self::bump($topicId, (int)$data['section_id']);
+            // last_post_at мог уехать НАЗАД — метки прочитанного старше него
+            // становятся устаревшими. Reads::pruneStale узнаёт об этом по
+            // ревизии и снова выполняет пробу уборки (v6.9).
+            Db::bumpVersion(Reads::STALE_KEY);
             return $data;
         });
 
@@ -421,6 +425,8 @@ final class Topic
                 Db::run('DELETE FROM topics WHERE id = ?', [$id]);
                 Db::run('DELETE FROM views WHERE topic_id = ?', [$id]);
                 self::bump($id, (int)$topic['section_id']);
+                // Темы нет — метки прочитанного по ней осиротели (v6.9).
+                Db::bumpVersion(Reads::STALE_KEY);
             });
 
             // Вложения темы убираем ПОСЛЕ коммита, всё ещё под блокировкой темы
@@ -428,9 +434,9 @@ final class Topic
             // user.purge). remove() берёт leaf-замки блобов и делает файловую
             // работу — под открытой транзакцией это запрещено порядком
             // блокировок (in_tx). Если процесс упадёт между коммитом и уборкой,
-            // осиротевшие строки вложений снимет Attachment::gc (post_id > 0 и
-            // Post::find === null), блобы освободит sweep — живая тема при этом
-            // уже удалена целиком, частичного состояния «тема без файлов» нет.
+            // осиротевшие строки вложений снимет Attachment::gc, блобы освободит
+            // sweep — живая тема при этом уже удалена целиком, частичного
+            // состояния «тема без файлов» нет.
             Attachment::deleteForTopic($id);
 
             self::forgetLive();
