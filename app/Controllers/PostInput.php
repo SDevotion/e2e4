@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Controllers;
 
 use App\Core\Auth;
+use App\Core\Db;
 use App\Core\Files;
 use App\Models\Attachment;
 use App\Models\Post;
@@ -22,9 +23,19 @@ use App\Models\Topic;
  *  - опрос, расписание, флаги темы, троттлинг и лог модерации.
  *
  * Порядок ошибок закреплён: заголовок → минимум → максимум (его проверяют
- * tests/cases/postinput.php). Класс без состояния: ни БД-транзакций, ни
- * сессионных снапшотов; блокировку темы берёт ровно там, где её брали
- * контроллеры — вокруг создания сообщения и привязки вложений.
+ * tests/cases/postinput.php). Сессионных снапшотов класс не держит;
+ * блокировку темы берёт ровно там, где её брали контроллеры — вокруг
+ * создания сообщения и привязки вложений.
+ *
+ * v6.7 (perf): сообщение пишется ОДНОЙ write-транзакцией. Post::create
+ * (счётчик автора, отметка прочитанного) и Topic::onNewPost (счётчики темы,
+ * горячесть, агрегаты Stats) идут savepoint'ами внутри общего BEGIN IMMEDIATE.
+ * Раньше это было 4 отдельных транзакции + autocommit-отметка reads:
+ * единственный писатель SQLite брался 5 раз на один ответ. Вложения
+ * привязываются ПОСЛЕ коммита, всё ещё под замком темы — bind берёт
+ * leaf-замки блобов и делает файловую работу, под write-tx это запрещено
+ * порядком блокировок (in_tx). Состав вложений не отстаёт от сообщения:
+ * замок темы тот же, что и раньше.
  */
 final class PostInput
 {
@@ -70,15 +81,26 @@ final class PostInput
      * Сообщение и привязка вложений — под одной блокировкой темы, чтобы состав
      * вложений не отставал от сообщения (единое правило атомарности, как в
      * Post::delete / ScheduledTopic::publishOne). Блокировка реентерабельна.
+     *
+     * Создание сообщения и обновление темы — одна write-транзакция (v6.7):
+     * вложенные Db::tx моделей становятся savepoint'ами, единственный писатель
+     * берётся один раз. Привязка вложений — после коммита, под тем же замком;
+     * без вложений bind не открывает транзакцию вовсе (Attachment::bind).
      * @param array<int,mixed> $attachmentIds
      * @return array<string,mixed> созданное сообщение
      */
     public static function createPost(int $topicId, string $body, array $attachmentIds): array
     {
         return Files::withLock('topics/' . $topicId . '.json', function () use ($topicId, $body, $attachmentIds): array {
-            $post = Post::create($topicId, Auth::id(), $body);
-            Topic::onNewPost($topicId, Auth::id(), (int)$post['id']);
-            Attachment::bind($attachmentIds, Auth::id(), $topicId, (int)$post['id']);
+            $userId = Auth::id();
+
+            $post = Db::tx(static function () use ($topicId, $body, $userId): array {
+                $post = Post::create($topicId, $userId, $body);
+                Topic::onNewPost($topicId, $userId, (int)$post['id']);
+                return $post;
+            });
+
+            Attachment::bind($attachmentIds, $userId, $topicId, (int)$post['id']);
             return $post;
         });
     }

@@ -16,6 +16,11 @@ use App\Core\ViewCounter;
  * Существование темы проверяется ДО инкремента: иначе бикон плодил строки views
  * для любых id (мусор в таблице и накрутка счётчиков несуществующих тем).
  * Проверка — точечный SELECT по PK; тяжёлый boot по-прежнему не нужен.
+ *
+ * v6.7 (perf): лимит и инкремент — одна write-транзакция. Раньше attempt
+ * (BEGIN IMMEDIATE) и ping (autocommit-UPSERT) брали единственного писателя
+ * по отдельности: два захвата на каждый гостевой просмотр. Порядок проверок
+ * прежний: лимит → существование темы → инкремент; 429/404 счётчик не двигают.
  */
 final class ViewController extends Controller
 {
@@ -29,20 +34,18 @@ final class ViewController extends Controller
             return;
         }
 
-        // Не более 120 просмотров в минуту с одного IP
-        $limit = RateLimiter::attempt('topic.view', 120, 60);
-        if (!$limit['allowed']) {
-            http_response_code(429);
-            return;
-        }
+        $status = Db::tx(static function () use ($topicId): int {
+            // Не более 120 просмотров в минуту с одного IP
+            $limit = RateLimiter::attempt('topic.view', 120, 60);
+            if (!$limit['allowed']) return 429;
 
-        // Темы нет — счётчик не растёт и строка в views не создаётся.
-        if (Db::scalar('SELECT 1 FROM topics WHERE id = ?', [$topicId]) === null) {
-            http_response_code(404);
-            return;
-        }
+            // Темы нет — счётчик не растёт и строка в views не создаётся.
+            if (Db::scalar('SELECT 1 FROM topics WHERE id = ?', [$topicId]) === null) return 404;
 
-        ViewCounter::ping($topicId);
-        http_response_code(204);
+            ViewCounter::ping($topicId);
+            return 204;
+        });
+
+        http_response_code($status);
     }
 }

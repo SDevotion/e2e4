@@ -13,6 +13,7 @@ use App\Models\Topic;
 
 /**
  * Раздел: список тем теми же карточками, что и на главной (Feed + partials/feed/item).
+ * Метки прочитанного — срез по темам страницы (Reads::mapFor), не вся история.
  */
 final class SectionController extends Controller
 {
@@ -22,13 +23,16 @@ final class SectionController extends Controller
         if (!$section) $this->abort(404, 'Раздел не найден.');
 
         $result = Topic::forSection((int)$id, Paginator::currentPage());
+        $items  = Feed::forTopics($result['items']);
 
         $this->view('section/show', [
             'title'         => $section['title'],
             'section'       => $section,
-            'items'         => Feed::forTopics($result['items']),
+            'items'         => $items,
             'pagination'    => $result,
-            'reads'         => Auth::check() ? Reads::map(Auth::id()) : [],
+            'reads'         => Auth::check()
+                ? Reads::mapFor(Auth::id(), array_map(static fn (array $t): int => (int)$t['id'], $result['items']))
+                : [],
             'readsBaseline' => Auth::check() ? Reads::baseline(Auth::id()) : 0,
         ]);
     }
