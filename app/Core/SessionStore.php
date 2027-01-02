@@ -9,8 +9,14 @@ namespace App\Core;
  * остаются на стороне Session — handler вызывается только когда PHP
  * реально открывает сессию, поэтому гости без cookie БД не трогают.
  *
- * read() для неизвестного/протухшего id возвращает '' — при use_strict_mode
- * PHP считает сессию несуществующей и выдаёт новый id.
+ * create_sid()/validateId() обязательны в PHP 9.0; PHP 8.6+ заранее
+ * предупреждает об их отсутствии. validateId() включает НАСТОЯЩИЙ
+ * use_strict_mode: без него штатный валидатор PHP — заглушка, принимающая
+ * ЛЮБОЙ id из cookie (php_session_validate_sid всегда возвращает SUCCESS),
+ * и пустой read() сам по себе id не заменяет. Теперь неизвестный/протухший
+ * id отклоняется валидатором, и PHP выдаёт новый id через create_sid().
+ * read() для неизвестного/протухшего id возвращает '' — требование
+ * интерфейса (не FAILURE).
  */
 final class SessionStore implements \SessionHandlerInterface
 {
@@ -49,6 +55,34 @@ final class SessionStore implements \SessionHandlerInterface
     public function gc(int $max_lifetime): int|false
     {
         return Db::run('DELETE FROM sessions WHERE expires_at < ?', [time()]);
+    }
+
+    /**
+     * Новый id сессии: 32 hex-символа, 128 бит CSPRNG — формат и энтропия
+     * штатного генератора PHP (sid_length=32, sid_bits_per_character=4),
+     * поэтому cookie и колонка id TEXT подмены не замечают. Проверка
+     * коллизии — просмотр по PRIMARY KEY, как в mod_files: write() работает
+     * через UPSERT и не должен случайно перезаписать чужую строку.
+     * На 128 битах цикл практически всегда завершается с первой попытки.
+     */
+    public function create_sid(): string
+    {
+        do {
+            $id = bin2hex(random_bytes(16));
+        } while (Db::row('SELECT 1 FROM sessions WHERE id = ?', [$id]) !== null);
+        return $id;
+    }
+
+    /**
+     * use_strict_mode: id валиден, только если в sessions есть ЖИВАЯ строка.
+     * Протухшая строка невалидна (read() тоже фильтрует по expires_at) — PHP
+     * выдаст новый id вместо «оживления» протухшего. Строка с пустыми data
+     * валидна: сессия существует, данные просто пусты. Только чтение: TTL
+     * не продлевается — срок жизни обновляет write().
+     */
+    public function validateId(string $id): bool
+    {
+        return Db::row('SELECT 1 FROM sessions WHERE id = ? AND expires_at >= ?', [$id, time()]) !== null;
     }
 
     private static function lifetime(): int
